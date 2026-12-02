@@ -1,5 +1,8 @@
-use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily};
-use std::sync::Arc;
+use eframe::egui::{
+    self,
+    epaint::text::{FontInsert, FontPriority, InsertFontFamily},
+    Color32, FontData, FontFamily,
+};
 
 pub const INK: Color32 = Color32::from_rgb(237, 231, 223);
 pub const MUTED: Color32 = Color32::from_rgb(170, 166, 162);
@@ -7,6 +10,7 @@ pub const GOLD: Color32 = Color32::from_rgb(242, 185, 104);
 pub const BG: Color32 = Color32::from_rgb(29, 28, 31);
 pub const SIDEBAR: Color32 = Color32::from_rgb(23, 22, 25);
 pub const SURFACE: Color32 = Color32::from_rgb(43, 40, 43);
+pub const OUTLINE: Color32 = Color32::from_rgb(75, 70, 71);
 
 pub fn tr(en: bool, korean: &'static str, english: &'static str) -> &'static str {
     if en {
@@ -17,32 +21,38 @@ pub fn tr(en: bool, korean: &'static str, english: &'static str) -> &'static str
 }
 
 pub fn setup(ctx: &egui::Context) {
-    let mut fonts = FontDefinitions::default();
-    let korean_font = "NanumGothic".to_owned();
-    fonts.font_data.insert(
-        korean_font.clone(),
-        Arc::new(FontData::from_static(include_bytes!(
-            "../../assets/fonts/NanumGothic-Regular.ttf"
-        ))),
-    );
-    for family in [FontFamily::Proportional, FontFamily::Monospace] {
-        fonts
-            .families
-            .entry(family)
-            .or_default()
-            .push(korean_font.clone());
-    }
-    ctx.set_fonts(fonts);
+    re_ui::apply_style_and_install_loaders(ctx);
+    ctx.add_font(FontInsert::new(
+        "NanumGothic",
+        FontData::from_static(include_bytes!("../../assets/fonts/NanumGothic-Regular.ttf")),
+        [FontFamily::Proportional, FontFamily::Monospace]
+            .map(|family| InsertFontFamily {
+                family,
+                priority: FontPriority::Lowest,
+            })
+            .into(),
+    ));
     ctx.style_mut(|style| {
         style.spacing.item_spacing = egui::vec2(8., 9.);
         style.spacing.button_padding = egui::vec2(10., 5.);
+        style.spacing.interact_size.y = 23.;
+        style
+            .text_styles
+            .insert(egui::TextStyle::Small, egui::FontId::proportional(12.));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Body, egui::FontId::proportional(14.));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Button, egui::FontId::proportional(14.));
         let v = &mut style.visuals;
-        *v = egui::Visuals::dark();
         v.override_text_color = Some(INK);
         v.panel_fill = BG;
         v.window_fill = BG;
         v.extreme_bg_color = SIDEBAR;
         v.widgets.inactive.bg_fill = SURFACE;
+        v.widgets.noninteractive.bg_stroke.color = OUTLINE;
+        v.widgets.noninteractive.fg_stroke.color = INK;
         v.widgets.hovered.bg_fill = Color32::from_rgb(75, 64, 58);
         v.widgets.active.bg_fill = Color32::from_rgb(101, 76, 56);
         v.selection.bg_fill = Color32::from_rgb(99, 70, 45);

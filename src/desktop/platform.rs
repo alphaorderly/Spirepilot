@@ -83,6 +83,7 @@ mod windows {
         fn FindWindowW(class: *const u16, title: *const u16) -> Hwnd;
         fn GetWindowLongW(hwnd: Hwnd, index: i32) -> i32;
         fn SetWindowLongW(hwnd: Hwnd, index: i32, value: i32) -> i32;
+        fn SetLayeredWindowAttributes(hwnd: Hwnd, color_key: u32, alpha: u8, flags: u32) -> i32;
         fn SetWindowPos(
             hwnd: Hwnd,
             insert_after: Hwnd,
@@ -138,11 +139,18 @@ mod windows {
             const GWL_EXSTYLE: i32 = -20;
             const WS_EX_NOACTIVATE: i32 = 0x08000000;
             const WS_EX_TOOLWINDOW: i32 = 0x80;
+            const WS_EX_LAYERED: i32 = 0x00080000;
+            const WS_EX_TRANSPARENT: i32 = 0x20;
+            const LWA_COLORKEY: u32 = 0x1;
             let style = GetWindowLongW(hwnd, GWL_EXSTYLE);
-            let next = style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+            let next =
+                style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT;
             if next != style {
                 SetWindowLongW(hwnd, GWL_EXSTYLE, next);
             }
+            // Glow clears immediate viewports to transparent black. Some Windows
+            // drivers discard that alpha when presenting to a layered window.
+            SetLayeredWindowAttributes(hwnd, 0, 0, LWA_COLORKEY);
             let mut current = Rect::default();
             let (x, y, w, h) = (
                 bounds.origin.x.round() as i32,

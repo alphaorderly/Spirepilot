@@ -1,0 +1,12 @@
+{
+  "name": "spiresmith-openai-image-mcp",
+  "private": true,
+  "type": "module",
+  "description": "Local MCP server that generates images with the OpenAI API. The key is read from Windows Credential Manager.",
+  "main": "server.mjs",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "openai": "7.68.0",
+    "zod": "^3.25.0"
+  }
+}

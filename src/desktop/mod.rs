@@ -3,16 +3,18 @@ mod controls;
 mod overlay;
 mod platform;
 mod preferences;
+mod reward;
 mod theme;
 
 use crate::{bridge::BridgeFeed, coach::Coach};
 use art_cache::{art_key, option_key, ArtCache};
 use controls::{Command, Controls};
 use eframe::egui::{
-    self, Align, Color32, Frame, Layout, RichText, ViewportBuilder, ViewportCommand, ViewportId,
+    self, Align, Frame, Layout, RichText, ViewportBuilder, ViewportCommand, ViewportId,
 };
 use platform::Bounds;
 use preferences::Preferences;
+use re_ui::{icons, list_item::LabelContent, UiExt as _};
 use serde_json::Value;
 use std::{
     sync::{
@@ -26,6 +28,7 @@ use theme::{tr, BG, GOLD, MUTED, SIDEBAR, SURFACE};
 
 pub fn run() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
+        renderer: eframe::Renderer::Glow,
         viewport: ViewportBuilder::default()
             .with_title("Spiresmith")
             .with_transparent(true)
@@ -240,31 +243,36 @@ impl Desktop {
                 ui.add_space(12.);
                 ui.label(RichText::new("Spiresmith").strong().size(21.).color(GOLD));
                 ui.add_space(21.);
-                for (page, k, e) in [
-                    (Page::Live, "런 코치", "Run coach"),
-                    (Page::History, "선택 기록", "Decision history"),
-                    (Page::Settings, "게임 설정", "Game settings"),
-                    (Page::Profiles, "AI 프로필", "AI profiles"),
-                ] {
-                    let selected = self.page == page;
-                    let response = ui.add_sized(
-                        [ui.available_width(), 32.],
-                        egui::Button::new(RichText::new(tr(en, k, e)).color(if selected {
-                            GOLD
-                        } else {
-                            theme::INK
-                        }))
-                        .fill(if selected {
-                            SURFACE
-                        } else {
-                            Color32::TRANSPARENT
-                        }),
-                    );
-                    if response.clicked() {
-                        self.page = page;
-                        self.prefs.notice.clear();
+                ui.list_item_scope("pages", |ui| {
+                    for (page, k, e, icon) in [
+                        (Page::Live, "런 코치", "Run coach", &icons::PLAY),
+                        (
+                            Page::History,
+                            "선택 기록",
+                            "Decision history",
+                            &icons::VIEW_LOG,
+                        ),
+                        (
+                            Page::Settings,
+                            "게임 설정",
+                            "Game settings",
+                            &icons::SETTINGS,
+                        ),
+                        (Page::Profiles, "AI 프로필", "AI profiles", &icons::GROUP),
+                    ] {
+                        let content = LabelContent::new(tr(en, k, e)).with_icon(icon);
+                        let mut item = ui.list_item().with_height(36.);
+                        if self.page == page {
+                            item = item
+                                .selected(true)
+                                .force_background(ui.visuals().selection.bg_fill);
+                        }
+                        if item.show_flat(ui, content).clicked() {
+                            self.page = page;
+                            self.prefs.notice.clear();
+                        }
                     }
-                }
+                });
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                     let status = match self.live.status.as_str() {
                         "Connected" => tr(en, "게임 연결됨", "Game connected"),
@@ -324,7 +332,23 @@ impl Desktop {
             }
         });
         ui.separator();
-        if let Some(advice) = &self.coach.advice {
+        if screen == "reward" {
+            reward::show(
+                ui,
+                state,
+                self.coach.advice.as_ref(),
+                None,
+                &mut self.art,
+                en,
+                self.detail,
+            );
+            if self.coach.advice.is_some() {
+                ui.checkbox(
+                    &mut self.detail,
+                    tr(en, "상세 근거 보기", "Show full reasoning"),
+                );
+            }
+        } else if let Some(advice) = &self.coach.advice {
             Frame::new()
                 .fill(SURFACE)
                 .corner_radius(7)
@@ -404,7 +428,10 @@ impl Desktop {
                 }
             }
         }
-        if let Some(options) = state["options"].as_array().filter(|o| !o.is_empty()) {
+        if let Some(options) = state["options"]
+            .as_array()
+            .filter(|o| screen != "reward" && !o.is_empty())
+        {
             ui.separator();
             ui.strong(tr(en, "현재 선택지", "Current options"));
             for option in options {
@@ -522,35 +549,45 @@ impl Desktop {
                 }
             });
             if open {
-                Frame::new()
-                    .fill(SURFACE)
-                    .inner_margin(12)
-                    .corner_radius(6)
-                    .show(ui, |ui| {
-                        ui.label(RichText::new(tr(en, "당시 추천", "At the time")).color(MUTED));
-                        overlay::advice_content(ui, &row.advice, true);
-                        if let Some(actual) = &row.actual {
-                            ui.strong(format!(
-                                "{} · {actual}",
-                                tr(en, "실제 선택", "Actual choice")
-                            ));
-                        }
-                        if let Some(result) = &row.review {
-                            ui.separator();
-                            ui.strong(tr(en, "복기 결과", "Review result"));
-                            overlay::advice_content(ui, result, true);
-                        }
-                        if ui
-                            .button(tr(
-                                en,
-                                "복기 프로필로 재분석",
-                                "Analyze with review profile",
-                            ))
-                            .clicked()
-                        {
-                            review = Some(row.id.clone());
-                        }
-                    });
+                let is_reward = row.input["screen"] == "reward"
+                    && row.input["options"]
+                        .as_array()
+                        .is_some_and(|o| !o.is_empty());
+                if is_reward {
+                    reward::history(ui, row, &mut self.art, en);
+                } else {
+                    Frame::new()
+                        .fill(SURFACE)
+                        .inner_margin(12)
+                        .corner_radius(6)
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(tr(en, "당시 추천", "At the time")).color(MUTED),
+                            );
+                            overlay::advice_content(ui, &row.advice, true);
+                            if let Some(actual) = &row.actual {
+                                ui.strong(format!(
+                                    "{} · {actual}",
+                                    tr(en, "실제 선택", "Actual choice")
+                                ));
+                            }
+                            if let Some(result) = &row.review {
+                                ui.separator();
+                                ui.strong(tr(en, "복기 결과", "Review result"));
+                                overlay::advice_content(ui, result, true);
+                            }
+                        });
+                }
+                if ui
+                    .button(tr(
+                        en,
+                        "복기 프로필로 재분석",
+                        "Analyze with review profile",
+                    ))
+                    .clicked()
+                {
+                    review = Some(row.id.clone());
+                }
             }
         }
         if let Some(id) = review {
