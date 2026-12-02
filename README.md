@@ -6,15 +6,16 @@ Slay the Spire 2의 손패·적 의도, 카드 보상, 상점, 지도, 휴식, �
 
 | 환경 | 배포 파일 |
 | --- | --- |
-| Windows x64 | `Spiresmith-Windows-x64-Setup.exe` 또는 휴대용 `Spiresmith-Windows-x64.zip` |
+| Windows x64 | `Spiresmith-Windows-x64-Setup.exe` |
 | Apple Silicon Mac | `Spiresmith-macOS-arm64.zip` 안의 `Spiresmith.app` |
-| 브리지만 수동 설치 | `SpiresmithBridge-1.0.0.zip`을 게임의 `mods` 폴더에 풀기 |
+
+브리지 DLL과 매니페스트는 Windows와 macOS 실행 파일에 내장되어 있습니다.
 
 1. 게임을 종료하고 Spiresmith를 엽니다.
 2. **설정 → Steam 게임에 브리지 설치 / 갱신**을 누릅니다.
 3. 게임을 다시 열고 게임의 모드 사용 안내를 확인합니다. **실시간** 화면에서 연결 상태를 볼 수 있습니다. 설치 경로를 직접 지정하려면 `SPIRESMITH_GAME_DIR`을 Steam 게임 폴더로 설정합니다.
 
-[빌드 다운로드](https://github.com/alphaorderly/Spiresmith/actions/workflows/build.yml) · [사용법과 데이터 이전](docs/llm-guide-setup.md)
+[최신 릴리스 다운로드](https://github.com/alphaorderly/Spiresmith/releases/latest) · [사용법과 데이터 이전](docs/llm-guide-setup.md)
 
 ## 소스에서 실행
 
@@ -22,7 +23,7 @@ Slay the Spire 2의 손패·적 의도, 카드 보상, 상점, 지도, 휴식, �
 cargo run --release --locked
 ```
 
-Windows x64에서는 MSVC Rust와 Windows SDK를, Apple Silicon에서는 기본 Rust 도구 체인과 Xcode Command Line Tools를 사용합니다. 배포 패키지는 Python 3.11 이상에서 `python scripts/package-native.py`로 만듭니다. Windows 설치본에는 NSIS 3이 필요하며 `--portable-only`로 ZIP만 만들 수도 있습니다. 배포용 브리지 DLL과 매니페스트는 저장소에 포함되어 있습니다.
+Windows x64에서는 MSVC Rust와 Windows SDK를, Apple Silicon에서는 기본 Rust 도구 체인과 Xcode Command Line Tools를 사용합니다. 배포 패키지는 Python 3.11 이상에서 `python scripts/package-native.py`로 만듭니다. Windows 설치본에는 NSIS 3이 필요합니다. `main`의 양쪽 빌드가 통과하면 GitHub Actions가 `Cargo.toml`의 버전으로 릴리스를 작성합니다. 같은 버전의 릴리스는 유지합니다.
 
 | 수정 대상 | 위치 |
 | --- | --- |

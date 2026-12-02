@@ -7,28 +7,28 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("package", type=Path, help="Spiresmith portable ZIP, .app or executable")
+    parser.add_argument("package", type=Path, help="Windows installer, zipped macOS app, .app or native executable")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="spiresmith-smoke-") as temp:
         folder = Path(temp)
         binary = args.package.resolve()
-        if binary.suffix == ".zip":
-            if sys.platform == "darwin":
-                subprocess.run(["ditto", "-x", "-k", binary, folder], check=True)
-                binary = folder / "Spiresmith.app"
-            else:
-                with zipfile.ZipFile(binary) as archive:
-                    with archive.open("Spiresmith/Spiresmith.exe") as source:
-                        binary = folder / "Spiresmith.exe"
-                        with binary.open("wb") as file:
-                            shutil.copyfileobj(source, file)
+        if binary.name.endswith("-Setup.exe"):
+            sevenzip = shutil.which("7z") or next((p for p in (
+                Path(os.environ.get("ProgramFiles", "")) / "7-Zip/7z.exe",
+                Path(os.environ.get("ProgramData", "")) / "chocolatey/tools/7z.exe"
+            ) if p.is_file()), "7z")
+            subprocess.run([sevenzip, "e", "-y", f"-o{folder}", binary, "Spiresmith.exe"],
+                           check=True, stdout=subprocess.DEVNULL)
+            binary = folder / "Spiresmith.exe"
+        elif binary.suffix == ".zip":
+            subprocess.run(["ditto", "-x", "-k", binary, folder], check=True)
+            binary = folder / "Spiresmith.app"
         if binary.suffix == ".app":
             binary = binary / "Contents/MacOS/Spiresmith"
         report = folder / "view.json"
@@ -40,8 +40,18 @@ def main():
             startup.wShowWindow = subprocess.SW_HIDE
         else:
             startup = None
-        subprocess.run([binary, "--replay", ROOT / "tests/replays/reward.json"],
-                       env=env, check=True, timeout=35, startupinfo=startup)
+        game = folder / "game"
+        game.mkdir()
+        subprocess.run([binary, "--install-bridge"], env={**env, "SPIRESMITH_GAME_DIR": str(game)},
+                       check=True, timeout=10, startupinfo=startup)
+        for name in ["SpiresmithBridge.dll", "SpiresmithBridge.json"]:
+            installed = game / "mods/SpiresmithBridge" / name
+            if installed.read_bytes() != (ROOT / "mods/SpiresmithBridge/dist" / name).read_bytes():
+                raise SystemExit(f"Embedded bridge differs from the release source: {name}")
+        launched = subprocess.run([binary, "--replay", ROOT / "tests/replays/reward.json"],
+                                  env=env, capture_output=True, timeout=35, startupinfo=startup)
+        if launched.returncode:
+            raise SystemExit(f"App exited {launched.returncode}: {launched.stderr.decode(errors='replace')}")
         result = json.loads(report.read_text(encoding="utf-8"))
         if (result["screen"] != "reward" or result["overlayFrames"] < 1 or result["compared"] != 4
                 or not result["recommendation"] or not result["koreanFont"]):

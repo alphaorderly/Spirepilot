@@ -1,5 +1,5 @@
 use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily};
-use std::{path::Path, sync::Arc};
+use std::sync::Arc;
 
 pub const INK: Color32 = Color32::from_rgb(237, 231, 223);
 pub const MUTED: Color32 = Color32::from_rgb(170, 166, 162);
@@ -18,25 +18,19 @@ pub fn tr(en: bool, korean: &'static str, english: &'static str) -> &'static str
 
 pub fn setup(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
-    for path in [
-        r"C:\Windows\Fonts\malgun.ttf",
-        "/System/Library/Fonts/AppleSDGothicNeo.ttc",
-        "/System/Library/Fonts/Supplemental/AppleGothic.ttf",
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-    ] {
-        if !Path::new(path).is_file() {
-            continue;
-        }
-        if let Ok(bytes) = std::fs::read(path) {
-            let name = "system-korean".to_owned();
-            fonts
-                .font_data
-                .insert(name.clone(), Arc::new(FontData::from_owned(bytes)));
-            for family in [FontFamily::Proportional, FontFamily::Monospace] {
-                fonts.families.entry(family).or_default().push(name.clone());
-            }
-            break;
-        }
+    let korean_font = "NanumGothic".to_owned();
+    fonts.font_data.insert(
+        korean_font.clone(),
+        Arc::new(FontData::from_static(include_bytes!(
+            "../../assets/fonts/NanumGothic-Regular.ttf"
+        ))),
+    );
+    for family in [FontFamily::Proportional, FontFamily::Monospace] {
+        fonts
+            .families
+            .entry(family)
+            .or_default()
+            .push(korean_font.clone());
     }
     ctx.set_fonts(fonts);
     ctx.style_mut(|style| {

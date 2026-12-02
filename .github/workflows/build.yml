@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   package:
-    name: ${{ matrix.archive }}
+    name: ${{ matrix.package }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
@@ -17,9 +17,9 @@ jobs:
       matrix:
         include:
           - runner: windows-2022
-            archive: Spiresmith-Windows-x64
+            package: Spiresmith-Windows-x64-Setup.exe
           - runner: macos-15
-            archive: Spiresmith-macOS-arm64
+            package: Spiresmith-macOS-arm64.zip
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -39,28 +39,44 @@ jobs:
             choco install nsis -y --no-progress
           }
       - name: Build native package
-        env:
-          SPIRESMITH_VERSION: 2.0.${{ github.run_number }}
         run: python scripts/package-native.py
+      - name: Provide software OpenGL on the Windows CI runner
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'mesa.7z'
+          $driver = Join-Path $env:RUNNER_TEMP 'mesa-ci'
+          Invoke-WebRequest 'https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-msvc.7z' -OutFile $archive
+          if ((Get-FileHash $archive).Hash -ne '64E84CF13D67DD354640BF443ED0445E6A83AFD06A5729F0750B3744D633B3F1') { throw 'Mesa checksum mismatch' }
+          7z x $archive "-o$driver" 'x64/*' -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'Mesa extraction failed' }
+          $gl = (Resolve-Path -LiteralPath (Join-Path $driver 'x64/opengl32.dll')).Path
+          (Split-Path -Parent $gl) >> $env:GITHUB_PATH
+          "GLUTIN_WGL_OPENGL_DLL=$gl" >> $env:GITHUB_ENV
+          'GALLIUM_DRIVER=llvmpipe' >> $env:GITHUB_ENV
       - name: Launch packaged reward overlay
-        run: python scripts/smoke-native.py out/${{ matrix.archive }}.zip
-      - name: Publish archive
+        run: python scripts/smoke-native.py out/${{ matrix.package }}
+      - name: Upload tested package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          path: out/${{ matrix.archive }}.zip
+          path: out/${{ matrix.package }}
           archive: false
           if-no-files-found: error
-      - name: Publish installer
-        if: runner.os == 'Windows'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+  release:
+    if: github.ref == 'refs/heads/main'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    concurrency:
+      group: publish-spiresmith-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          path: out/Spiresmith-Windows-x64-Setup.exe
-          archive: false
-          if-no-files-found: error
-      - name: Publish standalone bridge
-        if: runner.os == 'Windows'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          path: out/SpiresmithBridge-*.zip
-          archive: false
-          if-no-files-found: error
+          persist-credentials: false
+      - name: Publish versioned release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/publish-release.py

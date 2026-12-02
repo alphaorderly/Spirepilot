@@ -159,6 +159,9 @@ impl Preferences {
                 }
             },
         );
+        ui.collapsing(tr(en, "글꼴 라이선스", "Font license"), |ui| {
+            ui.label(include_str!("../../assets/fonts/OFL.txt"));
+        });
         ui.collapsing(tr(en, "전역 단축키", "Global shortcuts"), |ui| {
             let modifiers = if cfg!(target_os = "macos") {
                 "⌥ ⇧"

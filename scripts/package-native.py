@@ -1,7 +1,5 @@
 """Package the native app and the embedded game bridge on the target OS."""
 import argparse
-import hashlib
-import json
 import os
 from pathlib import Path
 import plistlib
@@ -12,7 +10,6 @@ import sys
 import tempfile
 import tomllib
 import uuid
-import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -29,39 +26,15 @@ def publish(artifact, out):
         pending.unlink(missing_ok=True)
 
 
-def package_bridge(work, out):
-    folder = ROOT / "mods/SpiresmithBridge/dist"
-    manifest = "SpiresmithBridge.json"
-    version = json.loads((folder / manifest).read_text(encoding="utf-8"))["version"]
-    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
-        raise ValueError("Invalid bridge version")
-    archive = work / f"SpiresmithBridge-{version}.zip"
-    hashes = {}
-    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as z:
-        for name in [manifest, "SpiresmithBridge.dll"]:
-            data = (folder / name).read_bytes()
-            hashes[name] = hashlib.sha256(data).hexdigest()
-            z.writestr("SpiresmithBridge/" + name, data)
-        z.writestr("SpiresmithBridge/.spiresmith-install.json", json.dumps({"files": hashes}))
-    publish(archive, out)
-
-
-def windows(work, out, binary, version, portable_only):
+def windows(work, out, binary, version):
     app = work / "Spiresmith"
     app.mkdir()
     shutil.copy2(binary, app / "Spiresmith.exe")
-    archive = work / "Spiresmith-Windows-x64.zip"
-    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as z:
-        z.write(app / "Spiresmith.exe", "Spiresmith/Spiresmith.exe")
-    outputs = [archive]
-    if not portable_only:
-        nsis = os.environ.get("MAKENSIS") or shutil.which("makensis") or Path(os.environ["ProgramFiles(x86)"]) / "NSIS/makensis.exe"
-        setup = work / "Spiresmith-Windows-x64-Setup.exe"
-        subprocess.run([str(nsis), "/V2", f"/DVERSION={version}", f"/DSOURCE={app}",
-                        f"/DOUTFILE={setup}", str(ROOT / "packaging/windows/installer.nsi")], check=True)
-        outputs.append(setup)
-    for artifact in outputs:
-        publish(artifact, out)
+    nsis = os.environ.get("MAKENSIS") or shutil.which("makensis") or Path(os.environ["ProgramFiles(x86)"]) / "NSIS/makensis.exe"
+    setup = work / "Spiresmith-Windows-x64-Setup.exe"
+    subprocess.run([str(nsis), "/V2", f"/DVERSION={version}", f"/DSOURCE={app}",
+                    f"/DOUTFILE={setup}", str(ROOT / "packaging/windows/installer.nsi")], check=True)
+    publish(setup, out)
 
 
 def macos(work, out, binary, version):
@@ -89,10 +62,9 @@ def macos(work, out, binary, version):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=ROOT / "out")
-    parser.add_argument("--portable-only", action="store_true", help="Skip the optional Windows setup executable")
     args = parser.parse_args()
     with (ROOT / "Cargo.toml").open("rb") as file:
-        version = os.environ.get("SPIRESMITH_VERSION") or tomllib.load(file)["package"]["version"]
+        version = tomllib.load(file)["package"]["version"]
     if not re.fullmatch(r"\d+\.\d+\.\d+", version):
         parser.error("Expected a numeric major.minor.patch version")
     if sys.platform not in ("win32", "darwin"):
@@ -111,10 +83,9 @@ def main():
     out.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=out, prefix=".package-") as temp:
         if sys.platform == "win32":
-            windows(Path(temp), out, binary, version, args.portable_only)
+            windows(Path(temp), out, binary, version)
         else:
             macos(Path(temp), out, binary, version)
-        package_bridge(Path(temp), out)
 
 
 if __name__ == "__main__":
