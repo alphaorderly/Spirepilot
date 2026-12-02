@@ -26,6 +26,11 @@ def main():
             subprocess.run([sevenzip, "e", "-y", f"-o{folder}", binary, "Spiresmith.exe"],
                            check=True, stdout=subprocess.DEVNULL)
             binary = folder / "Spiresmith.exe"
+            # WGL imports its core API at process startup. Keep static imports and
+            # dynamically loaded GL entry points on the same driver in hosted CI.
+            if driver := os.environ.get("SPIRESMITH_CI_GL_DIRECTORY"):
+                for dll in Path(driver).glob("*.dll"):
+                    shutil.copyfile(dll, folder / dll.name)
         elif binary.suffix == ".zip":
             subprocess.run(["ditto", "-x", "-k", binary, folder], check=True)
             binary = folder / "Spiresmith.app"

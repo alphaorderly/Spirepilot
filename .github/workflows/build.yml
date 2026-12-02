@@ -52,7 +52,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Mesa extraction failed' }
           $gl = (Resolve-Path -LiteralPath (Join-Path $driver 'x64/opengl32.dll')).Path
           (Split-Path -Parent $gl) >> $env:GITHUB_PATH
-          "GLUTIN_WGL_OPENGL_DLL=$gl" >> $env:GITHUB_ENV
+          "SPIRESMITH_CI_GL_DIRECTORY=$(Split-Path -Parent $gl)" >> $env:GITHUB_ENV
           'GALLIUM_DRIVER=llvmpipe' >> $env:GITHUB_ENV
       - name: Launch packaged reward overlay
         run: python scripts/smoke-native.py out/${{ matrix.package }}
