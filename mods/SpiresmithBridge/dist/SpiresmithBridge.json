@@ -1,0 +1,11 @@
+{
+  "id": "SpiresmithBridge",
+  "name": "Spiresmith Bridge",
+  "author": "Spiresmith",
+  "description": "Shares visible game state with the Spiresmith desktop coach on this computer.",
+  "version": "1.0.0",
+  "min_game_version": "0.114.0",
+  "has_pck": false,
+  "has_dll": true,
+  "affects_gameplay": false
+}

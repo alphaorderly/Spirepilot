@@ -1,0 +1,103 @@
+"""Build (or check) the bridge against the assemblies from the selected STS2 installation."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parent
+
+
+def find_references(location):
+    if location.is_file():
+        location = location.parent
+    for folder in (location, *location.glob("data_sts2_*"),
+                   *location.glob("Contents/Resources/data_sts2_*"),
+                   *location.glob("*.app/Contents/Resources/data_sts2_*")):
+        if (folder / "sts2.dll").is_file() and (folder / "GodotSharp.dll").is_file():
+            return folder.resolve()
+    raise SystemExit(f"Select the installed game or its data_sts2 directory: {location}")
+
+
+def compiler_path():
+    sdk_rows = subprocess.check_output(["dotnet", "--list-sdks"], text=True).splitlines()
+    versions = [re.fullmatch(r"(\S+) \[(.+)\]", row) for row in sdk_rows]
+    sdks = [Path(m[2]) / m[1] for m in versions if m]
+    if not sdks:
+        raise SystemExit("A .NET SDK is required to compile SpiresmithBridge.")
+    return sdks[-1] / "Roslyn/bincore/csc.dll"
+
+
+def check_named_bindings(references, work, compiler):
+    # These references use names at runtime so a successful bridge compilation alone cannot check them.
+    bindings = set()
+    sources = [ROOT / "src/SceneIndex.cs", *sorted((ROOT / "src/Readers").glob("*.cs"))]
+    for source in sources:
+        for line in source.read_text(encoding="utf-8").splitlines():
+            names = re.findall(r'"(N[A-Z]\w+)"', line)
+            fields = re.findall(r'typeof\((\w+)\)\.GetField\("(\w+)"', line)
+            for name in names + [f"{owner}.{field}" for owner, field in fields]:
+                bindings.add((source.relative_to(ROOT).as_posix(), name))
+    manifest = work / "bindings.tsv"
+    manifest.write_text("".join(f"{path}\t{name}\n" for path, name in sorted(bindings)), encoding="utf-8")
+    rows = subprocess.check_output(["dotnet", "--list-runtimes"], text=True).splitlines()
+    runtimes = [m for line in rows if (m := re.fullmatch(r"Microsoft\.NETCore\.App ([\d.]+) \[(.+)\]", line))]
+    if not runtimes:
+        raise SystemExit("No compatible .NET runtime for the game binding check.")
+    runtime = max(runtimes, key=lambda m: tuple(map(int, m[1].split("."))))
+    folder = Path(runtime[2]) / runtime[1]
+    tool = work / "check-bindings.dll"
+    assemblies = ["System.Private.CoreLib", "System.Runtime", "System.Console", "System.Collections",
+                  "System.Reflection.Metadata", "System.Collections.Immutable", "System.Linq"]
+    subprocess.run(["dotnet", str(compiler), "-nologo", "-nostdlib+", "-target:exe", f"-out:{tool}",
+                    *[f"-r:{folder / (n + '.dll')}" for n in assemblies], str(ROOT / "check-bindings.cs")], check=True)
+    tool.with_suffix(".runtimeconfig.json").write_text(json.dumps({"runtimeOptions": {
+        "framework": {"name": "Microsoft.NETCore.App", "version": runtime[1]}}}), encoding="utf-8")
+    subprocess.run(["dotnet", str(tool), str(references / "sts2.dll"), str(manifest)], check=True)
+    print(f"Verified {len(bindings)} named reader bindings.")
+
+
+def compile_bridge(references, output, compiler):
+    # Include only the managed game framework plus the two assemblies whose APIs the readers use.
+    dlls = sorted({*references.glob("System*.dll"), *(references / n for n in
+                  ("sts2.dll", "GodotSharp.dll", "netstandard.dll", "mscorlib.dll"))})
+    dlls = [p for p in dlls if p.is_file() and not p.name.endswith(".Native.dll")]
+    args = ["dotnet", str(compiler), "-nologo", "-deterministic+", "-optimize+", "-langversion:latest",
+            "-nullable:enable", "-target:library", "-nostdlib+", f"-out:{output}",
+            f"-pathmap:{ROOT}=SpiresmithBridge", *[f"-r:{p}" for p in dlls],
+            *map(str, sorted((ROOT / "src").rglob("*.cs")))]
+    result = subprocess.run(args)
+    if result.returncode:
+        raise SystemExit("Bridge compilation failed. The reader named by the compiler diagnostic needs attention.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("game", type=Path, help="STS2 install folder, .app, or data_sts2_* directory")
+    parser.add_argument("--check", action="store_true", help="compile all readers without replacing the bundled DLL")
+    args = parser.parse_args()
+    refs = find_references(args.game)
+    release = next((p / "release_info.json" for p in (refs.parent, refs.parent.parent)
+                    if (p / "release_info.json").is_file()), None)
+    version = json.loads(release.read_text(encoding="utf-8")).get("version") if release else "unknown"
+    with tempfile.TemporaryDirectory(prefix="spiresmith-bridge-") as work:
+        built = Path(work) / "SpiresmithBridge.dll"
+        compiler = compiler_path()
+        compile_bridge(refs, built, compiler)
+        check_named_bindings(refs, Path(work), compiler)
+        if not args.check:
+            dest = ROOT / "dist" / built.name
+            dest.parent.mkdir(exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as pending:
+                with built.open("rb") as stream:
+                    shutil.copyfileobj(stream, pending)
+            os.replace(pending.name, dest)
+    print(f"Compatible at compile time: {version} ({refs}). Check displayed values in a live run after game updates.")
+
+
+if __name__ == "__main__":
+    main()

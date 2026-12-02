@@ -1,0 +1,68 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Godot;
+using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Nodes.Rooms;
+using MegaCrit.Sts2.Core.Nodes.Screens.Map;
+using MegaCrit.Sts2.Core.Nodes.Screens.Overlays;
+using MegaCrit.Sts2.Core.Nodes.Screens.Shops;
+using MegaCrit.Sts2.Core.Runs;
+
+namespace SpiresmithBridge;
+
+internal static class FeatureRouter {
+    public static void Capture(Fields frame, SceneIndex scene, Func<string, Action, bool> guard, List<string> capabilities) {
+        RunState state = null!;
+        Player player = null!;
+        if (!guard("run", () => RunReader.Current(out state, out player)) || state == null || player == null) return;
+        bool atRest = false;
+        guard("restPreview", () => atRest = NRestSiteRoom.Instance?.IsVisibleInTree() == true);
+        if (guard("runState", () => frame["run"] = RunReader.Read(state, player, atRest)))
+            capabilities.Add("run");
+        var run = (Fields)frame["run"]!;
+        guard("boss", () => {
+            if (state.Act?.BossEncounter is { } boss) run["bossId"] = boss.Id.Entry;
+        });
+        string[] screens = { "reward", "map", "shop", "event", "ancient", "rest", "combat", "selection", "upgrade" };
+        capabilities.AddRange(screens);
+        // Maintain precedence when multiple game controls coexist. A covered/unrecognized overlay suppresses
+        // underlying decisions so an old hand cannot remain actionable on a deck-selection screen.
+        if (!guard("map", () => MapReader.Read(frame, scene, state, player))) capabilities.Remove("map");
+        if (!Equals(frame["screen"], "idle")) return;
+        Control? top = null;
+        guard("overlayStack", () => top = NOverlayStack.Instance?.Peek() as Control);
+        if (top != null) {
+            var kind = top.GetType().Name switch {
+                "NCardRewardSelectionScreen" or "NChooseACardSelectionScreen" or "NChooseABundleSelectionScreen" or "NRewardsScreen" => "reward",
+                "NDeckUpgradeSelectScreen" => "upgrade",
+                "NDeckCardSelectScreen" or "NSimpleCardSelectScreen" or "NCombatPileCardSelectScreen" => "selection",
+                _ => null
+            };
+            if (kind != null && top.IsVisibleInTree()) {
+                if (!guard(kind, () => ChoiceReaders.Cards(frame, scene, top, kind))) capabilities.Remove(kind);
+            }
+            return;
+        }
+        if (!guard("shop", () => {
+            var open = scene.Visible<NMerchantInventory>("NMerchantInventory").FirstOrDefault(i => i.IsOpen);
+            if (open != null) ShopReader.Read(frame, scene, player, open);
+        })) capabilities.Remove("shop");
+        if (!Equals(frame["screen"], "idle")) return;
+        if (!guard("combat", () => {
+            if (CombatManager.Instance.IsInProgress) CombatReader.Read(frame, run, scene, player);
+        })) capabilities.Remove("combat");
+        if (!Equals(frame["screen"], "idle")) return;
+        if (!guard("rest", () => {
+            if (NRestSiteRoom.Instance is { } rest && rest.IsVisibleInTree()) ChoiceReaders.Rest(frame, scene, player, rest);
+        })) capabilities.Remove("rest");
+        if (!Equals(frame["screen"], "idle")) return;
+        if (!guard("event", () => {
+            if (NEventRoom.Instance is { } room && room.IsVisibleInTree()) ChoiceReaders.Event(frame, scene, room);
+        })) {
+            capabilities.Remove("event");
+            capabilities.Remove("ancient");
+        }
+    }
+}
