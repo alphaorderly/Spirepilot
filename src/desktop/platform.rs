@@ -199,6 +199,10 @@ mod mac {
                 std::mem::transmute(objc_msgSend as *const ());
             let set: unsafe extern "C" fn(Obj, Obj, usize) =
                 std::mem::transmute(objc_msgSend as *const ());
+            let get_bool: unsafe extern "C" fn(Obj, Obj) -> u8 =
+                std::mem::transmute(objc_msgSend as *const ());
+            let set_bool: unsafe extern "C" fn(Obj, Obj, u8) =
+                std::mem::transmute(objc_msgSend as *const ());
             let app = get(
                 objc_getClass(b"NSApplication\0".as_ptr().cast()),
                 sel(b"sharedApplication\0"),
@@ -214,6 +218,9 @@ mod mac {
                 let new = (old & !((1 << 1) | (1 << 7) | (1 << 9))) | 1 | (1 << 8);
                 if old != new {
                     set(window, sel(b"setCollectionBehavior:\0"), new);
+                }
+                if get_bool(window, sel(b"ignoresMouseEvents\0")) == 0 {
+                    set_bool(window, sel(b"setIgnoresMouseEvents:\0"), 1);
                 }
                 break;
             }

@@ -26,8 +26,6 @@ OutFile "${OUTFILE}"
 InstallDir "$LOCALAPPDATA\Programs\${APP}"
 InstallDirRegKey HKCU "${REG}" "InstallDir"
 BrandingText "${APP} ${VERSION}"
-Icon "spiresmith.ico"
-UninstallIcon "spiresmith.ico"
 VIProductVersion "${VERSION}.0"
 VIAddVersionKey /LANG=0 "ProductName" "${APP}"
 VIAddVersionKey /LANG=0 "ProductVersion" "${VERSION}"
@@ -36,6 +34,8 @@ VIAddVersionKey /LANG=0 "FileDescription" "${APP} Setup"
 VIAddVersionKey /LANG=0 "LegalCopyright" "${APP}"
 
 !include "MUI2.nsh"
+!define MUI_ICON "spiresmith.ico"
+!define MUI_UNICON "spiresmith.ico"
 !define MUI_ABORTWARNING
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${EXE}"
 !insertmacro MUI_PAGE_DIRECTORY

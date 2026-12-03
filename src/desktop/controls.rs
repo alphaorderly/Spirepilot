@@ -2,13 +2,19 @@ use super::theme;
 use eframe::egui::{Context, ViewportCommand, ViewportId};
 use std::sync::mpsc::{self, Receiver};
 
+pub const COMBAT_SHORTCUT: &str = if cfg!(target_os = "macos") {
+    "Opt+Shift+R"
+} else {
+    "Alt+Shift+R"
+};
+
 #[derive(Clone, Copy)]
 pub enum Command {
     Settings,
     History,
     Guide,
     Details,
-    Route,
+    CombatPlan,
     Quit,
 }
 
@@ -66,9 +72,9 @@ impl Controls {
                     let mut actions = vec![];
                     for (code, action) in [
                         (Code::KeyG, Command::Guide),
+                        (Code::KeyR, Command::CombatPlan),
                         (Code::KeyD, Command::Details),
                         (Code::KeyC, Command::History),
-                        (Code::KeyR, Command::Route),
                     ] {
                         let key = HotKey::new(Some(Modifiers::ALT | Modifiers::SHIFT), code);
                         actions.push((key.id(), action));
@@ -137,25 +143,25 @@ impl Controls {
         let _ = (ctx, en, send);
         result
     }
-    pub fn sync_shortcuts(&mut self, active: bool, routes: bool) {
-        if (active, routes) == self.active_shortcuts {
+    pub fn sync_shortcuts(&mut self, active: bool, combat: bool) {
+        if (active, combat) == self.active_shortcuts {
             return;
         }
-        self.active_shortcuts = (active, routes);
+        self.active_shortcuts = (active, combat);
         #[cfg(any(windows, target_os = "macos"))]
         if let Some(manager) = &self.hotkeys {
-            for (key, action, registered) in &mut self.shortcuts {
-                let wanted = active && (!matches!(action, Command::Route) || routes);
-                if wanted == *registered {
+            for (key, command, registered) in &mut self.shortcuts {
+                let active = if matches!(command, Command::CombatPlan) { combat } else { active };
+                if active == *registered {
                     continue;
                 }
-                let result = if wanted {
+                let result = if active {
                     manager.register(*key)
                 } else {
                     manager.unregister(*key)
                 };
                 match result {
-                    Ok(()) => *registered = wanted,
+                    Ok(()) => *registered = active,
                     Err(e) => {
                         let reason = e.to_string();
                         if !self.warnings.contains(&reason) {

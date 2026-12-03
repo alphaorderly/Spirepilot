@@ -8,6 +8,7 @@ using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using MegaCrit.Sts2.Core.Nodes.Screens.Overlays;
 using MegaCrit.Sts2.Core.Nodes.Screens.Shops;
+using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 
 namespace SpiresmithBridge;
@@ -17,13 +18,28 @@ internal static class FeatureRouter {
         RunState state = null!;
         Player player = null!;
         if (!guard("run", () => RunReader.Current(out state, out player)) || state == null || player == null) return;
+        frame["inCombat"] = CombatManager.Instance.IsInProgress;
         bool atRest = false;
         guard("restPreview", () => atRest = NRestSiteRoom.Instance?.IsVisibleInTree() == true);
         if (guard("runState", () => frame["run"] = RunReader.Read(state, player, atRest)))
             capabilities.Add("run");
         var run = (Fields)frame["run"]!;
         guard("boss", () => {
-            if (state.Act?.BossEncounter is { } boss) run["bossId"] = boss.Id.Entry;
+            if (state.Act is { } act) {
+                run["actId"] = act.Id.Entry;
+                if (act.BossEncounter is { } boss) run["bossId"] = boss.Id.Entry;
+                if (act.HasSecondBoss && act.SecondBossEncounter is { } boss2) run["secondBossId"] = boss2.Id.Entry;
+            }
+        });
+        guard("room", () => {
+            run["actFloor"] = state.ActFloor;
+            run["gameMode"] = state.GameMode.ToString();
+            if (state.CurrentRoom is { } room) {
+                run["roomType"] = room.RoomType.ToString();
+                if (room.ModelId is { } roomId) run["currentRoom"] = roomId.Entry;
+                if (room is CombatRoom combatRoom && combatRoom.Encounter is { } encounter)
+                    run["encounterId"] = encounter.Id.Entry;
+            }
         });
         string[] screens = { "reward", "map", "shop", "event", "ancient", "rest", "combat", "selection", "upgrade" };
         capabilities.AddRange(screens);
@@ -51,7 +67,7 @@ internal static class FeatureRouter {
         })) capabilities.Remove("shop");
         if (!Equals(frame["screen"], "idle")) return;
         if (!guard("combat", () => {
-            if (CombatManager.Instance.IsInProgress) CombatReader.Read(frame, run, scene, player);
+            if (CombatManager.Instance.IsInProgress) CombatReader.Read(frame, run, scene, player, guard);
         })) capabilities.Remove("combat");
         if (!Equals(frame["screen"], "idle")) return;
         if (!guard("rest", () => {

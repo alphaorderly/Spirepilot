@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Combat.History.Entries;
 using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
@@ -10,13 +12,23 @@ using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.MonsterMoves.Intents;
 using MegaCrit.Sts2.Core.Nodes.Cards.Holders;
 using MegaCrit.Sts2.Core.Nodes.Combat;
+using MegaCrit.Sts2.Core.Runs;
 
 namespace SpiresmithBridge;
 
 internal static class CombatReader {
+    private sealed class InstanceId {
+        public readonly long Value = ++nextId;
+    }
+    private static long nextId;
+    private static readonly ConditionalWeakTable<object, InstanceId> ids = new();
+    private static long Id(object value) => ids.GetValue(value, _ => new InstanceId()).Value;
+    private static string CardKey(CardModel card) => "hand:" + Id(card) + ":" + card.Id.Entry;
     private static string Key(Creature creature) => creature.ModelId.Entry + ":" + creature.CombatId;
+    private static bool SelectsTarget(CardModel card) =>
+        card.TargetType is TargetType.AnyEnemy or TargetType.AnyPlayer or TargetType.AnyAlly;
 
-    public static void Read(Fields frame, Fields run, SceneIndex scene, Player player) {
+    public static void Read(Fields frame, Fields run, SceneIndex scene, Player player, Func<string, Action, bool> guard) {
         var state = CombatManager.Instance.DebugOnlyGetState();
         var pcs = player.PlayerCombatState;
         if (state == null || pcs == null) return;
@@ -51,15 +63,20 @@ internal static class CombatReader {
         var anchors = scene.Visible<NHandCardHolder>("NCardHolder").Where(h => h.CardModel != null)
             .GroupBy(h => h.CardModel!).ToDictionary(g => g.Key, g => g.First());
         var hand = new List<Fields>();
-        var localTurn = state.CurrentSide.ToString() == "Player" && !CombatManager.Instance.PlayerActionsDisabled;
+        var manager = CombatManager.Instance;
+        bool playerTurn = pcs.Phase == PlayerTurnPhase.Play && !manager.IsPlayerReadyToEndTurn(player)
+            && !manager.IsOverOrEnding;
+        bool localTurn = playerTurn && !manager.PlayerActionsDisabled && !RunManager.Instance.ActionExecutor.IsRunning;
         foreach (var card in pcs.Hand.Cards) {
             var choice = RunReader.Card(card, PileType.Hand);
-            choice["key"] = "hand:" + hand.Count + ":" + card.Id.Entry;
-            var targets = state.Enemies.Where(e => e.IsAlive && e.IsHittable && presented.ContainsKey(e) && card.IsValidTarget(e))
+            choice["key"] = CardKey(card);
+            var candidates = card.TargetType is TargetType.AnyAlly or TargetType.AnyPlayer
+                ? state.PlayerCreatures.AsEnumerable() : state.Enemies.AsEnumerable();
+            var targets = candidates.Where(e => e.IsAlive && e.IsHittable && presented.ContainsKey(e) && card.IsValidTarget(e))
                 .Select(Key).ToArray();
             choice["targets"] = targets;
             choice["enabled"] = choice["playable"] = localTurn && card.CanPlay() &&
-                (card.TargetType != TargetType.AnyEnemy || targets.Length > 0);
+                (!SelectsTarget(card) || targets.Length > 0);
             if (anchors.TryGetValue(card, out var holder) && holder.Hitbox != null) WindowInfo.Anchor(choice, holder.Hitbox);
             hand.Add(choice);
         }
@@ -75,5 +92,34 @@ internal static class CombatReader {
         frame["screen"] = "combat";
         frame["options"] = options;
         frame["enemies"] = threat;
+        frame["allies"] = state.PlayerCreatures.Where(presented.ContainsKey)
+            .Select(c => {
+                var ally = new Fields { ["id"] = Key(c), ["name"] = c.Name, ["hp"] = c.CurrentHp };
+                WindowInfo.Anchor(ally, presented[c].Hitbox ?? presented[c]);
+                return ally;
+            }).ToArray();
+        var turn = new Fields { ["playerTurn"] = playerTurn, ["ready"] = localTurn };
+        frame["combatTurn"] = turn;
+        guard("combatHistory", () => ReadTurnLog(turn, state, player));
+    }
+
+    private static void ReadTurnLog(Fields turn, ICombatState state, Player player) {
+        var plays = new List<Fields>();
+        int interruptions = 0;
+        foreach (var entry in CombatManager.Instance.History.Entries.Where(e => e.HappenedThisTurn(state))) {
+            if (entry is CardPlayFinishedEntry finished) {
+                var play = finished.CardPlay;
+                if (play.Player != player || play.IsAutoPlay) { interruptions++; continue; }
+                if (play.IsLastInSeries) plays.Add(new Fields {
+                    ["key"] = CardKey(play.Card),
+                    ["target"] = SelectsTarget(play.Card) && play.Target != null ? Key(play.Target) : ""
+                });
+            } else if (entry is PotionUsedEntry || (entry.Actor == player.Creature && entry is (CardDrawnEntry or CardDiscardedEntry))) {
+                interruptions++;
+            }
+        }
+        turn["combatId"] = Id(state);
+        turn["plays"] = plays;
+        turn["interruptions"] = interruptions;
     }
 }

@@ -5,12 +5,23 @@ use eframe::egui::{
 };
 
 pub const INK: Color32 = Color32::from_rgb(237, 231, 223);
-pub const MUTED: Color32 = Color32::from_rgb(170, 166, 162);
-pub const GOLD: Color32 = Color32::from_rgb(242, 185, 104);
-pub const BG: Color32 = Color32::from_rgb(29, 28, 31);
-pub const SIDEBAR: Color32 = Color32::from_rgb(23, 22, 25);
-pub const SURFACE: Color32 = Color32::from_rgb(43, 40, 43);
-pub const OUTLINE: Color32 = Color32::from_rgb(75, 70, 71);
+pub const MUTED: Color32 = Color32::from_rgb(158, 164, 179);
+pub const DIM: Color32 = Color32::from_rgb(110, 116, 133);
+pub const GOLD: Color32 = Color32::from_rgb(232, 178, 92);
+pub const GOLD_DIM: Color32 = Color32::from_rgb(158, 118, 59);
+pub const GOLD_DARK: Color32 = Color32::from_rgb(56, 44, 24);
+pub const BG: Color32 = Color32::from_rgb(20, 21, 26);
+pub const SIDEBAR: Color32 = Color32::from_rgb(16, 17, 22);
+pub const SURFACE: Color32 = Color32::from_rgb(30, 32, 40);
+pub const SURFACE_ALT: Color32 = Color32::from_rgb(25, 27, 34);
+pub const SURFACE_ELEVATED: Color32 = Color32::from_rgb(39, 42, 53);
+pub const OUTLINE: Color32 = Color32::from_rgb(66, 72, 87);
+pub const IRON_OUTER: Color32 = Color32::from_rgb(80, 86, 102);
+pub const IRON_INNER: Color32 = Color32::from_rgb(44, 48, 60);
+pub const POSITIVE: Color32 = Color32::from_rgb(76, 195, 138);
+pub const CAUTION: Color32 = Color32::from_rgb(227, 148, 72);
+pub const DANGER: Color32 = Color32::from_rgb(217, 92, 92);
+pub const DANGER_DARK: Color32 = Color32::from_rgb(46, 26, 30);
 
 pub fn tr(en: bool, korean: &'static str, english: &'static str) -> &'static str {
     if en {
@@ -20,17 +31,41 @@ pub fn tr(en: bool, korean: &'static str, english: &'static str) -> &'static str
     }
 }
 
+pub fn bold_font(size: f32) -> egui::FontId {
+    egui::FontId::new(size, FontFamily::Name("bold".into()))
+}
+
 pub fn setup(ctx: &egui::Context) {
     re_ui::apply_style_and_install_loaders(ctx);
     ctx.add_font(FontInsert::new(
-        "NanumGothic",
-        FontData::from_static(include_bytes!("../../assets/fonts/NanumGothic-Regular.ttf")),
-        [FontFamily::Proportional, FontFamily::Monospace]
-            .map(|family| InsertFontFamily {
-                family,
+        "GyeonggiBatang",
+        FontData::from_static(include_bytes!(
+            "../../assets/fonts/GyeonggiBatang-Regular.otf"
+        )),
+        vec![
+            InsertFontFamily {
+                family: FontFamily::Proportional,
+                priority: FontPriority::Highest,
+            },
+            InsertFontFamily {
+                family: FontFamily::Monospace,
                 priority: FontPriority::Lowest,
-            })
-            .into(),
+            },
+            InsertFontFamily {
+                family: FontFamily::Name("bold".into()),
+                priority: FontPriority::Lowest,
+            },
+        ],
+    ));
+    ctx.add_font(FontInsert::new(
+        "GyeonggiBatangBold",
+        FontData::from_static(include_bytes!(
+            "../../assets/fonts/GyeonggiBatang-Bold.otf"
+        )),
+        vec![InsertFontFamily {
+            family: FontFamily::Name("bold".into()),
+            priority: FontPriority::Highest,
+        }],
     ));
     ctx.style_mut(|style| {
         style.spacing.item_spacing = egui::vec2(8., 9.);
@@ -53,45 +88,16 @@ pub fn setup(ctx: &egui::Context) {
         v.widgets.inactive.bg_fill = SURFACE;
         v.widgets.noninteractive.bg_stroke.color = OUTLINE;
         v.widgets.noninteractive.fg_stroke.color = INK;
-        v.widgets.hovered.bg_fill = Color32::from_rgb(75, 64, 58);
-        v.widgets.active.bg_fill = Color32::from_rgb(101, 76, 56);
-        v.selection.bg_fill = Color32::from_rgb(99, 70, 45);
+        v.widgets.hovered.bg_fill = SURFACE_ELEVATED;
+        v.widgets.active.bg_fill = GOLD_DARK;
+        v.selection.bg_fill = Color32::from_rgb(42, 38, 34);
         v.hyperlink_color = GOLD;
     });
 }
 
 pub fn icon() -> egui::IconData {
-    const S: usize = 48;
-    let mut rgba = Vec::with_capacity(S * S * 4);
-    for y in 0..S {
-        for x in 0..S {
-            let edge = (x as i32 - 24).abs();
-            let spire = y >= 6 && y <= 28 && edge <= (y as i32 - 6) / 4;
-            let anvil = (28..32).contains(&y) && x >= 5 + y - 28 && x < 41
-                || (32..35).contains(&y) && x >= 13 && x < 36
-                || (35..40).contains(&y) && edge <= 5
-                || (40..43).contains(&y) && edge <= 12;
-            let c = if spire || anvil { GOLD } else { SIDEBAR };
-            rgba.extend_from_slice(&c.to_array());
-        }
-    }
-    egui::IconData {
-        rgba,
-        width: S as u32,
-        height: S as u32,
-    }
+    eframe::icon_data::from_png_bytes(include_bytes!("../../packaging/icon.png"))
+        .expect("bundled Spiresmith icon must be a valid PNG")
 }
 
-pub fn screen_name(key: &str, en: bool) -> &str {
-    match key {
-        "combat" => tr(en, "전투", "Combat"),
-        "reward" => tr(en, "카드 보상", "Card reward"),
-        "shop" => tr(en, "상점", "Shop"),
-        "map" => tr(en, "지도", "Map"),
-        "event" => tr(en, "이벤트", "Event"),
-        "rest" => tr(en, "휴식", "Rest site"),
-        "ancient" => tr(en, "고대인", "Ancient"),
-        "idle" | "" => tr(en, "대기", "Idle"),
-        other => other,
-    }
-}
+pub(crate) use crate::coach::screen_name;

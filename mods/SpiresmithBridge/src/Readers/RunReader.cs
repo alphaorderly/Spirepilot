@@ -19,6 +19,10 @@ namespace SpiresmithBridge;
 // Methods in Readers/ are the only part coupled to a particular game API. The wire IDs are version-independent.
 internal static class RunReader {
     private static readonly FieldInfo? StartTime = typeof(RunManager).GetField("_startTime", BindingFlags.Instance | BindingFlags.NonPublic);
+    private static readonly MethodInfo? UpgradeWithFlag =
+        typeof(CardModel).GetMethod("UpgradeInternal", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(bool) }, null);
+    private static readonly MethodInfo? UpgradeNoArgs =
+        typeof(CardModel).GetMethod("UpgradeInternal", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
     private sealed class CachedCard {
         public int Level;
         public EnchantmentModel? Enchantment;
@@ -84,7 +88,8 @@ internal static class RunReader {
             // numbers and costs and clears listeners. Its preview never enters the player's run or deck.
             string upgraded = Text(() => {
                 var copy = (CardModel)card.MutableClone();
-                copy.UpgradeInternal(true);
+                if (UpgradeWithFlag != null) UpgradeWithFlag.Invoke(copy, new object[] { true });
+                else UpgradeNoArgs?.Invoke(copy, null);
                 copy.UpgradePreviewType = CardUpgradePreviewType.Deck;
                 row["upgradedCost"] = copy.EnergyCost.GetWithModifiers(CostModifiers.None);
                 return copy.GetDescriptionForUpgradePreview();

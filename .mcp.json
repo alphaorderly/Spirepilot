@@ -1,8 +1,0 @@
-{
-  "mcpServers": {
-    "openai-image": {
-      "command": "node",
-      "args": ["tools/openai-image-mcp/server.mjs"]
-    }
-  }
-}

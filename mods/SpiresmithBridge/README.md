@@ -27,6 +27,8 @@ python mods/SpiresmithBridge/build.py "/path/to/Slay the Spire 2"
 
 브리지가 `~/.spiresmith/bridge-v1.json`을 기록합니다. 개발용 출력 디렉터리는 `SPIRESMITH_BRIDGE_DIR` 환경 변수로 변경할 수 있습니다. 게임 스레드는 최근 상태만 전달하고, 백그라운드 작업자가 JSON 직렬화와 파일 교체를 수행합니다. 상태가 그대로면 1초마다 파일 수정 시각만 갱신합니다. `session`과 `seq`로 실제 상태 변경을 구분합니다.
 
+브리지 1.1.0은 손패의 카드 인스턴스마다 고유 키를 부여합니다. `combatTurn`의 `playerTurn`과 `ready`는 플레이어 차례와 입력 가능 상태를 구분합니다. `plays`에는 이번 턴에 로컬 플레이어가 사용을 마친 카드 키와 그 대상 ID가 순서대로 담깁니다. `interruptions`는 드로우, 버리기, 물약, 자동 사용 등 연계를 중단할 사건의 수입니다.
+
 화면 이름은 `idle`, `reward`, `selection`, `upgrade`, `combat`, `map`, `shop`, `rest`, `event`, `ancient`입니다. 화면별 선택지는 `options`에 있으며 `enabled`는 게임에서 입력할 수 있는 상태를 나타냅니다. 지도는 화면 밖 노드를 포함해 `map.nodes[].children`으로 연결을 전달합니다.
 
 컨트롤의 `x`, `y`는 게임 클라이언트 영역 안에서 정규화한 중앙점입니다. `width`, `height`는 회전과 배율을 반영한 경계 사각형의 정규화 크기입니다. 스크롤과 애니메이션 중에는 화면 밖 좌표도 발생합니다. `window`는 데스크톱의 실제 게임 클라이언트 사각형입니다. Windows는 `units=pixels`를, macOS의 AppKit 경로는 `units=points`를 반환합니다. 데스크톱의 원점은 주 모니터 좌측 상단입니다. headless 실행에서는 컨트롤 좌표를 생략합니다.

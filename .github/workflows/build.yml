@@ -54,7 +54,7 @@ jobs:
           (Split-Path -Parent $gl) >> $env:GITHUB_PATH
           "SPIRESMITH_CI_GL_DIRECTORY=$(Split-Path -Parent $gl)" >> $env:GITHUB_ENV
           'GALLIUM_DRIVER=llvmpipe' >> $env:GITHUB_ENV
-      - name: Launch packaged reward overlay
+      - name: Verify packaged offline reward screen
         run: python scripts/smoke-native.py out/${{ matrix.package }}
       - name: Upload tested package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

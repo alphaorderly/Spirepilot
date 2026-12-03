@@ -1,6 +1,6 @@
 # Spiresmith 런 코치
 
-Slay the Spire 2의 손패·적 의도, 카드 보상, 상점, 지도, 휴식, 강화, 이벤트·고대인 선택을 비교하는 Rust + egui 데스크톱 코치입니다. 게임 상태는 Spiresmith의 읽기 전용 C# 모드에서 받습니다. 로컬 추천에는 계정이나 API 키가 필요 없습니다.
+Slay the Spire 2의 손패·적 의도, 카드 보상, 상점, 지도, 휴식, 강화, 이벤트·고대인 선택을 비교하는 Rust + egui 데스크톱 코치입니다. 게임 상태는 Spiresmith의 읽기 전용 C# 모드에서 받습니다. 게임 상태와 선택 기록은 설정 없이 볼 수 있습니다. 실시간 추천과 AI 복기에는 모델 프로필과 API 키가 필요합니다. 전투는 내 차례에 **연계 요청**을 누르면 AI가 카드 사용 순서와 대상을 제시합니다. 보상과 상점에서는 선택지가 뜨면 자동으로 요청합니다.
 
 ## 설치
 
@@ -29,24 +29,11 @@ Windows x64에서는 MSVC Rust와 Windows SDK를, Apple Silicon에서는 기본 
 | --- | --- |
 | 게임 내부 타입과 화면별 수집 | `mods/SpiresmithBridge/src/Readers/` |
 | 브리지 연결, 게임 설치 및 저장 파일 탐색 | `src/bridge.rs`, `src/game.rs` |
-| 전투·보상·지도·상점·이벤트·휴식 추천 | `src/coach/decision/` |
+| 게임 상태 정리와 선택 가능 여부 확인 | `src/coach/decision.rs` |
 | 공개 통계, AI, 프로필, 복기 | `src/coach/` |
 | 오버레이, 창 추적, 단축키 | `src/desktop/` |
 | 설치된 게임의 PCK 리소스 | `src/art.rs` |
 
-공개 통계는 Spire Codex에서 받습니다. 앱은 로컬 추천을 먼저 표시하며 설정에서 실시간·복기용 AI 프로필을 따로 선택할 수 있습니다. 카드 그림과 유물 아이콘은 사용자의 게임 파일에서 읽습니다. 번들 영문 카드 목록은 개발 시 `node scripts/update-card-snapshot.cjs`로 갱신합니다. 정식 채널 데이터만 받으려면 `--release`를 붙입니다.
+공개 통계는 Spire Codex에서 받습니다. AI는 현재 게임 상태와 조회된 공개 통계를 참고합니다. 설정에서 실시간·복기용 AI 프로필을 따로 선택할 수 있습니다. 카드 그림과 유물 아이콘은 사용자의 게임 파일에서 읽습니다. 번들 영문 카드 목록은 개발 시 `node scripts/update-card-snapshot.cjs`로 갱신합니다. 정식 채널 데이터만 받으려면 `--release`를 붙입니다.
 
 [게임 업데이트 대응 절차](docs/playtest-overlay-plan.md) · [오프라인 재생](docs/coach-evaluation.md)
-
-## 이미지 생성 도구 (개발용)
-
-`tools/openai-image-mcp/`는 OpenAI API로 그림을 만드는 로컬 MCP 서버입니다. OpenAI 공식 `openai` 패키지와 MCP 공식 SDK만 사용하며, 프로젝트 루트의 `.mcp.json`으로 이 프로젝트의 Claude Code 세션에만 등록됩니다. 앱 빌드에는 포함되지 않습니다.
-
-```sh
-cd tools/openai-image-mcp && npm install && cd ../..
-node tools/openai-image-mcp/set-key.mjs           # API 키 입력(화면에 표시되지 않음), OpenAI에서 확인 후 저장
-node tools/openai-image-mcp/set-key.mjs --check   # 저장된 키 확인
-node tools/openai-image-mcp/set-key.mjs --remove  # 저장된 키 삭제
-```
-
-키는 Windows 자격 증명 관리자에 `Spiresmith/OpenAI API key`로 저장되고, 설정 파일이나 환경 변수에는 남지 않습니다. OpenAI가 거절한 키는 저장하지 않습니다. 서버는 `image_models`(무료)와 `generate_image`(호출마다 과금) 두 도구를 제공하고, 그림은 프로젝트 폴더 안에만 저장합니다. 결과물은 git에서 제외되는 `.local/art/` 아래에 두는 것을 권장합니다.

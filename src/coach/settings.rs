@@ -215,7 +215,7 @@ impl Default for Settings {
             language: "ko".into(),
             show_guide: true,
             show_overlay: true,
-            position: "left".into(),
+            position: "bottom-left".into(),
             font_size: 14.,
             ai_enabled: false,
             profiles: vec![Profile::default()],
@@ -225,6 +225,15 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    pub fn normalized_position(&self) -> &'static str {
+        match self.position.as_str() {
+            "bottom-left" | "left" | "bottom" => "bottom-left",
+            "bottom-right" | "right" => "bottom-right",
+            "top-left" => "top-left",
+            "top-right" => "top-right",
+            _ => "bottom-left",
+        }
+    }
     pub fn profile(&self, id: &str) -> Result<&Profile, String> {
         self.profiles
             .iter()
@@ -245,7 +254,10 @@ impl Settings {
         self.profile(&self.live_profile)?;
         self.profile(&self.review_profile)?;
         if !matches!(self.language.as_str(), "en" | "ko")
-            || !matches!(self.position.as_str(), "left" | "right" | "bottom")
+            || !matches!(
+                self.position.as_str(),
+                "bottom-left" | "bottom-right" | "top-left" | "top-right" | "left" | "right" | "bottom"
+            )
             || !(10.0..=36.0).contains(&self.font_size)
         {
             return Err("Invalid display settings".into());
@@ -307,19 +319,39 @@ pub fn read_key(dir: &Path, p: &Profile) -> Result<String, String> {
 }
 pub fn optional_key(dir: &Path, p: &Profile) -> Result<Option<String>, String> {
     p.validate()?;
-    match fs::read_to_string(
-        dir.join("spiresmith-keys")
-            .join(format!("{}.txt", p.key_name())),
-    ) {
-        Ok(s) => Ok(Some(s.trim().to_owned()).filter(|s| !s.is_empty())),
+    optional_named_key(dir, p.key_name())
+}
+pub fn write_key(dir: &Path, p: &Profile, key: &str) -> Result<(), String> {
+    p.validate()?;
+    write_named_key(dir, p.key_name(), key)
+}
+pub fn optional_codex_key(dir: &Path) -> Result<Option<String>, String> {
+    optional_named_key(dir, "spire-codex")
+}
+pub fn write_codex_key(dir: &Path, key: &str) -> Result<(), String> {
+    write_named_key(dir, "spire-codex", key)
+}
+fn optional_named_key(dir: &Path, name: &str) -> Result<Option<String>, String> {
+    if !safe_id(name) {
+        return Err("Invalid credential reference".into());
+    }
+    match fs::read_to_string(dir.join("spiresmith-keys").join(format!("{name}.txt"))) {
+        Ok(s) => Ok(s
+            .lines()
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.to_string()),
     }
 }
-pub fn write_key(dir: &Path, p: &Profile, key: &str) -> Result<(), String> {
-    p.validate()?;
+fn write_named_key(dir: &Path, name: &str, key: &str) -> Result<(), String> {
+    if !safe_id(name) {
+        return Err("Invalid credential reference".into());
+    }
     let folder = dir.join("spiresmith-keys");
-    let path = folder.join(format!("{}.txt", p.key_name()));
+    let path = folder.join(format!("{name}.txt"));
     let key = key.trim();
     if key.is_empty() {
         return match fs::remove_file(path) {
@@ -328,7 +360,7 @@ pub fn write_key(dir: &Path, p: &Profile, key: &str) -> Result<(), String> {
             Err(e) => Err(e.to_string()),
         };
     }
-    if !(16..=1024).contains(&key.len()) || !key.bytes().all(|c| (33..=126).contains(&c)) {
+    if !(8..=1024).contains(&key.len()) || !key.bytes().all(|c| (33..=126).contains(&c)) {
         return Err("Invalid API key".into());
     }
     #[cfg(unix)]

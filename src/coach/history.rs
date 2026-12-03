@@ -10,7 +10,7 @@ use std::collections::HashSet;
 pub struct HistoryRow {
     pub id: String,
     pub title: String,
-    pub advice: Advice,
+    pub advice: Option<Advice>,
     pub review: Option<Advice>,
     pub actual: Option<String>,
     pub(crate) input: Value,
@@ -135,6 +135,7 @@ fn legacy_row(row: &Value) -> Option<HistoryRow> {
         .collect::<Vec<_>>()
         .join(" · ");
     let base = Advice {
+        combat_plan: None,
         id: id.clone(),
         title: title.clone(),
         detail: details,
@@ -145,6 +146,8 @@ fn legacy_row(row: &Value) -> Option<HistoryRow> {
             .collect(),
         choice,
         routes: vec![],
+        insights: vec![],
+        meta: None,
     };
     let advice = if row["answer"].is_object() {
         retained_answer(&base, &row["answer"], &options)
@@ -170,7 +173,7 @@ fn legacy_row(row: &Value) -> Option<HistoryRow> {
     Some(HistoryRow {
         id,
         title,
-        advice,
+        advice: Some(advice),
         review,
         actual,
         input,

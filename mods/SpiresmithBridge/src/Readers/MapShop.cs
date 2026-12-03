@@ -28,6 +28,10 @@ internal static class ShopReader {
                 _ => null
             };
             if (row == null) continue;
+            if (entry is MerchantCardEntry cardEntry) {
+                if (row.TryGetValue("cost", out var energyCost)) row["energyCost"] = energyCost;
+                if (cardEntry.IsOnSale) row["onSale"] = true;
+            }
             row["enabled"] = entry.EnoughGold && slot.Hitbox?.IsEnabled == true && (entry is not MerchantPotionEntry || player.HasOpenPotionSlots);
             row["cost"] = entry.Cost;
             row["key"] = "shop:" + options.Count + ":" + row["id"];
