@@ -1502,6 +1502,14 @@ mod tests {
             assert_eq!(nodes["2,3"]["next"], json!(["2,4"]));
             assert_eq!(nodes["2,4"]["kind"], "RestSite");
             assert_eq!(nodes["1,5"]["next"], json!([]));
+            let analysis = &input["game"]["map"]["analysis"];
+            assert_eq!(analysis["2,3"]["beforeFirstRest"]["canReachRest"], true);
+            assert_eq!(analysis["2,3"]["beforeFirstRest"]["minCombats"], 1);
+            assert_eq!(analysis["0,3"]["beforeFirstRest"]["canReachRest"], false);
+            assert_eq!(
+                analysis["2,3"]["referencePaths"][0]["path"],
+                json!(["2,3", "2,4", "1,5"])
+            );
             let rating =
                 &body["output_config"]["format"]["schema"]["properties"]["ratings"]["items"];
             assert!(rating["required"]
@@ -2232,6 +2240,14 @@ mod tests {
         assert_eq!(stats["0,1"]["fatalPct"], 5.0);
         assert_eq!(stats["0,1"]["avgDamage"], 12.5);
         assert_eq!(stats["0,1"]["count"], 400);
+        assert_eq!(stats["actRoomStats"]["elite"]["avgDamage"], 12.5);
+        assert_eq!(stats["actRoomStats"]["monster"]["avgDamage"], 6.0);
+        assert!(stats["actRoomStats"]["boss"].is_null());
+        assert!(stats["_meta"]["encounterRisks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str().unwrap_or("").starts_with("[전투] M1")));
         assert!(stats["2,1"].is_null());
         let early = remote::preview(&map, &stats, false).unwrap();
         assert_eq!(early.insights.len(), 2);

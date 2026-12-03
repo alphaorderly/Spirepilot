@@ -430,6 +430,10 @@ pub fn advise(
     let map_rooms = (s(input, "screen") == "map").then(|| super::map::rooms(&input["map"]));
     if let Some(rooms) = &map_rooms {
         safe["map"]["nodes"] = json!(rooms);
+        let analysis = super::map::analyze(rooms, items(&safe, "options"), stats);
+        if !analysis.is_empty() {
+            safe["map"]["analysis"] = json!(analysis);
+        }
     }
     let options = items(&safe, "options");
     if options.is_empty() {
@@ -1972,6 +1976,23 @@ impl Codex {
                     entry.1 += number(scoped, "fatal").unwrap_or(0);
                     entry.2 += scoped["avg_damage"].as_f64().unwrap_or(0.0) * total as f64;
                 }
+                let mut act_room_stats = serde_json::Map::new();
+                for room in ["monster", "elite", "boss"] {
+                    if let Some(&(total, fatal, damage)) = pooled.get(room).filter(|p| p.0 > 0) {
+                        act_room_stats.insert(
+                            room.to_owned(),
+                            json!({
+                                "fatalPct": (fatal as f64 * 1000.0 / total as f64).round() / 10.0,
+                                "avgDamage": (damage * 10.0 / total as f64).round() / 10.0,
+                                "count": total,
+                                "scope": bracket,
+                            }),
+                        );
+                    }
+                }
+                if !act_room_stats.is_empty() {
+                    result["actRoomStats"] = Value::Object(act_room_stats);
+                }
                 for o in options {
                     let room = match s(o, "mapKind").to_ascii_lowercase().as_str() {
                         "monster" => "monster",
@@ -2006,10 +2027,11 @@ impl Codex {
                     let fatal = number(scoped, "fatal").unwrap_or(0);
                     let avg_dmg = scoped["avg_damage"].as_f64().unwrap_or(0.0);
                     let fatal_pct = (fatal as f64) * 100.0 / (total as f64);
-                    let tag = if is_boss {
-                        tr(en, "보스", "Boss")
-                    } else {
-                        tr(en, "엘리트", "Elite")
+                    let tag = match room_type {
+                        "boss" if is_boss => tr(en, "보스", "Boss"),
+                        "elite" => tr(en, "엘리트", "Elite"),
+                        "monster" => tr(en, "전투", "Fight"),
+                        _ => room_type,
                     };
                     risks.push((
                         is_boss,
