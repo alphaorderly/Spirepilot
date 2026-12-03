@@ -228,6 +228,7 @@ const ITEM_FIELDS: &[&str] = &[
     "maxHp",
     "intent",
     "intents",
+    "pattern",
     "powers",
     "stacks",
     "enchantment",
@@ -252,6 +253,10 @@ const ITEM_FIELDS: &[&str] = &[
     "choices",
     "riders",
     "modifiers",
+    "isSelf",
+    "hand",
+    "character",
+    "stars",
 ];
 pub fn semantic(frame: &Value) -> Value {
     let mut out = only(
@@ -340,7 +345,7 @@ pub fn semantic(frame: &Value) -> Value {
         out["allies"] = items(frame, "allies").iter().map(|v| only(v, ITEM_FIELDS)).collect();
         if frame["combatTurn"].is_object() {
             let turn = &frame["combatTurn"];
-            out["combatTurn"] = only(turn, &["combatId", "playerTurn", "ready", "interruptions"]);
+            out["combatTurn"] = only(turn, &["combatId", "playerTurn", "ready", "interruptions", "allyPlays"]);
             if let Some(plays) = turn["plays"].as_array() {
                 out["combatTurn"]["plays"] = plays.iter().map(|p| only(p, &["key", "target"])).collect();
             }

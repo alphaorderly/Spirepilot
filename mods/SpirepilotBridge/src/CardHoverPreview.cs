@@ -36,6 +36,7 @@ internal sealed class CardHoverPreview : IDisposable {
     private CardModel? currentCard;
     private PileType currentPile;
     private Control? currentAnchor;
+    private Control? currentEdgeAnchor;
     private Placement placement = Placement.Right;
     private int fontSize = 14;
 
@@ -83,11 +84,12 @@ internal sealed class CardHoverPreview : IDisposable {
         descLabel.AddThemeFontSizeOverride("font_size", fontSize);
     }
 
-    public void Show(CardModel card, PileType pile, Control anchor, Placement side, bool ko) {
+    public void Show(CardModel card, PileType pile, Control anchor, Placement side, bool ko, Control? edgeAnchor = null) {
         if (!GodotObject.IsInstanceValid(root) || !GodotObject.IsInstanceValid(nativeLayer) || !GodotObject.IsInstanceValid(fallback)) return;
         currentCard = card;
         currentPile = pile;
         currentAnchor = anchor;
+        currentEdgeAnchor = edgeAnchor;
         placement = side;
 
         if (!nativeFailed && TryShowNative(card, pile)) {
@@ -106,6 +108,7 @@ internal sealed class CardHoverPreview : IDisposable {
         if (onlyIfCard != null && !ReferenceEquals(currentCard, onlyIfCard)) return;
         currentCard = null;
         currentAnchor = null;
+        currentEdgeAnchor = null;
         if (GodotObject.IsInstanceValid(nativeLayer)) nativeLayer.Visible = false;
         if (GodotObject.IsInstanceValid(fallback)) fallback.Visible = false;
     }
@@ -189,14 +192,17 @@ internal sealed class CardHoverPreview : IDisposable {
         if (currentAnchor == null || !GodotObject.IsInstanceValid(currentAnchor))
             return new Vector2(margin, margin);
         var rect = currentAnchor.GetGlobalRect();
+        var edgeRect = currentEdgeAnchor != null && GodotObject.IsInstanceValid(currentEdgeAnchor) && currentEdgeAnchor.IsVisibleInTree()
+            ? currentEdgeAnchor.GetGlobalRect()
+            : rect;
         float x, y;
         if (placement == Placement.Right) {
-            x = rect.End.X + gap;
-            if (x + previewSize.X > viewport.X - margin) x = rect.Position.X - previewSize.X - gap;
+            x = edgeRect.End.X + gap;
+            if (x + previewSize.X > viewport.X - margin) x = edgeRect.Position.X - previewSize.X - gap;
             y = rect.GetCenter().Y - previewSize.Y * 0.5f;
         } else if (placement == Placement.Left) {
-            x = rect.Position.X - previewSize.X - gap;
-            if (x < margin) x = rect.End.X + gap;
+            x = edgeRect.Position.X - previewSize.X - gap;
+            if (x < margin) x = edgeRect.End.X + gap;
             y = rect.GetCenter().Y - previewSize.Y * 0.5f;
         } else {
             x = rect.GetCenter().X - previewSize.X * 0.5f;

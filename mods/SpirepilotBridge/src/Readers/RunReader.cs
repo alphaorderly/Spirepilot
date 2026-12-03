@@ -11,6 +11,8 @@ using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Entities.Relics;
+using MegaCrit.Sts2.Core.Helpers;
+using MegaCrit.Sts2.Core.HoverTips;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
@@ -100,10 +102,33 @@ internal static class RunReader {
                 ["name"] = Text(() => p.Title.GetFormattedText(), p.Id.Entry),
                 ["amount"] = p.Amount
             };
-            string desc = HudStyle.GameText(Text(() => p.SmartDescription.GetFormattedText()));
+            string desc = PowerDescription(p);
             if (desc.Length > 0) row["description"] = desc;
             return row;
         }).ToArray();
+
+    public static string PowerDescription(PowerModel power, int? amountOverride = null) {
+        if (amountOverride == null && power.IsMutable && power.Owner != null) {
+            string tip = Text(() => {
+                foreach (var hover in power.HoverTips) {
+                    if (hover is HoverTip ht && !string.IsNullOrEmpty(ht.Description))
+                        return ht.Description;
+                }
+                return "";
+            });
+            if (tip.Length > 0) return HudStyle.GameText(tip);
+        }
+        string formatted = Text(() => {
+            var loc = power.Description;
+            try { power.DynamicVars.AddTo(loc); } catch (Exception) { }
+            loc.Add("Amount", (decimal)(amountOverride ?? power.Amount));
+            loc.Add("singleStarIcon", "[img]res://images/packed/sprite_fonts/star_icon.png[/img]");
+            try { loc.Add("energyPrefix", EnergyIconHelper.GetPrefix(power)); } catch (Exception) { }
+            return loc.GetFormattedText();
+        });
+        if (formatted.Length > 0) return HudStyle.GameText(formatted);
+        return HudStyle.GameText(Text(() => power.GetDumbHoverTip(amountOverride).Description));
+    }
 
     public static string Text(Func<string> getter, string fallback = "") {
         // Localized descriptions can be absent on modded items, or while a scene is being constructed.

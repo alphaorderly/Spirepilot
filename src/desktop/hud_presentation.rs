@@ -272,7 +272,19 @@ pub(super) fn presentation(state: &Value, advice: &Advice, en: bool) -> Value {
         .unwrap_or(&[]);
     let selected_option =
         selected.and_then(|key| options.iter().find(|opt| option_key(opt) == key));
-    let corner_tab = if selected_option.is_some_and(is_skip) {
+    let briefing = advice
+        .combat_plan
+        .as_ref()
+        .and_then(|plan| plan.briefing.as_ref());
+    let corner_tab = if let Some(b) = briefing {
+        match b.plan_style.as_str() {
+            "defensive" => tr(en, "방어", "DEFEND"),
+            "aggressive" => tr(en, "공세", "OFFENSE"),
+            "setup" => tr(en, "세팅", "SETUP"),
+            "coop" => tr(en, "협동", "CO-OP"),
+            _ => tr(en, "브리핑", "BRIEF"),
+        }
+    } else if selected_option.is_some_and(is_skip) {
         tr(en, "★ 넘기기", "★ Skip")
     } else if selected.is_some() {
         match screen {
@@ -296,7 +308,9 @@ pub(super) fn presentation(state: &Value, advice: &Advice, en: bool) -> Value {
         .as_ref()
         .and_then(|plan| plan.steps.get(plan.next))
         .filter(|step| Some(step.key.as_str()) == selected && !step.label.is_empty());
-    let hero_title = if let Some(step) = current_step {
+    let hero_title = if let Some(b) = briefing.filter(|b| !b.headline.is_empty()) {
+        b.headline.clone()
+    } else if let Some(step) = current_step {
         step.label.clone()
     } else if let Some(opt) = selected_option {
         if screen == "map" {

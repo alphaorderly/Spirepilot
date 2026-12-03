@@ -220,11 +220,23 @@ impl Desktop {
                 self.selected_route = None;
                 self.expanded_offer = None;
             }
-            if !self.replay && !self.smoke
-                && live.frame.as_deref().is_some_and(|f| self.hud_client.requested(f))
-            {
-                self.coach.retry_live();
-                self.coach.request_combat();
+            if !self.replay && !self.smoke {
+                if let Some(action) = live
+                    .frame
+                    .as_deref()
+                    .and_then(|f| self.hud_client.poll_request(f))
+                {
+                    match action {
+                        hud::HudAction::Cancel => self.coach.cancel_combat(),
+                        hud::HudAction::Request { focus, force } => {
+                            if matches!(self.coach.live_state, crate::coach::LiveState::Failed(_)) {
+                                self.coach.retry_live();
+                            }
+                            self.coach
+                                .request_combat_with_focus(focus.as_deref(), force);
+                        }
+                    }
+                }
             }
             self.live = live;
         }
@@ -453,38 +465,100 @@ impl Desktop {
         ui_divider(ui, FrameTone::Iron);
         ui.add_space(6.0);
         use crate::coach::LiveState;
-        match &self.coach.live_state {
-            LiveState::NeedsSetup => {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(tr(
-                        en,
-                        "AI를 연결하면 추천을 볼 수 있습니다.",
-                        "Connect an AI provider for recommendations.",
-                    ));
-                    if ui.button(tr(en, "AI 설정", "AI settings")).clicked() {
-                        self.prefs.tab = preferences::SettingsTab::AiProfiles;
-                        self.page = Page::Settings;
+        let is_combat = screen == "combat";
+        let has_teammates = state["allies"]
+            .as_array()
+            .is_some_and(|a| a.iter().filter(|x| x["isSelf"] != true).count() > 0 && a.len() > 1);
+        if is_combat && self.coach.settings.ai_enabled && !matches!(self.coach.live_state, LiveState::NeedsSetup) {
+            ui.horizontal_wrapped(|ui| {
+                let mut focuses: Vec<(&str, &str, &str)> = vec![
+                    ("balanced", "균형", "Balanced"),
+                    ("defensive", "방어", "Safe"),
+                    ("aggressive", "공세", "Kill"),
+                ];
+                if has_teammates {
+                    focuses.push(("coop", "협동", "Co-op"));
+                }
+                for (code, ko, eng) in focuses {
+                    let active = self.coach.combat_focus == code;
+                    if style_kit::ui_tab_button(ui, tr(en, ko, eng), active).clicked() {
+                        let had_briefing = self
+                            .coach
+                            .advice
+                            .as_ref()
+                            .and_then(|a| a.combat_plan.as_ref())
+                            .is_some();
+                        self.coach.combat_focus = code.to_owned();
+                        if had_briefing || self.coach.live_state == LiveState::Waiting {
+                            self.coach.request_combat_with_focus(Some(code), true);
+                        }
                     }
-                });
-            }
-            LiveState::CombatReady => {
-                if ui.button(tr(en, "연계 요청", "Request combat plan")).clicked() {
-                    self.coach.request_combat();
                 }
-            }
-            LiveState::Waiting => {
-                ui.label(tr(en, "AI 응답 대기 중…", "Waiting for AI…"));
-            }
-            LiveState::Failed(error) => {
-                ui.colored_label(
-                    CAUTION,
-                    format!("{} · {error}", tr(en, "AI 추천 실패", "AI request failed")),
-                );
-                if ui.button(tr(en, "다시 시도", "Retry")).clicked() {
-                    self.coach.retry_live();
+                ui.add_space(6.0);
+                match &self.coach.live_state {
+                    LiveState::Waiting => {
+                        ui.label(tr(en, "AI 브리핑 분석 중…", "Analyzing turn…"));
+                        if ui.button(tr(en, "✕ 취소", "✕ Cancel")).clicked() {
+                            self.coach.cancel_combat();
+                        }
+                    }
+                    LiveState::CombatReady => {
+                        if ui.button(tr(en, "전략 브리핑", "Turn briefing")).clicked() {
+                            self.coach.request_combat_with_focus(None, false);
+                        }
+                    }
+                    LiveState::Failed(error) => {
+                        ui.colored_label(
+                            CAUTION,
+                            format!("{} · {error}", tr(en, "AI 추천 실패", "AI request failed")),
+                        );
+                        if ui.button(tr(en, "다시 시도", "Retry")).clicked() {
+                            self.coach.request_combat_with_focus(None, true);
+                        }
+                    }
+                    LiveState::Idle => {
+                        if ui.button(tr(en, "↻ 재분석", "↻ Re-analyze")).clicked() {
+                            self.coach.request_combat_with_focus(None, true);
+                        }
+                    }
+                    LiveState::NeedsSetup => {}
                 }
+            });
+            ui.add_space(4.0);
+        } else {
+            match &self.coach.live_state {
+                LiveState::NeedsSetup => {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(tr(
+                            en,
+                            "AI를 연결하면 추천을 볼 수 있습니다.",
+                            "Connect an AI provider for recommendations.",
+                        ));
+                        if ui.button(tr(en, "AI 설정", "AI settings")).clicked() {
+                            self.prefs.tab = preferences::SettingsTab::AiProfiles;
+                            self.page = Page::Settings;
+                        }
+                    });
+                }
+                LiveState::CombatReady => {
+                    if ui.button(tr(en, "전략 브리핑", "Turn briefing")).clicked() {
+                        self.coach.request_combat();
+                    }
+                }
+                LiveState::Waiting => {
+                    ui.label(tr(en, "AI 응답 대기 중…", "Waiting for AI…"));
+                }
+                LiveState::Failed(error) => {
+                    ui.colored_label(
+                        CAUTION,
+                        format!("{} · {error}", tr(en, "AI 추천 실패", "AI request failed")),
+                    );
+                    if ui.button(tr(en, "다시 시도", "Retry")).clicked() {
+                        self.coach.retry_live();
+                    }
+                }
+                LiveState::Idle => {}
             }
-            LiveState::Idle => {}
         }
         if screen == "reward" {
             self.rendered_reward_options = reward::show(

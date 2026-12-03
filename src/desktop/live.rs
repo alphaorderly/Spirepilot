@@ -172,12 +172,114 @@ fn show_combat(
     let block = run["block"].as_i64().unwrap_or(0);
     let choice = advice.and_then(|a| a.choice.as_deref());
     let target_id = advice.and_then(Advice::combat_target);
+    let tactics = crate::coach::analyze_combat(state, en);
+    if let Some(lethal) = &tactics.lethal_plan {
+        let steps_str: Vec<_> = lethal.steps.iter().map(|s| s.label.as_str()).collect();
+        ui_bar_note(
+            ui,
+            GOLD,
+            &format!(
+                "{}: {}",
+                tr(en, "★ 0ms 확정 킬각", "★ 0ms Guaranteed Lethal"),
+                steps_str.join(" → ")
+            ),
+            GOLD,
+        );
+        ui.add_space(4.0);
+    } else if let Some(warn) = &tactics.safety_warning {
+        ui_bar_note(ui, CAUTION, &format!("⚠ {warn}"), CAUTION);
+        ui.add_space(4.0);
+    }
     if let Some(plan) = advice.and_then(|a| a.combat_plan.as_ref()) {
-        for (i, line) in plan.lines().enumerate() {
-            ui.label(RichText::new(line).color(if i == plan.next { GOLD } else { MUTED }));
+        if let Some(b) = &plan.briefing {
+            bevel_box(
+                ui,
+                FrameTone::Gold,
+                SURFACE,
+                true,
+                Margin::symmetric(14, 11),
+                Some(tr(en, "턴 전략 브리핑", "TURN BRIEFING")),
+                |ui| {
+                    ui.label(RichText::new(&b.headline).font(bold_font(16.5)).color(GOLD));
+                    if !b.summary.is_empty() {
+                        ui.add_space(2.0);
+                        ui.label(RichText::new(&b.summary).size(13.5).color(INK));
+                    }
+                    if !b.priority_target_name.is_empty() {
+                        ui.add_space(4.0);
+                        ui_bar_note(
+                            ui,
+                            DANGER,
+                            &format!(
+                                "{}: {}{}",
+                                tr(en, "우선 목표", "Priority Target"),
+                                b.priority_target_name,
+                                if b.target_reason.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" — {}", b.target_reason)
+                                }
+                            ),
+                            INK,
+                        );
+                    }
+                    if !b.card_guides.is_empty() {
+                        ui.add_space(4.0);
+                        for g in &b.card_guides {
+                            let role_lbl = match g.role.as_str() {
+                                "opener" => tr(en, "선행", "OPENER"),
+                                "core" => tr(en, "핵심", "CORE"),
+                                "finisher" => tr(en, "마무리", "FINISH"),
+                                "defend" => tr(en, "방어", "DEFEND"),
+                                "hold" => tr(en, "보류", "HOLD"),
+                                _ => tr(en, "선택", "OPT"),
+                            };
+                            let col = match g.role.as_str() {
+                                "hold" => MUTED,
+                                "opener" | "core" | "finisher" => GOLD,
+                                "defend" => POSITIVE,
+                                _ => INK,
+                            };
+                            let target_part = if g.target_label.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" → {}", g.target_label)
+                            };
+                            let line = if g.note.is_empty() {
+                                format!("[{role_lbl}] {}{target_part}", g.label)
+                            } else {
+                                format!("[{role_lbl}] {}{target_part} · {}", g.label, g.note)
+                            };
+                            ui.label(
+                                RichText::new(line)
+                                    .size(13.0)
+                                    .color(if g.playable { col } else { DIM }),
+                            );
+                        }
+                    }
+                    if !b.coop_note.is_empty() {
+                        ui.add_space(4.0);
+                        ui_bar_note(ui, POSITIVE, &format!("🤝 {}", b.coop_note), INK);
+                    }
+                    for tip in &b.contingencies {
+                        ui.label(RichText::new(format!("• {tip}")).size(12.5).color(MUTED));
+                    }
+                    if let Some(hint) = &b.stale_hint {
+                        ui.add_space(2.0);
+                        ui.label(RichText::new(hint).size(12.0).color(CAUTION));
+                    }
+                },
+            );
+            ui.add_space(6.0);
+        } else {
+            for (i, line) in plan.lines().into_iter().enumerate() {
+                ui.label(RichText::new(line).color(if i == plan.next { GOLD } else { MUTED }));
+            }
+            if let Some(a) = advice {
+                ui_bar_note(ui, GOLD_DIM, &a.detail, INK);
+            }
+            ui.add_space(6.0);
         }
-        if let Some(a) = advice { ui_bar_note(ui, GOLD_DIM, &a.detail, INK); }
-        ui.add_space(6.0);
     }
 
     // Combat Status + Enemies overview box

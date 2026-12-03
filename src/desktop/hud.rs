@@ -12,6 +12,12 @@ pub(super) struct Client {
     last_request: Option<(String, u64)>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum HudAction {
+    Request { focus: Option<String>, force: bool },
+    Cancel,
+}
+
 impl Client {
     pub fn new() -> Self {
         let start = SystemTime::now()
@@ -29,27 +35,41 @@ impl Client {
             "position":settings.normalized_position(),"fontSize":settings.font_size.round() as u32})
     }
 
-    pub fn requested(&mut self, frame: &Value) -> bool {
+    pub fn poll_request(&mut self, frame: &Value) -> Option<HudAction> {
         let request = &frame["hudRequest"];
         if !integrated(frame)
             || request["client"].as_str() != Some(&self.id)
             || request["revision"] != frame["hudRevision"]
         {
-            return false;
+            return None;
         }
         let (Some(session), Some(number)) = (frame["session"].as_str(), request["number"].as_u64())
         else {
-            return false;
+            return None;
         };
         if self
             .last_request
             .as_ref()
             .is_some_and(|(s, n)| s == session && *n >= number)
         {
-            return false;
+            return None;
         }
         self.last_request = Some((session.to_owned(), number));
-        true
+        if request["action"].as_str() == Some("cancel") {
+            return Some(HudAction::Cancel);
+        }
+        let focus = request["focus"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let force = request["force"].as_bool().unwrap_or(false)
+            || request["action"].as_str() == Some("reanalyze");
+        Some(HudAction::Request { focus, force })
+    }
+
+    #[cfg(test)]
+    pub fn requested(&mut self, frame: &Value) -> bool {
+        matches!(self.poll_request(frame), Some(HudAction::Request { .. }))
     }
 
     pub fn reply(
@@ -75,17 +95,21 @@ impl Client {
             LiveState::NeedsSetup => "setup",
             LiveState::Failed(_) => "failed",
         };
-        let combat_guard = (frame["screen"] == "combat"
-            && frame["combatTurn"]["playerTurn"] != false
-            && frame["combatTurn"]["ready"] != false)
-            .then(|| crate::coach::analyze_combat(frame, settings.language == "en").safety_warning)
-            .flatten();
+        let combat_active = frame["screen"] == "combat" && frame["combatTurn"]["playerTurn"] != false;
+        let tactics = combat_active
+            .then(|| crate::coach::analyze_combat(frame, settings.language == "en"));
+        let combat_guard = tactics
+            .as_ref()
+            .filter(|_| frame["combatTurn"]["ready"] != false)
+            .and_then(|t| t.safety_warning.clone());
+        let combat_tactics = tactics.as_ref().map(|t| t.to_hud_json());
         json!({
             "protocol": 2, "client": self.id, "session": frame["session"],
             "screen": frame["screen"], "revision": frame["hudRevision"], "request": frame["hudRequest"]["number"],
             "status": status, "hidden": hidden,
             "choice": advice.and_then(|a| a.choice.as_deref()), "target": advice.and_then(Advice::combat_target),
             "combatGuard": combat_guard,
+            "combatTactics": combat_tactics,
             "presentation": advice.map(|a| super::hud_presentation::presentation(frame, a, settings.language == "en"))
         })
     }

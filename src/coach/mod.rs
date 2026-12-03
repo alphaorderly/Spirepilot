@@ -180,6 +180,32 @@ impl Advice {
 
     pub fn combat_target(&self) -> Option<&str> {
         if let Some(plan) = &self.combat_plan {
+            if let Some(b) = &plan.briefing {
+                if !b.opening_stale {
+                    if let Some(t) = b
+                        .opening_steps
+                        .get(b.opening_next)
+                        .map(|s| s.target.as_str())
+                        .filter(|t| !t.is_empty())
+                    {
+                        return Some(t);
+                    }
+                }
+                if let Some(choice) = self.choice.as_deref() {
+                    if let Some(t) = b
+                        .card_guides
+                        .iter()
+                        .find(|g| g.key == choice)
+                        .map(|g| g.target.as_str())
+                        .filter(|t| !t.is_empty())
+                    {
+                        return Some(t);
+                    }
+                }
+                if !b.priority_target.is_empty() {
+                    return Some(b.priority_target.as_str());
+                }
+            }
             return plan.steps.get(plan.next).map(|s| s.target.as_str()).filter(|t| !t.is_empty());
         }
         let choice = self.choice.as_deref()?;
@@ -227,6 +253,7 @@ struct LiveJob {
     /// None fetches public statistics only, for a scene without a usable AI profile.
     profile: Option<(Profile, String)>,
     codex_key: Option<String>,
+    combat_focus: String,
     en: bool,
 }
 enum Event {
@@ -299,8 +326,15 @@ fn worker(
             let Some((profile, secret)) = &job.profile else {
                 continue;
             };
-            let answer = remote::advise(
-                http, profile, secret, &job.input, &data, job.en, &current,
+            let answer = remote::advise_with_focus(
+                http,
+                profile,
+                secret,
+                &job.input,
+                &data,
+                &job.combat_focus,
+                job.en,
+                &current,
             );
             let _ = tx.send(Event::Live(job.rev, answer));
         }
@@ -451,11 +485,79 @@ impl ShopTracking {
     }
 }
 
+struct BriefingAnchor {
+    session: String,
+    combat_id: u64,
+    turn: i64,
+    base_advice: Advice,
+    initial_keys: std::collections::HashSet<String>,
+    local_interruptions: u64,
+}
+
+impl BriefingAnchor {
+    fn start(
+        frame: &Value,
+        advice: &Advice,
+        initial_keys: Option<std::collections::HashSet<String>>,
+    ) -> Option<Self> {
+        if advice
+            .combat_plan
+            .as_ref()
+            .and_then(|p| p.briefing.as_ref())
+            .is_none()
+        {
+            return None;
+        }
+        let session = s(frame, "session");
+        let combat_id = frame["combatTurn"]["combatId"].as_u64()?;
+        let turn = decision::number(&frame["run"], "turn")?;
+        if session.is_empty() || frame["combatTurn"]["playerTurn"] != true {
+            return None;
+        }
+        let initial_keys = initial_keys.unwrap_or_else(|| combat::card_keys(frame));
+        let local_interruptions = frame["combatTurn"]["interruptions"].as_u64().unwrap_or(0);
+        Some(Self {
+            session: session.to_owned(),
+            combat_id,
+            turn,
+            base_advice: advice.clone(),
+            initial_keys,
+            local_interruptions,
+        })
+    }
+
+    fn matches(&self, frame: &Value) -> bool {
+        s(frame, "screen") == "combat"
+            && s(frame, "session") == self.session
+            && frame["combatTurn"]["combatId"].as_u64() == Some(self.combat_id)
+            && decision::number(&frame["run"], "turn") == Some(self.turn)
+            && frame["combatTurn"]["playerTurn"] == true
+    }
+
+    fn reconciled(&self, frame: &Value, en: bool) -> Advice {
+        let mut advice = self.base_advice.clone();
+        if let Some(plan) = advice.combat_plan.as_mut() {
+            if let Some(briefing) = plan.briefing.as_ref() {
+                let (updated, choice, _target) =
+                    briefing.reconcile(frame, &self.initial_keys, en);
+                plan.steps = updated.opening_steps.clone();
+                plan.next = updated.opening_next;
+                plan.briefing = Some(updated);
+                advice.choice = choice;
+            }
+        }
+        advice
+    }
+}
+
 pub struct Coach {
     pub settings: Settings,
     pub advice: Option<Advice>,
     pub live_state: LiveState,
+    pub combat_focus: String,
     tracking: Option<combat::Tracking>,
+    briefing_anchor: Option<BriefingAnchor>,
+    pending_combat_keys: Option<std::collections::HashSet<String>>,
     shop_tracking: Option<ShopTracking>,
     advice_cache: VecDeque<(AdviceCacheKey, Advice)>,
     pub status: String,
@@ -495,7 +597,10 @@ impl Coach {
             settings: Settings::default(),
             advice: None,
             live_state: LiveState::Idle,
+            combat_focus: "balanced".into(),
             tracking: None,
+            briefing_anchor: None,
+            pending_combat_keys: None,
             shop_tracking: None,
             advice_cache: VecDeque::new(),
             status: String::new(),
@@ -759,6 +864,8 @@ impl Coach {
         self.advice = None;
         self.live_state = LiveState::Idle;
         self.tracking = None;
+        self.briefing_anchor = None;
+        self.pending_combat_keys = None;
         self.shop_tracking = None;
         self.rev.fetch_add(1, Ordering::Release);
         self.due = None;
@@ -811,6 +918,14 @@ impl Coach {
     pub fn scene_revision(&self) -> u64 {
         self.rev.load(Ordering::Acquire)
     }
+    fn is_combat_pause(frame: &Value) -> bool {
+        let screen = s(frame, "screen");
+        screen != "combat"
+            && (screen == "idle"
+                || frame["inCombat"] == true
+                || (screen == "map" && items(frame, "options").is_empty()))
+    }
+
     pub fn update(&mut self, frame: &Value) {
         if frame["connected"] == false {
             self.clear();
@@ -820,6 +935,76 @@ impl Coach {
         if self.current.as_ref() == Some(&current) {
             return;
         }
+        let en = self.settings.language == "en";
+
+        // 1. Returning from a brief pile/deck/map/pause peek to the exact same combat turn restores the briefing.
+        if self
+            .briefing_anchor
+            .as_ref()
+            .is_some_and(|anchor| anchor.matches(&current))
+            && self
+                .current
+                .as_ref()
+                .is_none_or(|prev| !combat::same_combat_turn(prev, &current))
+        {
+            let reconciled = self.briefing_anchor.as_ref().unwrap().reconciled(&current, en);
+            self.current = Some(current);
+            if self.live_state != LiveState::Waiting {
+                self.due = None;
+                self.live_state = LiveState::Idle;
+            }
+            self.advice = Some(reconciled);
+            return;
+        }
+
+        // 2. Within the same player combat turn: keep in-flight AI requests and Layer 2 briefings alive
+        //    across ally card plays, enemy HP changes, out-of-order self plays, and draws!
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|prev| combat::same_combat_turn(prev, &current))
+            && self.tracking.is_none()
+        {
+            if let Some(anchor) = self.briefing_anchor.as_mut().filter(|a| a.matches(&current)) {
+                let now_int = current["combatTurn"]["interruptions"].as_u64().unwrap_or(0);
+                let local_draw = now_int > anchor.local_interruptions;
+                anchor.local_interruptions = now_int;
+                let reconciled = anchor.reconciled(&current, en);
+                let ready = current["combatTurn"]["ready"] == true;
+                self.current = Some(current);
+                self.advice = Some(reconciled);
+                if local_draw
+                    && ready
+                    && self.settings.combat_auto_continue
+                    && self.live_state != LiveState::Waiting
+                    && self.has_live_ai()
+                {
+                    self.due = Some(Instant::now() + Duration::from_millis(300));
+                    self.stats_only = false;
+                    self.live_state = LiveState::Waiting;
+                }
+                return;
+            }
+            if self.live_state == LiveState::Waiting {
+                self.current = Some(current);
+                return;
+            }
+            if self.live_state == LiveState::CombatReady
+                && current["combatTurn"]["ready"] == true
+            {
+                self.current = Some(current);
+                return;
+            }
+        }
+
+        let preserve_briefing =
+            self.briefing_anchor.is_some() && Self::is_combat_pause(&current);
+        let saved_briefing = if preserve_briefing {
+            self.briefing_anchor.take()
+        } else {
+            None
+        };
+
         let prev_advice = self.advice.clone();
         let mut tracking = self.tracking.take();
         let progress = tracking.as_mut().map(|t| t.observe(&current));
@@ -837,6 +1022,9 @@ impl Coach {
             return;
         }
         self.activate(current);
+        if let Some(anchor) = saved_briefing {
+            self.briefing_anchor = Some(anchor);
+        }
         if shop_active {
             self.shop_tracking = shop_tracking;
         }
@@ -868,8 +1056,17 @@ impl Coach {
             _ => {}
         }
     }
+    fn has_live_ai(&self) -> bool {
+        self.settings.ai_enabled
+            && self
+                .settings
+                .profile(&self.settings.live_profile)
+                .is_ok_and(|p| self.profile_has_key(p))
+    }
     fn activate(&mut self, current: Value) {
         self.tracking = None;
+        self.briefing_anchor = None;
+        self.pending_combat_keys = None;
         self.shop_tracking = None;
         self.rev.fetch_add(1, Ordering::Release);
         self.due = None;
@@ -935,20 +1132,12 @@ impl Coach {
             let en = self.settings.language == "en";
             let current_ref = self.current.as_ref().unwrap();
             let tactics = combat::analyze(current_ref, en);
-            if let Some(lethal) = combat::local_lethal_advice(&tactics, en) {
-                self.tracking = combat::Tracking::start(current_ref, &lethal);
-                self.advice = Some(lethal);
-                self.live_state = LiveState::Idle;
-                return;
-            }
+            // Layer 1 local lethal is surfaced continuously via hud::combatTactics (0ms)
+            // without hijacking the turn or blocking AI briefing / details.
             if !self.settings.ai_enabled {
                 self.live_state = LiveState::NeedsSetup;
                 self.schedule_stats();
-            } else if self
-                .settings
-                .profile(&self.settings.live_profile)
-                .is_ok_and(|p| self.profile_has_key(p))
-            {
+            } else if self.has_live_ai() {
                 let auto_fire = match self.settings.combat_auto_mode.as_str() {
                     "always" => true,
                     "danger" => combat::is_dangerous_turn(current_ref, &tactics),
@@ -960,7 +1149,7 @@ impl Coach {
                     self.live_state = LiveState::Waiting;
                 } else {
                     self.live_state = LiveState::CombatReady;
-                    // Encounter statistics show before the player asks for a plan.
+                    // Encounter statistics show before the player asks for a briefing.
                     self.schedule_stats();
                 }
             } else {
@@ -989,20 +1178,67 @@ impl Coach {
         self.stats_only = true;
     }
     pub fn request_combat(&mut self) {
+        self.request_combat_with_focus(None, false);
+    }
+    pub fn request_combat_with_focus(&mut self, focus: Option<&str>, force: bool) {
+        if let Some(f) = focus {
+            self.combat_focus = combat::normalize_focus(f).to_owned();
+        }
+        let is_combat_turn = self.current.as_ref().is_some_and(|frame| {
+            s(frame, "screen") == "combat" && frame["combatTurn"]["playerTurn"] != false
+        });
+        if !is_combat_turn || !self.has_live_ai() {
+            return;
+        }
         let local_lethal = self
             .advice
             .as_ref()
             .and_then(|a| a.combat_plan.as_ref())
             .is_some_and(|p| p.is_local_lethal);
-        let has_ai = self.settings.ai_enabled
-            && self
-                .settings
-                .profile(&self.settings.live_profile)
-                .is_ok_and(|p| self.profile_has_key(p));
-        if self.live_state == LiveState::CombatReady || (local_lethal && has_ai) {
-            self.due = Some(Instant::now());
-            self.stats_only = false;
-            self.live_state = LiveState::Waiting;
+        let allowed = force
+            || self.live_state == LiveState::CombatReady
+            || matches!(self.live_state, LiveState::Failed(_))
+            || local_lethal;
+        if !allowed {
+            return;
+        }
+        if force && (self.live_state == LiveState::Waiting || self.live_pending) {
+            self.rev.fetch_add(1, Ordering::Release);
+            self.live_pending = false;
+        }
+        self.tracking = None;
+        self.due = Some(Instant::now());
+        self.stats_only = false;
+        self.live_state = LiveState::Waiting;
+    }
+    pub fn cancel_combat(&mut self) {
+        if self.live_state != LiveState::Waiting && !self.live_pending {
+            return;
+        }
+        self.rev.fetch_add(1, Ordering::Release);
+        self.due = None;
+        self.live_pending = false;
+        self.pending_combat_keys = None;
+        let en = self.settings.language == "en";
+        if let (Some(anchor), Some(frame)) = (&self.briefing_anchor, &self.current) {
+            if anchor.matches(frame) {
+                self.advice = Some(anchor.reconciled(frame, en));
+                self.live_state = LiveState::Idle;
+                return;
+            }
+        }
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|f| s(f, "screen") == "combat" && f["combatTurn"]["playerTurn"] != false)
+        {
+            self.live_state = if self.has_live_ai() {
+                LiveState::CombatReady
+            } else {
+                LiveState::NeedsSetup
+            };
+        } else {
+            self.live_state = LiveState::Idle;
         }
     }
     pub fn retry_live(&mut self) {
@@ -1041,11 +1277,15 @@ impl Coach {
                 }
             }
             let model = profile.is_some();
+            if model && s(input, "screen") == "combat" {
+                self.pending_combat_keys = Some(combat::card_keys(input));
+            }
             self.live_pending = self.queue.submit(LiveJob {
                 rev: self.rev.load(Ordering::Acquire),
                 input: input.clone(),
                 profile,
                 codex_key: self.codex_request_key("").ok().flatten(),
+                combat_focus: self.combat_focus.clone(),
                 en: self.settings.language == "en",
             });
             if !self.live_pending && model {
@@ -1058,18 +1298,37 @@ impl Coach {
         match event {
             Event::Live(r, result) if r == current_rev => {
                 self.live_pending = false;
+                let initial_keys = self.pending_combat_keys.take();
                 match result {
                     Ok(a) => {
                         self.live_state = LiveState::Idle;
+                        let en = self.settings.language == "en";
                         if let Some(frame) = self.current.clone() {
                             self.store_cache(&frame, &a);
+                            if let Some(anchor) = BriefingAnchor::start(&frame, &a, initial_keys) {
+                                let reconciled = anchor.reconciled(&frame, en);
+                                self.briefing_anchor = Some(anchor);
+                                self.tracking = None;
+                                self.advice = Some(reconciled);
+                                return;
+                            }
                             self.tracking = combat::Tracking::start(&frame, &a);
                             self.shop_tracking = ShopTracking::start(&frame, &a);
                         }
                         self.advice = Some(a);
                     }
                     Err(e) => {
-                        // Keep the statistics preview: it is still true without the model.
+                        // Keep the statistics preview (or existing briefing) on failure.
+                        if let (Some(anchor), Some(frame)) = (&self.briefing_anchor, &self.current)
+                        {
+                            if anchor.matches(frame) {
+                                self.advice = Some(
+                                    anchor.reconciled(frame, self.settings.language == "en"),
+                                );
+                                self.live_state = LiveState::Failed(e);
+                                return;
+                            }
+                        }
                         self.advice = self.advice.take().filter(|a| a.choice.is_none() && a.combat_plan.is_none());
                         self.live_state = LiveState::Failed(e);
                     }
@@ -2734,5 +2993,113 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(coach.advice.as_ref().and_then(|a| a.choice.as_deref()), Some("shop:0:B"));
         assert_eq!(coach.advice.as_ref().unwrap().purchases[0].remaining, 20);
+    }
+
+    #[test]
+    fn combat_briefing_survives_multiplayer_ally_plays_and_supports_reanalyze_and_cancel() {
+        use super::combat::tests::frame;
+        let calls = Arc::new(AtomicU64::new(0));
+        let last_focus = Arc::new(Mutex::new(String::new()));
+        let count = calls.clone();
+        let focus_seen = last_focus.clone();
+        let base = spawn_mock(move |_, path, _, body| {
+            if path != "/api/model" {
+                return (200, "", "{\"encounters\":[]}".into());
+            }
+            let n = count.fetch_add(1, Ordering::SeqCst);
+            let req: Value = serde_json::from_str(body).unwrap();
+            let payload: Value = serde_json::from_str(s(&req["messages"][0], "content")).unwrap();
+            *focus_seen.lock().unwrap() = s(&payload, "focus").to_owned();
+            if n == 2 {
+                // Slow 3rd call so we can test explicit cancel!
+                thread::sleep(Duration::from_millis(250));
+            }
+            let reply = json!({
+                "headline": format!("브리핑 #{n}"),
+                "planStyle": if s(&payload, "focus") == "defensive" { "defensive" } else { "coop" },
+                "summary": "아군 행동과 무관하게 유지되는 전략 브리핑입니다.",
+                "priorityTarget": "slug:2",
+                "targetReason": "위협 우선 차단",
+                "cardGuides": [
+                    {"ref": "hand:a", "role": "defend", "priority": 1, "target": "", "note": "방어 확보"},
+                    {"ref": "hand:c", "role": "core", "priority": 2, "target": "slug:2", "note": "목표 집중"},
+                    {"ref": "hand:b", "role": "optional", "priority": 3, "target": "slug:1", "note": "남은 에너지"}
+                ],
+                "contingencies": ["아군이 슬러그 #2 처치 시 #1로 전환"],
+                "coopNote": "아군 1명이 공격 카드 보유",
+                "openingSteps": [{"ref": "hand:a", "target": "", "why": "선 방어"}]
+            });
+            (200, "", anthropic_response(&reply))
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let mut coach = Coach::open(dir.path().to_owned());
+        coach.queue = worker(coach.rev.clone(), coach.tx.clone(), move || {
+            let mut http = remote::client().unwrap();
+            http.mock_provider = Some((format!("{base}/model"), Duration::from_secs(2)));
+            (remote::Codex::with_base_url(base), Ok(http))
+        });
+        let profile = coach.settings.profile(&coach.settings.live_profile).unwrap().clone();
+        settings::write_key(&coach.dir, &profile, "mock-key").unwrap();
+        coach.settings.ai_enabled = true;
+
+        let mut f = frame();
+        f["allies"] = json!([
+            {"id":"p:me","name":"Me","hp":60,"isSelf":true,"ready":false},
+            {"id":"p:ally","name":"Ally","hp":55,"isSelf":false,"energy":3,"ready":false,"hand":[{"id":"BASH","name":"강타"}]}
+        ]);
+        coach.update(&f);
+        finish_live(&mut coach);
+        assert_eq!(coach.live_state, LiveState::CombatReady);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        // Request briefing with coop focus. While waiting, ally plays a card and damages enemy!
+        coach.request_combat_with_focus(Some("coop"), false);
+        coach.poll();
+        assert_eq!(coach.live_state, LiveState::Waiting);
+        f["combatTurn"]["allyPlays"] = json!(1);
+        f["allies"][1]["energy"] = json!(2);
+        f["enemies"][1]["hp"] = json!(12);
+        coach.update(&f);
+        // MUST NOT cancel the in-flight request!
+        assert_eq!(coach.live_state, LiveState::Waiting);
+        finish_live(&mut coach);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(last_focus.lock().unwrap().as_str(), "coop");
+        assert_eq!(
+            coach.advice.as_ref().unwrap().combat_plan.as_ref().unwrap().briefing.as_ref().unwrap().headline,
+            "브리핑 #0"
+        );
+
+        // Ally plays another card and kills slug:2! Briefing MUST survive with 0 extra AI calls!
+        f["combatTurn"]["allyPlays"] = json!(2);
+        f["allies"][1]["ready"] = json!(true);
+        f["enemies"].as_array_mut().unwrap().retain(|e| e["id"] != "slug:2");
+        coach.update(&f);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let b = coach.advice.as_ref().unwrap().combat_plan.as_ref().unwrap().briefing.as_ref().unwrap();
+        assert_eq!(b.headline, "브리핑 #0");
+        assert!(b.priority_target.is_empty());
+        assert!(b.stale_hint.is_some());
+
+        // Force re-analyze with defensive focus!
+        coach.request_combat_with_focus(Some("defensive"), true);
+        finish_live(&mut coach);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(last_focus.lock().unwrap().as_str(), "defensive");
+        assert_eq!(
+            coach.advice.as_ref().unwrap().combat_plan.as_ref().unwrap().briefing.as_ref().unwrap().headline,
+            "브리핑 #1"
+        );
+
+        // Start a 3rd re-analyze and explicitly cancel it — previous briefing #1 is restored cleanly!
+        coach.request_combat_with_focus(Some("aggressive"), true);
+        coach.poll();
+        assert_eq!(coach.live_state, LiveState::Waiting);
+        coach.cancel_combat();
+        assert_eq!(coach.live_state, LiveState::Idle);
+        assert_eq!(
+            coach.advice.as_ref().unwrap().combat_plan.as_ref().unwrap().briefing.as_ref().unwrap().headline,
+            "브리핑 #1"
+        );
     }
 }

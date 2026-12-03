@@ -39,6 +39,8 @@ internal static class CombatReader {
         if (state == null || pcs == null) return;
         var presented = scene.Visible<NCreature>("NCreature").Where(n => n.Entity != null)
             .GroupBy(n => n.Entity).ToDictionary(g => g.Key, g => g.First());
+        MonsterPatternReader.BeginCombatSample();
+        int playerHp = player.Creature?.CurrentHp ?? 50;
         var threat = new List<Fields>();
         foreach (var enemy in state.Enemies.Where(m => m.IsAlive)) {
             if (!presented.TryGetValue(enemy, out var view)) continue;
@@ -55,6 +57,8 @@ internal static class CombatReader {
                 ["name"] = enemy.Name, ["hp"] = enemy.CurrentHp, ["maxHp"] = enemy.MaxHp, ["block"] = enemy.Block,
                 ["powers"] = RunReader.Powers(enemy), ["hittable"] = enemy.IsHittable, ["intents"] = intents,
                 ["intent"] = string.Join(" + ", intents.Select(i => i["kind"])) };
+            if (MonsterPatternReader.ReadAndCache(enemy, state, playerHp) is { } pattern)
+                row["pattern"] = pattern;
             // For several attack intents, represent their total without inventing a per-hit value.
             var attacks = intents.Where(i => i.ContainsKey("damage")).ToList();
             if (attacks.Count == 1) {
@@ -134,12 +138,40 @@ internal static class CombatReader {
                 var ally = new Fields {
                     ["id"] = Key(c), ["name"] = c.Name,
                     ["hp"] = c.CurrentHp, ["maxHp"] = c.MaxHp, ["block"] = c.Block,
-                    ["powers"] = RunReader.Powers(c)
+                    ["powers"] = RunReader.Powers(c),
+                    ["isSelf"] = c.Player == player
                 };
                 if (c.Player is { } ap) {
+                    try { ally["character"] = ap.Character.Id.Entry; } catch (Exception) { }
                     if (ap.PlayerCombatState is { } apcs) {
                         ally["energy"] = apcs.Energy;
                         ally["maxEnergy"] = apcs.MaxEnergy;
+                        if (apcs.Stars > 0) ally["stars"] = apcs.Stars;
+                        if (ap != player) {
+                            ally["hand"] = apcs.Hand.Cards.Select(card => {
+                                var hc = new Fields {
+                                    ["id"] = card.Id.Entry,
+                                    ["name"] = card.Title,
+                                    ["cardType"] = card.Type.ToString(),
+                                    ["cost"] = card.EnergyCost.CostsX ? -2 : card.EnergyCost.GetWithModifiers(CostModifiers.All),
+                                    ["target"] = card.TargetType.ToString()
+                                };
+                                if (card.EnergyCost.CostsX) hc["costX"] = true;
+                                try {
+                                    if (card.DynamicVars.TryGetValue("Damage", out var dv)) {
+                                        int v = (int)dv.PreviewValue;
+                                        hc["damage"] = v > 0 ? v : (int)dv.EnchantedValue;
+                                    }
+                                    if (card.DynamicVars.TryGetValue("Block", out var bv)) {
+                                        int v = (int)bv.PreviewValue;
+                                        hc["block"] = v > 0 ? v : (int)bv.EnchantedValue;
+                                    }
+                                    if (card.DynamicVars.TryGetValue("Repeat", out var rv) && (int)rv.EnchantedValue > 1)
+                                        hc["hits"] = (int)rv.EnchantedValue;
+                                } catch (Exception) { }
+                                return hc;
+                            }).ToArray();
+                        }
                     }
                     try { ally["ready"] = manager.IsPlayerReadyToEndTurn(ap); } catch (Exception) { }
                 }
@@ -154,16 +186,19 @@ internal static class CombatReader {
     private static void ReadTurnLog(Fields turn, ICombatState state, Player player) {
         var plays = new List<Fields>();
         int interruptions = 0;
+        int allyPlays = 0;
         foreach (var entry in CombatManager.Instance.History.Entries.Where(e => e.HappenedThisTurn(state))) {
             if (entry is CardPlayFinishedEntry finished) {
                 var play = finished.CardPlay;
-                if (play.Player != player || play.IsAutoPlay) { interruptions++; continue; }
+                if (play.Player != player) { allyPlays++; continue; }
+                if (play.IsAutoPlay) { interruptions++; continue; }
                 if (play.IsLastInSeries) plays.Add(new Fields {
                     ["key"] = CardKey(play.Card),
                     ["target"] = SelectsTarget(play.Card) && play.Target != null ? Key(play.Target) : ""
                 });
             } else if (entry is PotionUsedEntry used) {
-                if (entry.Actor != player.Creature || used.Potion == null) { interruptions++; continue; }
+                if (entry.Actor != player.Creature) { allyPlays++; continue; }
+                if (used.Potion == null) { interruptions++; continue; }
                 plays.Add(new Fields {
                     ["key"] = PotionKey(used.Potion),
                     ["target"] = SelectsTarget(used.Potion.TargetType) && used.Target != null ? Key(used.Target) : ""
@@ -175,5 +210,6 @@ internal static class CombatReader {
         turn["combatId"] = Id(state);
         turn["plays"] = plays;
         turn["interruptions"] = interruptions;
+        turn["allyPlays"] = allyPlays;
     }
 }

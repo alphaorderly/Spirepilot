@@ -256,10 +256,10 @@ impl Preferences {
                     "Alt + Shift +"
                 };
                 for (key, ko, eng) in [
-                    ("R", "내 차례에 전투 연계 요청", "Request combat plan on your turn"),
-                    ("T", "전투 대안 플랜 전환", "Toggle alternative combat plan"),
-                    ("G", "이번 가이드 표시 전환", "Toggle this guide"),
+                    ("R", "전투 브리핑 요청 · 재분석 · 취소", "Request / re-analyze / cancel combat briefing"),
+                    ("1–4", "전투 성향 전환 (균형·방어·공세·협동)", "Switch combat focus (Balanced / Safe / Kill / Co-op)"),
                     ("D", "다음 페이지 / 상세 근거 전환", "Next page / toggle details"),
+                    ("G", "이번 가이드 표시 전환", "Toggle this guide"),
                 ] {
                     ui_ledger_row(ui, &format!("{modifiers} {key}"), tr(en, ko, eng), INK);
                 }

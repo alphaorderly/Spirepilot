@@ -39,6 +39,48 @@ internal sealed class HudAlternativePlan {
     public HudStep[] Steps { get; set; } = Array.Empty<HudStep>();
     public HudCombatOutcome? Outcome { get; set; }
 }
+internal sealed class HudCardGuide {
+    public string Key { get; set; } = "";
+    public string Label { get; set; } = "";
+    public string Role { get; set; } = "";
+    public int Priority { get; set; }
+    public string Target { get; set; } = "";
+    public string TargetLabel { get; set; } = "";
+    public string Note { get; set; } = "";
+    public bool Playable { get; set; } = true;
+}
+internal sealed class HudBriefing {
+    public string Headline { get; set; } = "";
+    public string PlanStyle { get; set; } = "";
+    public string Focus { get; set; } = "";
+    public string Summary { get; set; } = "";
+    public string PriorityTarget { get; set; } = "";
+    public string PriorityTargetName { get; set; } = "";
+    public string TargetReason { get; set; } = "";
+    public HudCardGuide[] CardGuides { get; set; } = Array.Empty<HudCardGuide>();
+    public string[] Contingencies { get; set; } = Array.Empty<string>();
+    public string CoopNote { get; set; } = "";
+    public HudStep[] OpeningSteps { get; set; } = Array.Empty<HudStep>();
+    public int OpeningNext { get; set; }
+    public bool OpeningStale { get; set; }
+    public int DrawnSince { get; set; }
+    public string? StaleHint { get; set; }
+}
+internal sealed class HudLiveTactics {
+    public long IncomingDamage { get; set; }
+    public long CurrentBlock { get; set; }
+    public long UnblockedIncoming { get; set; }
+    public long MinDamageTaken { get; set; }
+    public long MaxTotalBlock { get; set; }
+    public long NextTurnGuaranteedDamage { get; set; }
+    public long NextTurnMaxDamage { get; set; }
+    public string[] KillableEnemies { get; set; } = Array.Empty<string>();
+    public int AlliesActing { get; set; }
+    public int AlliesTotal { get; set; }
+    public bool LethalFound { get; set; }
+    public HudStep[] LethalSteps { get; set; } = Array.Empty<HudStep>();
+    public string? SafetyWarning { get; set; }
+}
 internal sealed class HudPlan {
     public int Next { get; set; }
     public HudStep[] Steps { get; set; } = Array.Empty<HudStep>();
@@ -46,6 +88,7 @@ internal sealed class HudPlan {
     public HudAlternativePlan? Alternative { get; set; }
     public bool IsLocalLethal { get; set; }
     public string? SafetyWarning { get; set; }
+    public HudBriefing? Briefing { get; set; }
 }
 internal sealed class HudStep {
     public string Key { get; set; } = "";
@@ -92,6 +135,7 @@ internal sealed class HudReply {
     public string? Choice { get; set; }
     public string? Target { get; set; }
     public string? CombatGuard { get; set; }
+    public HudLiveTactics? CombatTactics { get; set; }
     internal DateTime Written;
     internal bool Recent {
         get {
@@ -139,22 +183,54 @@ internal sealed class HudChannel {
     }
 }
 
-// Keep a recommendation through card animations. Invalidate it immediately on a changed combat decision.
+// Keep a recommendation through card animations and ally plays in combat.
+// Combat revisions are turn-scoped (combatId + turn + playerTurn) so Layer 2 briefings
+// survive teammate actions, card plays, and brief pile/map peeks; non-combat screens stay snapshot-scoped.
 internal sealed class HudRevision {
     private int? previous;
+    private bool previousWasCombat;
+    private int? lastCombatKey;
+    private long lastCombatRevision;
     public long Value { get; private set; }
 
-    public void Leave() => previous = null;
+    public void Leave() {
+        previous = null;
+        previousWasCombat = false;
+    }
+
     public void Observe(Fields frame) {
-        var hash = new HashCode();
+        if (Equals(frame.GetValueOrDefault("screen"), "combat")) {
+            var hash = new HashCode();
+            hash.Add("combat");
+            Add(ref hash, frame.GetValueOrDefault("screenId"));
+            if (frame.GetValueOrDefault("run") is Fields run)
+                Add(ref hash, run.GetValueOrDefault("turn"));
+            if (frame.GetValueOrDefault("combatTurn") is Fields turn) {
+                Add(ref hash, turn.GetValueOrDefault("combatId"));
+                Add(ref hash, turn.GetValueOrDefault("playerTurn"));
+            }
+            int current = hash.ToHashCode();
+            if (!previousWasCombat && lastCombatKey == current && lastCombatRevision > 0) {
+                Value = lastCombatRevision;
+            } else if (previous != current || !previousWasCombat) {
+                Value++;
+                lastCombatKey = current;
+                lastCombatRevision = Value;
+            }
+            previous = current;
+            previousWasCombat = true;
+            return;
+        }
+        var nonCombat = new HashCode();
         foreach (var key in new[] { "screen", "screenId", "subscreen", "prompt", "description", "eventId", "inCombat", "run", "combatTurn", "options", "enemies", "allies", "map" })
-            Add(ref hash, frame.GetValueOrDefault(key));
+            Add(ref nonCombat, frame.GetValueOrDefault(key));
         if (frame["screen"] is "selection" or "upgrade" or "reward" or "shop")
             foreach (var option in RunHud.Rows(frame,"options"))
-                hash.Add(HudBindings.Bound(option)?.GetInstanceId());
-        int current = hash.ToHashCode();
-        if (previous != current) Value++;
-        previous = current;
+                nonCombat.Add(HudBindings.Bound(option)?.GetInstanceId());
+        int currentNonCombat = nonCombat.ToHashCode();
+        if (previous != currentNonCombat || previousWasCombat) Value++;
+        previous = currentNonCombat;
+        previousWasCombat = false;
     }
 
     private static void Add(ref HashCode hash, object? data) {

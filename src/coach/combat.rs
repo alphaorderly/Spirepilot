@@ -5,6 +5,64 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
 pub const MAX_COMBAT_STEPS: usize = 6;
+pub const MAX_OPENING_STEPS: usize = 4;
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CardGuide {
+    pub key: String,
+    pub label: String,
+    /// "opener" | "core" | "finisher" | "defend" | "hold" | "optional"
+    pub role: String,
+    pub priority: usize,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub target: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub target_label: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    #[serde(default = "default_true")]
+    pub playable: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CombatBriefing {
+    pub headline: String,
+    /// "aggressive" | "defensive" | "balanced" | "setup" | "coop"
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub plan_style: String,
+    /// Requested focus: "balanced" | "defensive" | "aggressive" | "coop"
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub focus: String,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub priority_target: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub priority_target_name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub target_reason: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub card_guides: Vec<CardGuide>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contingencies: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub coop_note: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opening_steps: Vec<CombatStep>,
+    #[serde(default)]
+    pub opening_next: usize,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub opening_stale: bool,
+    #[serde(default)]
+    pub drawn_since: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale_hint: Option<String>,
+}
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct CombatStep {
@@ -48,25 +106,99 @@ pub struct CombatPlan {
     pub is_local_lethal: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub safety_warning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub briefing: Option<CombatBriefing>,
 }
 
 impl CombatPlan {
-    pub fn lines(&self) -> impl Iterator<Item = String> + '_ {
-        self.steps.iter().enumerate().map(|(i, step)| {
-            let marker = if i < self.next {
-                "✓ "
-            } else if i == self.next {
-                "▸ "
-            } else {
-                ""
-            };
-            if step.why.is_empty() {
-                format!("{marker}{}. {}", i + 1, step.label)
-            } else {
-                format!("{marker}{}. {} ({})", i + 1, step.label, step.why)
+    pub fn lines(&self) -> Vec<String> {
+        if let Some(b) = &self.briefing {
+            let mut out = Vec::new();
+            if !b.headline.is_empty() {
+                out.push(b.headline.clone());
             }
-        })
+            if !b.priority_target_name.is_empty() {
+                if b.target_reason.is_empty() {
+                    out.push(format!("🎯 {}", b.priority_target_name));
+                } else {
+                    out.push(format!("🎯 {} — {}", b.priority_target_name, b.target_reason));
+                }
+            }
+            for g in &b.card_guides {
+                let target_part = if g.target_label.is_empty() {
+                    String::new()
+                } else {
+                    format!(" → {}", g.target_label)
+                };
+                if g.note.is_empty() {
+                    out.push(format!("[{}] {}{}", g.role, g.label, target_part));
+                } else {
+                    out.push(format!("[{}] {}{} — {}", g.role, g.label, target_part, g.note));
+                }
+            }
+            if !b.coop_note.is_empty() {
+                out.push(format!("🤝 {}", b.coop_note));
+            }
+            for tip in &b.contingencies {
+                if !tip.is_empty() {
+                    out.push(format!("• {tip}"));
+                }
+            }
+            return out;
+        }
+        self.steps
+            .iter()
+            .enumerate()
+            .map(|(i, step)| {
+                let marker = if i < self.next {
+                    "✓ "
+                } else if i == self.next {
+                    "▸ "
+                } else {
+                    ""
+                };
+                if step.why.is_empty() {
+                    format!("{marker}{}. {}", i + 1, step.label)
+                } else {
+                    format!("{marker}{}. {} ({})", i + 1, step.label, step.why)
+                }
+            })
+            .collect()
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BriefingReply {
+    headline: String,
+    #[serde(default)]
+    plan_style: String,
+    summary: String,
+    #[serde(default)]
+    priority_target: String,
+    #[serde(default)]
+    target_reason: String,
+    #[serde(default)]
+    card_guides: Vec<CardGuideRef>,
+    #[serde(default)]
+    contingencies: Vec<String>,
+    #[serde(default)]
+    coop_note: String,
+    #[serde(default)]
+    opening_steps: Vec<StepRef>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CardGuideRef {
+    #[serde(rename = "ref")]
+    key: String,
+    role: String,
+    priority: usize,
+    #[serde(default)]
+    target: String,
+    #[serde(default)]
+    note: String,
 }
 
 #[derive(Deserialize)]
@@ -118,38 +250,48 @@ pub(super) fn schema(frame: &Value) -> Value {
             "why": { "type": "string" }
         }
     });
+    let card_guide_schema = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ref", "role", "priority", "target", "note"],
+        "properties": {
+            "ref": { "type": "string", "enum": refs },
+            "role": {
+                "type": "string",
+                "enum": ["opener", "core", "finisher", "defend", "hold", "optional"]
+            },
+            "priority": { "type": "integer" },
+            "target": { "type": "string" },
+            "note": { "type": "string" }
+        }
+    });
     json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["steps", "reason", "outcome", "alternative"],
+        "required": [
+            "headline",
+            "planStyle",
+            "summary",
+            "priorityTarget",
+            "targetReason",
+            "cardGuides",
+            "contingencies",
+            "coopNote",
+            "openingSteps"
+        ],
         "properties": {
-            "reason": { "type": "string" },
-            "steps": { "type": "array", "items": step_schema },
-            "outcome": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["expectedBlock", "expectedDamageTaken", "expectedKills"],
-                "properties": {
-                    "expectedBlock": { "type": "integer" },
-                    "expectedDamageTaken": { "type": "integer" },
-                    "expectedKills": { "type": "integer" }
-                }
+            "headline": { "type": "string" },
+            "planStyle": {
+                "type": "string",
+                "enum": ["aggressive", "defensive", "balanced", "setup", "coop"]
             },
-            "alternative": {
-                "anyOf": [
-                    { "type": "null" },
-                    {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": ["label", "reason", "steps"],
-                        "properties": {
-                            "label": { "type": "string" },
-                            "reason": { "type": "string" },
-                            "steps": { "type": "array", "items": step_schema }
-                        }
-                    }
-                ]
-            }
+            "summary": { "type": "string" },
+            "priorityTarget": { "type": "string" },
+            "targetReason": { "type": "string" },
+            "cardGuides": { "type": "array", "items": card_guide_schema },
+            "contingencies": { "type": "array", "items": { "type": "string" } },
+            "coopNote": { "type": "string" },
+            "openingSteps": { "type": "array", "items": step_schema }
         }
     })
 }
@@ -364,7 +506,253 @@ fn apply_damage(enemy: &mut (i64, i64, i64), damage: i64) {
     enemy.0 = (enemy.0 - (damage - absorbed)).max(0);
 }
 
+fn format_actor_label(frame: &Value, target: &str) -> String {
+    if target.is_empty() {
+        return String::new();
+    }
+    let actors = items(frame, "enemies").iter().chain(items(frame, "allies"));
+    if let Some(actor) = actors.clone().find(|actor| s(actor, "id") == target) {
+        let mut label = name(actor).to_owned();
+        if actors.clone().filter(|a| name(a) == name(actor)).count() > 1 {
+            let suffix = target.rsplit(':').next().unwrap_or(target);
+            label.push_str(&format!(" #{suffix}"));
+        }
+        label
+    } else {
+        target.to_owned()
+    }
+}
+
+fn actor_alive(frame: &Value, id: &str) -> bool {
+    if id.is_empty() {
+        return false;
+    }
+    items(frame, "enemies")
+        .iter()
+        .chain(items(frame, "allies"))
+        .any(|a| s(a, "id") == id && number(a, "hp").unwrap_or(1) > 0)
+}
+
+fn normalize_role(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "opener" => "opener",
+        "core" => "core",
+        "finisher" => "finisher",
+        "defend" => "defend",
+        "hold" => "hold",
+        _ => "optional",
+    }
+}
+
+fn normalize_style(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "aggressive" => "aggressive",
+        "defensive" => "defensive",
+        "setup" => "setup",
+        "coop" => "coop",
+        _ => "balanced",
+    }
+}
+
+pub fn normalize_focus(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "defensive" | "safe" => "defensive",
+        "aggressive" | "kill" | "offense" => "aggressive",
+        "coop" | "team" => "coop",
+        _ => "balanced",
+    }
+}
+
+pub fn same_combat_turn(a: &Value, b: &Value) -> bool {
+    if s(a, "screen") != "combat" || s(b, "screen") != "combat" {
+        return false;
+    }
+    if s(a, "session").is_empty() || a["session"] != b["session"] {
+        return false;
+    }
+    let ta = &a["combatTurn"];
+    let tb = &b["combatTurn"];
+    if ta["combatId"].is_null() || ta["combatId"] != tb["combatId"] {
+        return false;
+    }
+    if a["run"]["turn"].is_null() || a["run"]["turn"] != b["run"]["turn"] {
+        return false;
+    }
+    ta["playerTurn"] == true && tb["playerTurn"] == true
+}
+
+pub fn card_keys(frame: &Value) -> HashSet<String> {
+    items(frame, "options")
+        .iter()
+        .filter(|o| matches!(s(o, "kind"), "card" | "potion"))
+        .map(|o| key(o).to_owned())
+        .filter(|k| !k.is_empty())
+        .collect()
+}
+
+impl CombatBriefing {
+    /// Reconcile a turn-level AI briefing against the live combat frame (0ms).
+    /// Survives ally card plays, enemy deaths, out-of-order self plays, and draws without blanking out.
+    pub fn reconcile(
+        &self,
+        frame: &Value,
+        initial_keys: &HashSet<String>,
+        en: bool,
+    ) -> (CombatBriefing, Option<String>, Option<String>) {
+        let run = &frame["run"];
+        let options = items(frame, "options");
+        let by_key: HashMap<&str, &Value> = options.iter().map(|o| (key(o), o)).collect();
+
+        let mut guides = Vec::with_capacity(self.card_guides.len());
+        for g in &self.card_guides {
+            let Some(opt) = by_key.get(g.key.as_str()) else {
+                continue;
+            };
+            let target_ok = !g.target.is_empty() && valid_target(opt, &g.target);
+            let target = if target_ok { g.target.clone() } else { String::new() };
+            let target_label = if target_ok {
+                format_actor_label(frame, &target)
+            } else {
+                String::new()
+            };
+            guides.push(CardGuide {
+                key: g.key.clone(),
+                label: name(opt).to_owned(),
+                role: g.role.clone(),
+                priority: g.priority,
+                target,
+                target_label,
+                note: g.note.clone(),
+                playable: legal(opt, run, "combat"),
+            });
+        }
+
+        let priority_target_alive =
+            !self.priority_target.is_empty() && actor_alive(frame, &self.priority_target);
+        let (priority_target, priority_target_name, target_reason) = if priority_target_alive {
+            (
+                self.priority_target.clone(),
+                format_actor_label(frame, &self.priority_target),
+                self.target_reason.clone(),
+            )
+        } else {
+            (String::new(), String::new(), String::new())
+        };
+
+        // Reconcile optional opening steps: advance past steps already played, tolerate out-of-order
+        // execution or copy swaps without discarding the briefing.
+        let mut opening_steps = self.opening_steps.clone();
+        let mut opening_next = self.opening_next.min(opening_steps.len());
+        let mut opening_stale = self.opening_stale;
+        if !opening_steps.is_empty() && !opening_stale {
+            while opening_next < opening_steps.len()
+                && !by_key.contains_key(opening_steps[opening_next].key.as_str())
+            {
+                opening_next += 1;
+            }
+            if let Some(step) = opening_steps.get(opening_next) {
+                let valid = by_key.get(step.key.as_str()).is_some_and(|opt| {
+                    legal(opt, run, "combat") && valid_target(opt, &step.target)
+                });
+                if !valid {
+                    opening_stale = true;
+                }
+            }
+            for step in &mut opening_steps[opening_next..] {
+                if let Some(opt) = by_key.get(step.key.as_str()) {
+                    if !step.target.is_empty() && !valid_target(opt, &step.target) {
+                        opening_stale = true;
+                    }
+                }
+            }
+        }
+
+        let current_keys = card_keys(frame);
+        let drawn_since = current_keys.difference(initial_keys).count();
+        let stale_hint = if drawn_since > 0 {
+            Some(if en {
+                format!("+{drawn_since} new card(s) · ↻ Re-analyze")
+            } else {
+                format!("새 카드 +{drawn_since}장 · ↻ 재분석 가능")
+            })
+        } else if !self.priority_target.is_empty() && !priority_target_alive {
+            Some(
+                tr(
+                    en,
+                    "우선 목표 처치됨 · ↻ 재분석 가능",
+                    "Priority target defeated · ↻ Re-analyze",
+                )
+                .to_owned(),
+            )
+        } else {
+            None
+        };
+
+        // Pick live primary highlight: next valid opening step -> else highest-priority playable non-hold card.
+        let (choice, target) = if !opening_stale {
+            if let Some(step) = opening_steps.get(opening_next) {
+                (
+                    Some(step.key.clone()),
+                    (!step.target.is_empty()).then(|| step.target.clone()),
+                )
+            } else {
+                pick_from_guides(&guides, &priority_target)
+            }
+        } else {
+            pick_from_guides(&guides, &priority_target)
+        };
+
+        (
+            CombatBriefing {
+                headline: self.headline.clone(),
+                plan_style: self.plan_style.clone(),
+                focus: self.focus.clone(),
+                summary: self.summary.clone(),
+                priority_target,
+                priority_target_name,
+                target_reason,
+                card_guides: guides,
+                contingencies: self.contingencies.clone(),
+                coop_note: self.coop_note.clone(),
+                opening_steps,
+                opening_next,
+                opening_stale,
+                drawn_since,
+                stale_hint,
+            },
+            choice,
+            target,
+        )
+    }
+}
+
+fn pick_from_guides(
+    guides: &[CardGuide],
+    priority_target: &str,
+) -> (Option<String>, Option<String>) {
+    let best = guides
+        .iter()
+        .find(|g| g.playable && g.role != "hold")
+        .or_else(|| guides.iter().find(|g| g.playable));
+    let choice = best.map(|g| g.key.clone());
+    let target = best
+        .and_then(|g| (!g.target.is_empty()).then(|| g.target.clone()))
+        .or_else(|| (!priority_target.is_empty()).then(|| priority_target.to_owned()));
+    (choice, target)
+}
+
 pub(super) fn parse(frame: &Value, reply: Value) -> Result<(CombatPlan, String), String> {
+    parse_with_focus(frame, reply, "balanced")
+}
+
+pub(super) fn parse_with_focus(
+    frame: &Value,
+    reply: Value,
+    focus: &str,
+) -> Result<(CombatPlan, String), String> {
+    if reply.get("headline").is_some() {
+        return parse_briefing(frame, reply, focus);
+    }
     let reply: Reply = serde_json::from_value(reply).map_err(|_| "Invalid combat plan format")?;
     let reason = reply.reason.trim();
     if reason.is_empty() {
@@ -403,8 +791,121 @@ pub(super) fn parse(frame: &Value, reply: Value) -> Result<(CombatPlan, String),
             alternative,
             is_local_lethal: false,
             safety_warning: None,
+            briefing: None,
         },
         reason.to_owned(),
+    ))
+}
+
+fn parse_briefing(
+    frame: &Value,
+    reply: Value,
+    focus: &str,
+) -> Result<(CombatPlan, String), String> {
+    let reply: BriefingReply =
+        serde_json::from_value(reply).map_err(|_| "Invalid combat briefing format")?;
+    let headline = reply.headline.trim();
+    let summary = reply.summary.trim();
+    if headline.is_empty() || summary.is_empty() {
+        return Err("Invalid combat briefing headline or summary".into());
+    }
+    let run = &frame["run"];
+    let options = items(frame, "options");
+    let mut seen = HashSet::new();
+    let mut card_guides = Vec::new();
+    for raw in &reply.card_guides {
+        let Some(opt) = options.iter().find(|o| key(o) == raw.key) else {
+            return Err("Unknown combat action".into());
+        };
+        if !seen.insert(raw.key.as_str()) {
+            continue;
+        }
+        let target = if valid_target(opt, &raw.target) {
+            raw.target.clone()
+        } else {
+            String::new()
+        };
+        let target_label = if target.is_empty() {
+            String::new()
+        } else {
+            format_actor_label(frame, &target)
+        };
+        card_guides.push(CardGuide {
+            key: raw.key.clone(),
+            label: name(opt).to_owned(),
+            role: normalize_role(&raw.role).to_owned(),
+            priority: raw.priority.max(1),
+            target,
+            target_label,
+            note: raw.note.trim().to_owned(),
+            playable: legal(opt, run, "combat"),
+        });
+    }
+    card_guides.sort_by_key(|g| (g.priority, g.role == "hold"));
+
+    let opening_raw: Vec<StepRef> = reply
+        .opening_steps
+        .into_iter()
+        .take(MAX_OPENING_STEPS)
+        .collect();
+    let opening_steps = if opening_raw.is_empty() {
+        Vec::new()
+    } else {
+        validate_steps(frame, &opening_raw).unwrap_or_default()
+    };
+    let outcome = if opening_steps.is_empty() {
+        None
+    } else {
+        project_outcome(frame, &opening_steps, None)
+    };
+
+    let priority_target = if actor_alive(frame, reply.priority_target.trim()) {
+        reply.priority_target.trim().to_owned()
+    } else {
+        String::new()
+    };
+    let priority_target_name = if priority_target.is_empty() {
+        String::new()
+    } else {
+        format_actor_label(frame, &priority_target)
+    };
+    let contingencies: Vec<String> = reply
+        .contingencies
+        .into_iter()
+        .map(|c| c.trim().to_owned())
+        .filter(|c| !c.is_empty())
+        .take(4)
+        .collect();
+
+    let briefing = CombatBriefing {
+        headline: headline.to_owned(),
+        plan_style: normalize_style(&reply.plan_style).to_owned(),
+        focus: normalize_focus(focus).to_owned(),
+        summary: summary.to_owned(),
+        priority_target,
+        priority_target_name,
+        target_reason: reply.target_reason.trim().to_owned(),
+        card_guides,
+        contingencies,
+        coop_note: reply.coop_note.trim().to_owned(),
+        opening_steps: opening_steps.clone(),
+        opening_next: 0,
+        opening_stale: false,
+        drawn_since: 0,
+        stale_hint: None,
+    };
+
+    Ok((
+        CombatPlan {
+            steps: opening_steps,
+            next: 0,
+            outcome,
+            alternative: None,
+            is_local_lethal: false,
+            safety_warning: None,
+            briefing: Some(briefing),
+        },
+        summary.to_owned(),
     ))
 }
 
@@ -444,13 +945,19 @@ pub struct TacticalAnalysis {
     pub max_total_block: i64,
     pub max_single_target_damage: i64,
     pub killable_enemies: Vec<String>,
+    pub next_turn_guaranteed_damage: i64,
+    pub next_turn_max_damage: i64,
+    pub next_turn_no_attack_enemies: Vec<String>,
+    pub next_turn_heavy_threat_enemies: Vec<String>,
+    pub allies_acting: usize,
+    pub allies_total: usize,
     pub lethal_plan: Option<CombatPlan>,
     pub safety_warning: Option<String>,
 }
 
 impl TacticalAnalysis {
     pub fn to_prompt_json(&self) -> Value {
-        json!({
+        let mut obj = json!({
             "incomingDamage": self.incoming_damage,
             "currentBlock": self.current_block,
             "unblockedIncoming": self.unblocked_incoming,
@@ -459,6 +966,43 @@ impl TacticalAnalysis {
             "maxTotalBlock": self.max_total_block,
             "maxSingleTargetDamage": self.max_single_target_damage,
             "killableEnemies": self.killable_enemies,
+        });
+        if self.allies_total > 0 {
+            obj["alliesActing"] = json!(self.allies_acting);
+            obj["alliesTotal"] = json!(self.allies_total);
+        }
+        if self.next_turn_max_damage > 0
+            || !self.next_turn_no_attack_enemies.is_empty()
+            || !self.next_turn_heavy_threat_enemies.is_empty()
+        {
+            obj["nextTurnGuaranteedDamage"] = json!(self.next_turn_guaranteed_damage);
+            obj["nextTurnMaxDamage"] = json!(self.next_turn_max_damage);
+            obj["nextTurnNoAttackEnemies"] = json!(self.next_turn_no_attack_enemies);
+            obj["nextTurnHeavyThreatEnemies"] = json!(self.next_turn_heavy_threat_enemies);
+        }
+        obj
+    }
+
+    pub fn to_hud_json(&self) -> Value {
+        let lethal_steps = self
+            .lethal_plan
+            .as_ref()
+            .map(|p| p.steps.as_slice())
+            .unwrap_or(&[]);
+        json!({
+            "incomingDamage": self.incoming_damage,
+            "currentBlock": self.current_block,
+            "unblockedIncoming": self.unblocked_incoming,
+            "minDamageTaken": self.min_damage_taken,
+            "maxTotalBlock": self.max_total_block,
+            "nextTurnGuaranteedDamage": self.next_turn_guaranteed_damage,
+            "nextTurnMaxDamage": self.next_turn_max_damage,
+            "killableEnemies": self.killable_enemies,
+            "alliesActing": self.allies_acting,
+            "alliesTotal": self.allies_total,
+            "lethalFound": self.lethal_plan.is_some(),
+            "lethalSteps": lethal_steps,
+            "safetyWarning": self.safety_warning,
         })
     }
 }
@@ -475,6 +1019,16 @@ fn has_protective_power(enemy: &Value) -> bool {
             || id.contains("UNAWAKENED")
             || id.contains("REGROW")
             || id.contains("MINION")
+            || id.contains("THORNS")
+            || id.contains("SHARP_HIDE")
+            || id.contains("BEAT_OF_DEATH")
+            || id.contains("SPIKY")
+            || id.contains("CURL_UP")
+            || id.contains("PLATING")
+            || id.contains("SLIPPERY")
+            || id.contains("HARDENED")
+            || id.contains("MALLEABLE")
+            || id.contains("DAMAGE_CAP")
     })
 }
 
@@ -492,12 +1046,22 @@ fn is_deterministic_sim_card(opt: &Value) -> bool {
     if target == "RandomEnemy" {
         return false;
     }
+    let desc = s(opt, "description").to_ascii_lowercase();
+    if desc.contains("discard")
+        || desc.contains("버립니다")
+        || desc.contains("버리고")
+        || desc.contains("lose ") && desc.contains("hp")
+        || desc.contains("체력을") && desc.contains("잃")
+    {
+        return false;
+    }
     let cost = number(opt, "cost").unwrap_or(-1);
     cost >= 0
 }
 
 pub fn analyze(frame: &Value, en: bool) -> TacticalAnalysis {
     let run = &frame["run"];
+    let hp = number(run, "hp").unwrap_or(50).max(1);
     let energy = number(run, "energy").unwrap_or(0).max(0);
     let stars = number(run, "stars").unwrap_or(0).max(0);
     let current_block = number(run, "block").unwrap_or(0).max(0);
@@ -505,20 +1069,48 @@ pub fn analyze(frame: &Value, en: bool) -> TacticalAnalysis {
     let enemies_raw = items(frame, "enemies");
     let mut enemies = Vec::with_capacity(enemies_raw.len());
     let mut id_to_idx = HashMap::new();
+    let mut next_turn_guaranteed_damage = 0i64;
+    let mut next_turn_max_damage = 0i64;
+    let mut next_turn_no_attack_enemies = Vec::new();
+    let mut next_turn_heavy_threat_enemies = Vec::new();
     for e in enemies_raw {
         let id = s(e, "id").to_owned();
-        let hp = number(e, "hp").unwrap_or(0);
-        if id.is_empty() || hp <= 0 {
+        let ehp = number(e, "hp").unwrap_or(0);
+        if id.is_empty() || ehp <= 0 {
             continue;
         }
         let eblock = number(e, "block").unwrap_or(0).max(0);
         let dmg = number(e, "damage").unwrap_or(0).max(0);
         let hits = number(e, "hits").unwrap_or(1).max(1);
+        if let Some(pattern) = e.get("pattern").filter(|p| p.is_object()) {
+            let threat = &pattern["threat"];
+            let max_next = number(threat, "nextMaxDamage").unwrap_or(0).max(0);
+            next_turn_max_damage += max_next;
+            let guaranteed_atk = threat["nextGuaranteedAttack"] == true;
+            if guaranteed_atk {
+                let min_atk = items(pattern, "next")
+                    .iter()
+                    .filter_map(|m| {
+                        let d = number(m, "damage")?;
+                        let h = number(m, "hits").unwrap_or(1).max(1);
+                        Some(d.max(0) * h)
+                    })
+                    .min()
+                    .unwrap_or(max_next);
+                next_turn_guaranteed_damage += min_atk;
+            }
+            if threat["nextNoAttack"] == true {
+                next_turn_no_attack_enemies.push(id.clone());
+            }
+            if (guaranteed_atk && max_next >= 16) || threat["nextHeavyDebuff"] == true {
+                next_turn_heavy_threat_enemies.push(id.clone());
+            }
+        }
         id_to_idx.insert(id.clone(), enemies.len());
         enemies.push(SimEnemy {
             id,
             name: name(e).to_owned(),
-            hp,
+            hp: ehp,
             block: eblock,
             incoming: dmg * hits,
             protected: has_protective_power(e),
@@ -592,18 +1184,55 @@ pub fn analyze(frame: &Value, en: bool) -> TacticalAnalysis {
     });
     cards.truncate(10);
 
+    let allies_raw = items(frame, "allies");
+    let has_is_self = allies_raw.iter().any(|a| a.get("isSelf").is_some());
+    let (allies_total, allies_acting) = if has_is_self {
+        let mut total = 0usize;
+        let mut acting = 0usize;
+        for a in allies_raw {
+            if a["isSelf"] == true {
+                continue;
+            }
+            if number(a, "hp").unwrap_or(1) <= 0 {
+                continue;
+            }
+            total += 1;
+            if a["ready"] != true {
+                acting += 1;
+            }
+        }
+        (total, acting)
+    } else if allies_raw.len() > 1 {
+        let total = allies_raw.len() - 1;
+        let acting = allies_raw
+            .iter()
+            .filter(|a| a["ready"] != true)
+            .count()
+            .saturating_sub(1);
+        (total, acting)
+    } else {
+        (0, 0)
+    };
+
     let mut analysis = TacticalAnalysis {
         incoming_damage,
         current_block,
         unblocked_incoming,
         min_damage_taken: unblocked_incoming,
         max_total_block: current_block,
+        next_turn_guaranteed_damage,
+        next_turn_max_damage,
+        next_turn_no_attack_enemies,
+        next_turn_heavy_threat_enemies,
+        allies_acting,
+        allies_total,
         ..Default::default()
     };
 
     if enemies.is_empty() || cards.is_empty() {
         analysis.safety_warning = build_safety_warning(
             &analysis,
+            hp,
             energy,
             has_playable_block_card,
             has_free_benign_card,
@@ -810,6 +1439,7 @@ pub fn analyze(frame: &Value, en: bool) -> TacticalAnalysis {
                     alternative: None,
                     is_local_lethal: true,
                     safety_warning: None,
+                    briefing: None,
                 });
             }
         }
@@ -817,6 +1447,7 @@ pub fn analyze(frame: &Value, en: bool) -> TacticalAnalysis {
 
     analysis.safety_warning = build_safety_warning(
         &analysis,
+        hp,
         energy,
         has_playable_block_card,
         has_free_benign_card,
@@ -827,6 +1458,7 @@ pub fn analyze(frame: &Value, en: bool) -> TacticalAnalysis {
 
 fn build_safety_warning(
     analysis: &TacticalAnalysis,
+    hp: i64,
     energy: i64,
     has_playable_block: bool,
     has_free_benign: bool,
@@ -869,9 +1501,26 @@ fn build_safety_warning(
             .to_owned(),
         );
     }
+    if analysis.next_turn_guaranteed_damage >= 20
+        || (analysis.next_turn_guaranteed_damage >= 12
+            && analysis.next_turn_guaranteed_damage * 3 >= hp)
+    {
+        return Some(if en {
+            format!(
+                "Next turn guaranteed {} dmg — consider killing or prepping defense",
+                analysis.next_turn_guaranteed_damage
+            )
+        } else {
+            format!(
+                "다음 턴 확정 피해 {} 예고 — 사전 처치 또는 방어 준비 고려",
+                analysis.next_turn_guaranteed_damage
+            )
+        });
+    }
     None
 }
 
+#[allow(dead_code)]
 pub fn local_lethal_advice(analysis: &TacticalAnalysis, en: bool) -> Option<Advice> {
     let plan = analysis.lethal_plan.clone()?;
     let choice = plan.steps.first().map(|s| s.key.clone());
@@ -909,10 +1558,13 @@ pub fn is_dangerous_turn(frame: &Value, analysis: &TacticalAnalysis) -> bool {
     if room.contains("boss") || room.contains("elite") {
         return true;
     }
+    let hp = number(run, "hp").unwrap_or(50).max(1);
+    if analysis.next_turn_guaranteed_damage >= hp || analysis.next_turn_guaranteed_damage >= 20 {
+        return true;
+    }
     if analysis.unblocked_incoming <= 0 {
         return false;
     }
-    let hp = number(run, "hp").unwrap_or(50).max(1);
     // Dangerous if unblocked incoming is lethal or >= 20% of current HP or >= 15 damage
     analysis.unblocked_incoming >= hp
         || analysis.unblocked_incoming * 5 >= hp
@@ -1316,5 +1968,140 @@ pub(super) mod tests {
         assert!(analysis2.lethal_plan.is_none());
         assert_eq!(analysis2.min_damage_taken, 6);
         assert!(analysis2.safety_warning.is_some());
+    }
+
+    #[test]
+    fn enemy_pattern_feeds_next_turn_tactics_and_semantic_snapshot() {
+        let f = json!({
+            "session":"game","screen":"combat",
+            "run":{"turn":1,"energy":3,"stars":0,"block":0,"hp":50,"roomType":"Monster"},
+            "combatTurn":{"combatId":1,"playerTurn":true,"ready":true,"interruptions":0,"plays":[]},
+            "enemies":[
+                {
+                    "id":"e:1","name":"Brute","hp":60,"block":0,"intent":"Buff","powers":[],
+                    "pattern":{
+                        "currentStateId":"CHARGE",
+                        "next":[{"stateId":"SMASH","kind":"Attack","damage":24,"hits":1,"prob":100}],
+                        "threat":{"nextMaxDamage":24,"nextGuaranteedAttack":true,"nextNoAttack":false,"nextHeavyDebuff":false}
+                    }
+                },
+                {
+                    "id":"e:2","name":"Buffer","hp":30,"block":0,"intent":"Attack","damage":6,"hits":1,"powers":[],
+                    "pattern":{
+                        "currentStateId":"POKE",
+                        "next":[{"stateId":"GUARD","kind":"Defend","prob":100}],
+                        "threat":{"nextMaxDamage":0,"nextGuaranteedAttack":false,"nextNoAttack":true,"nextHeavyDebuff":false}
+                    }
+                }
+            ],
+            "options":[
+                {"key":"hand:1","id":"DEFEND","name":"수비","kind":"card","cardType":"Skill","cost":1,"block":6,"target":"Self","targets":[],"playable":true},
+                {"key":"END_TURN","kind":"endTurn","name":"턴 종료"}
+            ]
+        });
+
+        let sem = super::super::decision::semantic(&f);
+        assert_eq!(sem["enemies"][0]["pattern"]["threat"]["nextMaxDamage"], json!(24));
+
+        // After blocking the current 6 damage, next-turn guaranteed 24 still triggers warning and danger flag.
+        let mut blocked = f;
+        blocked["run"]["block"] = json!(6);
+        let analysis = analyze(&blocked, false);
+        assert_eq!(analysis.next_turn_guaranteed_damage, 24);
+        assert_eq!(analysis.next_turn_max_damage, 24);
+        assert_eq!(analysis.next_turn_no_attack_enemies, vec!["e:2"]);
+        assert_eq!(analysis.next_turn_heavy_threat_enemies, vec!["e:1"]);
+        assert!(is_dangerous_turn(&blocked, &analysis));
+        assert!(analysis.safety_warning.as_deref().unwrap_or("").contains("24"));
+        let prompt = analysis.to_prompt_json();
+        assert_eq!(prompt["nextTurnGuaranteedDamage"], json!(24));
+        assert_eq!(prompt["nextTurnNoAttackEnemies"], json!(["e:2"]));
+    }
+
+    #[test]
+    fn briefing_parses_reconciles_out_of_order_plays_draws_and_enemy_deaths() {
+        let f = frame();
+        let briefing_reply = json!({
+            "headline": "슬러그 #2 우선 처치 + 수비 확보",
+            "planStyle": "aggressive",
+            "summary": "슬러그 #2를 먼저 정리하고 남은 에너지로 방어를 채웁니다.",
+            "priorityTarget": "slug:2",
+            "targetReason": "먼저 정리해 피격 감소",
+            "cardGuides": [
+                {"ref": "hand:c", "role": "opener", "priority": 1, "target": "slug:2", "note": "슬러그 #2 선공"},
+                {"ref": "hand:a", "role": "defend", "priority": 2, "target": "", "note": "예고 피해 차단"},
+                {"ref": "hand:b", "role": "core", "priority": 3, "target": "slug:1", "note": "잔여 딜"}
+            ],
+            "contingencies": ["드로우 시 방어 카드 우선"],
+            "coopNote": "",
+            "openingSteps": [
+                {"ref": "hand:c", "target": "slug:2", "why": "선공"},
+                {"ref": "hand:a", "target": "", "why": "방어"}
+            ]
+        });
+        let (plan, detail) = parse_with_focus(&f, briefing_reply, "aggressive").unwrap();
+        assert_eq!(detail, "슬러그 #2를 먼저 정리하고 남은 에너지로 방어를 채웁니다.");
+        let b = plan.briefing.as_ref().expect("briefing parsed");
+        assert_eq!(b.focus, "aggressive");
+        assert_eq!(b.card_guides.len(), 3);
+        assert_eq!(b.priority_target, "slug:2");
+
+        // Player plays hand:a OUT OF ORDER (before hand:c), ally kills slug:2, and a new card is drawn!
+        let initial = card_keys(&f);
+        let mut f2 = f.clone();
+        play(&mut f2, "hand:a", "");
+        f2["enemies"].as_array_mut().unwrap().retain(|e| e["id"] != "slug:2");
+        for opt in f2["options"].as_array_mut().unwrap() {
+            if opt["targets"].is_array() {
+                opt["targets"] = json!(["slug:1"]);
+            }
+        }
+        f2["options"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"key":"hand:new","id":"CLEAVE","name":"절단","kind":"card","cost":1,"playable":true}));
+
+        let (reconciled, choice, _target) = b.reconcile(&f2, &initial, false);
+        // Briefing survives! Remaining hand cards keep their guides, dead target clears, drawn card is noted.
+        assert_eq!(reconciled.headline, "슬러그 #2 우선 처치 + 수비 확보");
+        assert_eq!(reconciled.card_guides.len(), 2);
+        assert!(reconciled.card_guides.iter().all(|g| g.key != "hand:a"));
+        assert!(reconciled.priority_target.is_empty());
+        assert_eq!(reconciled.drawn_since, 1);
+        assert!(reconciled.stale_hint.as_deref().unwrap_or("").contains("+1"));
+        assert_eq!(choice.as_deref(), Some("hand:c"));
+    }
+
+    #[test]
+    fn local_solver_distrusts_thorns_for_lethal_and_tracks_multiplayer_allies() {
+        let mut f = json!({
+            "session":"game","screen":"combat",
+            "run":{"turn":1,"energy":3,"stars":0,"block":0,"hp":10},
+            "combatTurn":{"combatId":1,"playerTurn":true,"ready":true,"interruptions":0,"plays":[]},
+            "allies":[
+                {"id":"p:me","name":"Me","hp":10,"isSelf":true,"ready":false},
+                {"id":"p:a1","name":"Ally1","hp":50,"isSelf":false,"ready":false},
+                {"id":"p:a2","name":"Ally2","hp":50,"isSelf":false,"ready":true}
+            ],
+            "enemies":[
+                {"id":"e:1","name":"Spiker","hp":6,"block":0,"damage":5,"hits":1,"powers":[{"id":"THORNS","amount":12}]}
+            ],
+            "options":[
+                {"key":"hand:1","id":"STRIKE","name":"타격","kind":"card","cardType":"Attack","cost":1,"damage":6,"hits":1,"target":"AnyEnemy","targets":["e:1"],"playable":true},
+                {"key":"END_TURN","kind":"endTurn","name":"턴 종료"}
+            ]
+        });
+        let a = analyze(&f, false);
+        assert!(a.lethal_plan.is_none(), "thorns must suppress naive lethal");
+        assert_eq!(a.allies_total, 2);
+        assert_eq!(a.allies_acting, 1);
+        let hud = a.to_hud_json();
+        assert_eq!(hud["alliesTotal"], json!(2));
+        assert_eq!(hud["alliesActing"], json!(1));
+
+        // Removing thorns enables 0ms lethal
+        f["enemies"][0]["powers"] = json!([]);
+        let a2 = analyze(&f, false);
+        assert!(a2.lethal_plan.is_some());
     }
 }

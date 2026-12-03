@@ -21,10 +21,16 @@ internal sealed class RunHud {
     private string screen = "", session = "";
     private string? opened, requestClient, routeKey;
     private long requestRevision, requestNumber;
-    private bool hidden, enabled, lastExternalHide, useAlternative;
+    private string combatFocus = "balanced", requestAction = "request", requestFocus = "balanced";
+    private bool requestForce, hasMultiplayerAllies, combatWaiting;
+    private bool hidden, enabled, lastExternalHide, useAlternative, combatKo;
     private int previewPartyCount;
-    private string? currentClient;
+    private string? currentClient, lastEnemyTipKey;
+    private readonly List<(Control Node, string Key, string Name, int Damage, int Hits, int Block, string TargetType, bool Playable)> liveHandCards = new();
+    private readonly List<(string Id, string Name, int Hp, int Block)> liveEnemies = new();
+    private long liveIncoming, liveBlock;
     private const string Guide = "guide";
+    private static readonly object EnemyPatternTooltipKey = new();
 
     internal static IEnumerable<Fields> Rows(Fields f, string key) =>
         f.GetValueOrDefault(key) as IEnumerable<Fields> ?? Array.Empty<Fields>();
@@ -44,14 +50,22 @@ internal sealed class RunHud {
         if (owner != host || screen != next || !alive) {
             Close();
             owner = host; screen = next; session = gameSession;
-            if (nextCombat) combatView = new CombatDockView(host, OnGuide, () => opened = null, ToggleAlternative);
+            if (nextCombat) combatView = new CombatDockView(host, OnCombatPrimary, () => Toggle(Guide), () => opened = null, ToggleAlternative, OnCombatFocus);
             else view = new RunHudView(host, OnGuide, () => opened = null, CycleRoute);
             window = host.GetWindow();
             window.WindowInput += Input;
         }
         if (!IsCurrent()) {
             if (view?.Alive == true) { view.Root.Hide(); view.InfoTooltip.Hide(); }
-            if (combatView?.Alive == true) { combatView.Root.Hide(); combatView.HoverPreview.Hide(); combatView.InfoTooltip.Hide(); }
+            if (combatView?.Alive == true) {
+                combatView.Root.Hide();
+                combatView.HoverPreview.Hide();
+                combatView.InfoTooltip.Hide();
+                lastEnemyTipKey = null;
+                combatView.PartyBar.ClosePopover();
+                combatView.PartyBar.ClearHighlight();
+                combatView.Marks.SetAllyHighlight(null, "");
+            }
             hider.Restore();
             frame["screen"] = "idle";
             frame["options"] = Array.Empty<Fields>();
@@ -76,7 +90,14 @@ internal sealed class RunHud {
         long? request = requestRevision == revision.Value && requestClient != null && requestClient == currentClient
             ? requestNumber : null;
         if (request.HasValue)
-            frame["hudRequest"] = new Fields { ["client"]=requestClient, ["number"]=requestNumber, ["revision"]=requestRevision };
+            frame["hudRequest"] = new Fields {
+                ["client"] = requestClient,
+                ["number"] = requestNumber,
+                ["revision"] = requestRevision,
+                ["action"] = requestAction,
+                ["focus"] = requestFocus,
+                ["force"] = requestForce
+            };
         bool fresh = reply?.Matches(session, revision.Value, screen, prefs, request) == true;
         var advice = fresh && prefs?.Guide != false ? reply : null;
         if (fresh && reply!.Hidden != lastExternalHide) hidden = reply.Hidden;
@@ -91,6 +112,10 @@ internal sealed class RunHud {
             if (!visible) {
                 dock.HoverPreview.Hide();
                 dock.InfoTooltip.Hide();
+                lastEnemyTipKey = null;
+                dock.PartyBar.ClosePopover();
+                dock.PartyBar.ClearHighlight();
+                dock.Marks.SetAllyHighlight(null, "");
                 hider.Restore();
                 return true;
             }
@@ -261,8 +286,37 @@ internal sealed class RunHud {
                 bool isEndTurn = key == "END_TURN";
                 bool isPotion = Str(option, "kind") == "potion";
                 string? markKind = isEndTurn ? "END_TURN" : isPotion ? "POTION" : null;
-                var steps = data?.Plan?.Steps;
-                int nextIdx = data?.Plan?.Next ?? 0;
+                var briefing = data?.Plan?.Briefing;
+                if (briefing is { CardGuides.Length: > 0 }) {
+                    var guide = briefing.CardGuides.FirstOrDefault(g => g.Key == key);
+                    if (guide != null) {
+                        string roleLabel = guide.Role switch {
+                            "opener" => L("선행", "OPEN"),
+                            "core" => L("핵심", "CORE"),
+                            "finisher" => L("마무리", "KILL"),
+                            "defend" => L("방어", "BLOCK"),
+                            "hold" => L("보류", "HOLD"),
+                            _ => L("선택", "OPT")
+                        };
+                        string roleKind = isPotion ? "POTION" : guide.Role switch {
+                            "opener" => "ROLE_OPENER",
+                            "defend" => "ROLE_DEFEND",
+                            "finisher" => "ROLE_FINISHER",
+                            "hold" => "ROLE_HOLD",
+                            _ => "ROLE_CORE"
+                        };
+                        bool active = picked && Available(option) && guide.Role != "hold";
+                        string badge = active ? "★ " + roleLabel : roleLabel;
+                        marks.Add(new(node, badge, active, Note: roleKind));
+                    }
+                    if (opened == Guide && Str(option, "description") is { Length: > 0 } bText)
+                        detailRows.Add(name + "\n" + HudStyle.GameText(bText));
+                    continue;
+                }
+                var lethalSteps = activeReply?.CombatTactics is { LethalFound: true, LethalSteps.Length: > 0 } lt
+                    ? lt.LethalSteps : null;
+                var steps = data?.Plan?.Steps is { Length: > 0 } ps ? ps : lethalSteps;
+                int nextIdx = data?.Plan?.Steps is { Length: > 0 } ? (data?.Plan?.Next ?? 0) : 0;
                 if (useAlternative && data?.Plan?.Alternative is { Steps.Length: > 0 } alt) {
                     steps = alt.Steps;
                     nextIdx = 0;
@@ -342,56 +396,74 @@ internal sealed class RunHud {
     private void RenderCombat(Fields frame, HudReply? prefs, HudReply? advice, bool requesting) {
         var dock = combatView!;
         bool ko = prefs?.Language is string lang ? lang == "ko" : Str(frame, "language") is "ko" or "kor";
+        combatKo = ko;
         string L(string k, string e) => ko ? k : e;
         int font = Math.Clamp(prefs?.FontSize ?? 14, 12, 24);
         dock.SetStyle(font);
 
         var data = advice?.Presentation;
         var status = advice?.Status;
+        var tactics = advice?.CombatTactics;
         var plan = data?.Plan;
+        var briefing = plan?.Briefing;
         var alt = plan?.Alternative is { Steps.Length: > 0 } a ? a : null;
         if (alt == null) useAlternative = false;
-        bool showingAlt = useAlternative && alt != null;
+        bool showingAlt = briefing == null && useAlternative && alt != null;
         var activeSteps = showingAlt ? alt!.Steps : (plan?.Steps ?? Array.Empty<HudStep>());
         int activeNext = showingAlt ? 0 : (plan?.Next ?? 0);
         var activeOutcome = showingAlt ? alt!.Outcome : plan?.Outcome;
-        var activeChoice = showingAlt ? alt!.Steps[0].Key : advice?.Choice;
-        var activeTarget = showingAlt ? alt!.Steps[0].Target : advice?.Target;
-        bool isLocalLethal = !showingAlt && plan?.IsLocalLethal == true;
+        var lethalSteps = tactics is { LethalFound: true, LethalSteps.Length: > 0 } ? tactics.LethalSteps : null;
+        var activeChoice = showingAlt
+            ? alt!.Steps[0].Key
+            : advice?.Choice ?? (briefing == null && lethalSteps != null ? lethalSteps[0].Key : null);
+        var activeTarget = showingAlt
+            ? alt!.Steps[0].Target
+            : advice?.Target ?? (briefing != null && !string.IsNullOrEmpty(briefing.PriorityTarget) ? briefing.PriorityTarget : null)
+                ?? (briefing == null && lethalSteps != null && !string.IsNullOrEmpty(lethalSteps[0].Target) ? lethalSteps[0].Target : null);
+        bool isLocalLethal = !showingAlt && (plan?.IsLocalLethal == true || (briefing == null && tactics?.LethalFound == true));
+        bool waiting = (requesting && requestAction != "cancel") || status == "waiting";
+        combatWaiting = waiting;
 
         string hero = showingAlt
             ? $"{alt!.Label} · {alt.Steps[0].Label}"
-            : status switch {
-                "advice" => isLocalLethal ? L("★ 확정 킬각", "★ Guaranteed Lethal") : (data?.Title ?? L("전투 연계", "Combat plan")),
-                "waiting" => L("AI 계산 중…", "Waiting for AI…"),
-                "setup" => L("앱에서 AI 연결 필요", "Connect AI in the app"),
-                "failed" => L("추천 요청 실패", "Recommendation failed"),
-                "ready" => L("전투 연계", "Combat plan"),
-                _ => L("전투", "Combat")
-            };
-        string stepProgress = activeSteps.Length > 0 ? $"{activeNext + 1}/{activeSteps.Length}" : "";
-        string note = showingAlt ? alt!.Reason : (status == "advice" ? "" : data?.Summary ?? "");
+            : waiting
+                ? L("AI 브리핑 분석 중…", "Analyzing turn…")
+                : briefing != null
+                    ? briefing.Headline
+                    : status switch {
+                        "advice" => isLocalLethal ? L("★ 확정 킬각", "★ Guaranteed Lethal") : (data?.Title ?? L("턴 전략 브리핑", "Turn briefing")),
+                        "setup" => L("앱에서 AI 연결 필요", "Connect AI in the app"),
+                        "failed" => L("브리핑 요청 실패", "Briefing failed"),
+                        "ready" => isLocalLethal ? L("★ 0ms 확정 킬각", "★ 0ms Lethal") : L("전투 전술", "Combat tactics"),
+                        _ => L("전투", "Combat")
+                    };
+        string badgeText = briefing != null
+            ? (briefing.PlanStyle switch {
+                "defensive" => L("방어", "DEFEND"),
+                "aggressive" => L("공세", "OFFENSE"),
+                "setup" => L("세팅", "SETUP"),
+                "coop" => L("협동", "CO-OP"),
+                _ => L("브리핑", "BRIEF")
+            })
+            : isLocalLethal ? L("0ms", "0ms")
+            : activeSteps.Length > 0 ? $"{activeNext + 1}/{activeSteps.Length}" : "";
+        string note = showingAlt
+            ? alt!.Reason
+            : briefing != null
+                ? (briefing.Contingencies.Length > 0 ? "• " + briefing.Contingencies[0] : briefing.Summary)
+                : (status == "advice" ? "" : data?.Summary ?? "");
         string? altBtnText = alt == null ? null : showingAlt
             ? L("◂ 기본 플랜 보기", "◂ Main plan")
             : (ko ? $"대안: {alt.Label}" : $"Alt: {alt.Label}");
-        string? safetyWarning = advice?.CombatGuard ?? plan?.SafetyWarning;
+        string? safetyWarning = advice?.CombatGuard ?? tactics?.SafetyWarning ?? plan?.SafetyWarning;
 
         var run = (Fields)frame["run"]!;
         long block = Convert.ToInt64(run.GetValueOrDefault("block"));
         var attacks = Rows(frame, "enemies").Where(e => e.ContainsKey("damage")).ToArray();
         long incoming = attacks.Sum(e => Math.Max(0, Convert.ToInt64(e["damage"])) * Math.Max(1, Convert.ToInt64(e.GetValueOrDefault("hits"))));
-        dock.SyncAdvice(hero, stepProgress, note, activeSteps, activeNext, activeOutcome, isLocalLethal, altBtnText, safetyWarning, incoming, attacks.Length > 0, block, activeChoice != null, ko);
-
-        dock.Guide.Disabled = requesting;
-        dock.Guide.Text = requesting ? L("요청 중…", "Requesting…") : status switch {
-            "ready" => L("연계 요청", "Request combat plan"),
-            "failed" => L("다시 요청", "Retry"),
-            _ when isLocalLethal && opened != Guide => L("AI 플랜 요청", "Ask AI instead"),
-            _ when opened == Guide => L("상세 닫기", "Close details"),
-            _ when status == "advice" => L("연계·근거 보기", "Plan & evidence"),
-            _ => L("전투 상세", "Combat details")
-        };
-        dock.SyncShortcutTooltip(ko, status == "ready" || isLocalLethal, status == "failed", alt != null, data?.Model ?? "");
+        liveIncoming = incoming;
+        liveBlock = block;
+        dock.SyncAdvice(hero, badgeText, note, briefing, tactics, activeSteps, activeNext, activeOutcome, isLocalLethal, altBtnText, safetyWarning, incoming, attacks.Length > 0, block, activeChoice != null, ko);
 
         var others = Array.Empty<Player>();
         if (RunReader.Current(out var state, out var me) && me.PlayerCombatState is { } pcs) {
@@ -405,7 +477,40 @@ internal sealed class RunHud {
             dock.PartyBar.Sync(others, ko);
         }
 
+        hasMultiplayerAllies = others.Length > 0 || (tactics?.AlliesTotal ?? 0) > 0;
+        if (!hasMultiplayerAllies && combatFocus == "coop") combatFocus = "balanced";
+        bool aiAvailable = status != "setup" && prefs?.Recent == true && !string.IsNullOrEmpty(currentClient);
+        dock.SyncFocusRow(combatFocus, hasMultiplayerAllies, aiAvailable, ko);
+
+        dock.Guide.Disabled = !waiting && (!aiAvailable || status == "setup");
+        dock.Guide.Text = waiting
+            ? L("✕ 취소", "✕ Cancel")
+            : status switch {
+                "failed" => L("다시 요청", "Retry"),
+                "setup" => L("AI 연결 필요", "Setup AI"),
+                _ when briefing != null || status == "advice" => L("↻ 재분석", "↻ Re-analyze"),
+                _ => L("전략 브리핑", "Turn briefing")
+            };
+        dock.DetailsBtn.Text = opened == Guide ? L("닫기", "Close") : L("ⓘ 상세", "ⓘ Info");
+        dock.SyncShortcutTooltip(ko, waiting, briefing != null, alt != null, data?.Model ?? "");
+
         var options = Rows(frame, "options").ToArray();
+        liveHandCards.Clear();
+        foreach (var opt in options) {
+            if (Str(opt, "kind") != "card") continue;
+            if (HudBindings.Bound(opt) is not { } node) continue;
+            int dmg = opt.TryGetValue("damage", out var dObj) && dObj != null ? Convert.ToInt32(dObj) : 0;
+            int hits = opt.TryGetValue("hits", out var hObj) && hObj != null ? Math.Max(1, Convert.ToInt32(hObj)) : 1;
+            int blk = opt.TryGetValue("block", out var bObj) && bObj != null ? Convert.ToInt32(bObj) : 0;
+            liveHandCards.Add((node, Str(opt, "key"), Str(opt, "name"), dmg, hits, blk, Str(opt, "target"), Available(opt)));
+        }
+        liveEnemies.Clear();
+        foreach (var enemy in Rows(frame, "enemies")) {
+            int hp = enemy.TryGetValue("hp", out var hpObj) && hpObj != null ? Convert.ToInt32(hpObj) : 0;
+            int eblk = enemy.TryGetValue("block", out var ebObj) && ebObj != null ? Convert.ToInt32(ebObj) : 0;
+            if (hp > 0) liveEnemies.Add((Str(enemy, "id"), Str(enemy, "name"), hp, eblk));
+        }
+
         var marks = new List<HudMarks.Mark>();
         var obstacles = new List<Control>();
         var detailRows = new List<string>();
@@ -417,26 +522,43 @@ internal sealed class RunHud {
             actors.FirstOrDefault(a => Str(a, "id") == target) is { } actor)
             marks.Add(new(HudBindings.Bound(actor), L("목표", "TARGET"), true, Target: true));
 
-        // Preview hovered future step's card/potion -> target arc live in-game!
-        if (dock.HoveredStepIndex is int hi && hi >= 0 && hi < activeSteps.Length && hi != activeNext) {
-            var hStep = activeSteps[hi];
-            var hOpt = options.FirstOrDefault(o => Str(o, "key") == hStep.Key);
+        // Preview hovered card guide or future step's card/potion -> target arc live in-game!
+        if (!string.IsNullOrEmpty(dock.HoveredCardKey)) {
+            var hOpt = options.FirstOrDefault(o => Str(o, "key") == dock.HoveredCardKey);
             if (hOpt != null && HudBindings.Bound(hOpt) is { } hNode) {
                 string hKind = Str(hOpt, "kind") == "potion" ? "POTION" : "CARD";
                 marks.Add(new(hNode, hKind, false, Note: "PREVIEW_CARD"));
             }
-            if (!string.IsNullOrEmpty(hStep.Target) &&
-                actors.FirstOrDefault(a => Str(a, "id") == hStep.Target) is { } hActor &&
+            if (!string.IsNullOrEmpty(dock.HoveredTargetId) &&
+                actors.FirstOrDefault(a => Str(a, "id") == dock.HoveredTargetId) is { } hActor &&
                 HudBindings.Bound(hActor) is { } hTargetNode) {
                 marks.Add(new(hTargetNode, "", false, Note: "PREVIEW_TARGET"));
             }
         }
 
-        // End-turn safety guard halo when no active card plan is guiding the player
-        if (!string.IsNullOrWhiteSpace(safetyWarning) && activeSteps.Length == 0 &&
+        // End-turn safety guard halo whenever Layer 1 detects avoidable damage / unused 0-cost
+        if (!string.IsNullOrWhiteSpace(safetyWarning) && tactics?.LethalFound != true &&
             options.FirstOrDefault(o => Str(o, "key") == "END_TURN") is { } endOpt &&
             HudBindings.Bound(endOpt) is { } endNode) {
             marks.Add(new(endNode, "", false, Note: "GUARD"));
+        }
+
+        // Enemy next-turn pattern hover anchors + Layer 1 0ms killable & threat micro-badges
+        var killableSet = tactics?.KillableEnemies is { Length: > 0 } ke
+            ? new HashSet<string>(ke, StringComparer.Ordinal)
+            : null;
+        foreach (var enemy in Rows(frame, "enemies")) {
+            string eid = Str(enemy, "id");
+            if (HudBindings.Bound(enemy) is not { } eNode) continue;
+            bool killable = killableSet?.Contains(eid) == true;
+            var snap = MonsterPatternReader.GetLive(eid);
+            string patternBadge = snap != null ? ((ko ? snap.ThreatBadgeKo : snap.ThreatBadgeEn) ?? "") : "";
+            string badge = killable
+                ? (patternBadge.Length > 0 ? $"{L("킬", "KILL")} · {patternBadge}" : L("킬 가능", "KILLABLE"))
+                : patternBadge;
+            bool highDanger = snap is { NextGuaranteedAttack: true } or { NextHeavyDebuff: true };
+            if (snap != null || badge.Length > 0)
+                marks.Add(new(eNode, badge, highDanger, Note: "ENEMY_PATTERN", Row: eid));
         }
 
         foreach (var unit in actors)
@@ -445,8 +567,15 @@ internal sealed class RunHud {
         string body = "";
         if (opened == Guide) {
             var sections = new List<string>();
+            if (briefing != null) {
+                sections.Add(briefing.Headline + "\n" + briefing.Summary);
+                if (!string.IsNullOrWhiteSpace(briefing.CoopNote))
+                    sections.Add("🤝 " + briefing.CoopNote);
+                if (briefing.Contingencies.Length > 0)
+                    sections.Add(string.Join("\n", briefing.Contingencies.Select(c => "• " + c)));
+            }
             if (data != null) {
-                sections.AddRange(data.Notes);
+                sections.AddRange(data.Notes.Where(n => briefing == null || !n.StartsWith(briefing.Headline, StringComparison.Ordinal)));
                 sections.AddRange(data.Ledger);
             }
             sections.AddRange(detailRows);
@@ -454,19 +583,121 @@ internal sealed class RunHud {
         } else {
             opened = null;
         }
-        dock.ShowDetails(opened, L("연계와 근거", "Plan & evidence"), body, ko, evidence);
+        dock.ShowDetails(opened, L("전투 브리핑과 근거", "Combat briefing & details"), body, ko, evidence);
+        SyncCombatHandHover(dock);
         dock.Place();
+        dock.PartyBar.RefreshHighlight();
         hider.Sync(true, others.Length > 0, dock.EnergyAnchorCenter, dock.EnergyAnchorScale);
         dock.Marks.Set("combat", marks, obstacles, font + 1, emptyNodes, null, null, false);
+        dock.Marks.SetAllyHighlight(dock.PartyBar.HoveredCreatureControl, dock.PartyBar.HoveredAllyName);
         dock.Marks.Layout(dock.PanelRect, dock.DrawerRect, dock.DrawerOpen);
+        SyncCombatEnemyHover(dock);
+    }
+
+    // Layer 1 0ms What-If preview when hovering any card in hand during combat
+    private void SyncCombatHandHover(CombatDockView dock) {
+        if (dock.DrawerOpen || dock.PartyBar.PopoverOpen || liveHandCards.Count == 0) {
+            dock.SyncHoverWhatIf(null);
+            return;
+        }
+        var mouse = dock.Root.GetViewport().GetMousePosition();
+        if (dock.PanelRect.HasPoint(mouse)) {
+            dock.SyncHoverWhatIf(null);
+            return;
+        }
+        foreach (var card in liveHandCards) {
+            var rect = dock.Marks.Bounds(card.Node);
+            if (rect is not Rect2 r || !r.HasPoint(mouse)) continue;
+            var parts = new List<string>();
+            if (card.Block > 0 && liveIncoming > 0) {
+                long before = Math.Max(0, liveIncoming - liveBlock);
+                long after = Math.Max(0, liveIncoming - (liveBlock + card.Block));
+                if (before > 0 && after == 0)
+                    parts.Add(combatKo ? $"방어 +{card.Block} → 완전 방어!" : $"Block +{card.Block} → Full block!");
+                else if (before > after)
+                    parts.Add(combatKo ? $"방어 +{card.Block} → 피격 {before}→{after}" : $"Block +{card.Block} → Taken {before}→{after}");
+                else
+                    parts.Add(combatKo ? $"방어 +{card.Block}" : $"Block +{card.Block}");
+            } else if (card.Block > 0) {
+                parts.Add(combatKo ? $"방어 +{card.Block}" : $"Block +{card.Block}");
+            }
+            int totalDmg = card.Damage * card.Hits;
+            if (totalDmg > 0 && liveEnemies.Count > 0) {
+                if (card.TargetType == "AllEnemies") {
+                    int kills = liveEnemies.Count(e => totalDmg >= e.Hp + e.Block);
+                    parts.Add(kills > 0
+                        ? (combatKo ? $"전체 {totalDmg} ({kills}마리 처치!)" : $"AoE {totalDmg} (kills {kills}!)")
+                        : (combatKo ? $"전체 피해 {totalDmg}" : $"AoE {totalDmg} dmg"));
+                } else {
+                    var killable = liveEnemies.Where(e => totalDmg >= e.Hp + e.Block).Select(e => e.Name).Take(2).ToArray();
+                    if (killable.Length > 0)
+                        parts.Add(combatKo ? $"피해 {totalDmg} ({string.Join(", ", killable)} 처치!)" : $"{totalDmg} dmg (kills {string.Join(", ", killable)}!)");
+                    else
+                        parts.Add(combatKo ? $"피해 {totalDmg}" : $"{totalDmg} dmg");
+                }
+            }
+            var guide = activeReply?.Presentation?.Plan?.Briefing?.CardGuides?.FirstOrDefault(g => g.Key == card.Key);
+            if (guide != null && !string.IsNullOrWhiteSpace(guide.Note))
+                parts.Add(guide.Note);
+            dock.SyncHoverWhatIf(parts.Count > 0 ? $"{card.Name}: {string.Join(" · ", parts)}" : null);
+            return;
+        }
+        dock.SyncHoverWhatIf(null);
+    }
+
+    private void SyncCombatEnemyHover(CombatDockView dock) {
+        if (dock.DrawerOpen || dock.PartyBar.PopoverOpen) {
+            if (lastEnemyTipKey != null) { dock.InfoTooltip.Hide(EnemyPatternTooltipKey); lastEnemyTipKey = null; }
+            return;
+        }
+        if (dock.InfoTooltip.IsOwnedByOther(EnemyPatternTooltipKey)) {
+            lastEnemyTipKey = null;
+            return;
+        }
+        var mouse = dock.Root.GetViewport().GetMousePosition();
+        if (dock.PanelRect.HasPoint(mouse) || (dock.PartyBar.Visible && dock.PartyBar.Rect.HasPoint(mouse))) {
+            if (lastEnemyTipKey != null) { dock.InfoTooltip.Hide(EnemyPatternTooltipKey); lastEnemyTipKey = null; }
+            return;
+        }
+        var hovered = dock.Marks.FindCombatEnemyHover(mouse);
+        if (hovered is { } h && MonsterPatternReader.GetLive(h.EnemyId) is { } snap) {
+            bool expanded = Godot.Input.IsKeyPressed(Key.Alt);
+            string badge = combatKo ? snap.CurrentMoveKo : snap.CurrentMoveEn;
+            string body = MonsterPatternReader.FormatTooltipBody(snap, combatKo, expanded);
+            string tipKey = $"{snap.EnemyId}|{badge}|{body}";
+            if (tipKey != lastEnemyTipKey) {
+                lastEnemyTipKey = tipKey;
+                Color accent = snap.NextGuaranteedAttack && snap.NextMaxDamage >= 16
+                    ? HudStyle.Danger
+                    : snap.NextNoAttack ? HudStyle.Skill : HudStyle.Gold;
+                dock.InfoTooltip.Show(EnemyPatternTooltipKey, null, snap.EnemyName, badge, body, accent, h.Anchor, rightOfDock: false, preferLeft: true);
+            }
+        } else if (lastEnemyTipKey != null) {
+            dock.InfoTooltip.Hide(EnemyPatternTooltipKey);
+            lastEnemyTipKey = null;
+        }
     }
 
     public void RefreshGeometry() {
         if (combatView is { Alive: true } dock && dock.Root.Visible) {
-            if (!IsCurrent()) { dock.Root.Hide(); dock.HoverPreview.Hide(); dock.InfoTooltip.Hide(); hider.Restore(); return; }
+            if (!IsCurrent()) {
+                dock.Root.Hide();
+                dock.HoverPreview.Hide();
+                dock.InfoTooltip.Hide();
+                lastEnemyTipKey = null;
+                dock.PartyBar.ClosePopover();
+                dock.PartyBar.ClearHighlight();
+                dock.Marks.SetAllyHighlight(null, "");
+                hider.Restore();
+                return;
+            }
             hider.RefreshRelocation(dock.EnergyAnchorCenter, dock.EnergyAnchorScale);
+            dock.PartyBar.RefreshHighlight();
             dock.HoverPreview.RefreshPosition();
+            SyncCombatHandHover(dock);
+            SyncCombatEnemyHover(dock);
             dock.InfoTooltip.RefreshPosition();
+            dock.Marks.SetAllyHighlight(dock.PartyBar.HoveredCreatureControl, dock.PartyBar.HoveredAllyName);
             dock.Marks.Layout(dock.PanelRect, dock.DrawerRect, dock.DrawerOpen);
             return;
         }
@@ -498,8 +729,12 @@ internal sealed class RunHud {
             useAlternative = !useAlternative;
     }
     private void Input(InputEvent ev) {
-        if (!enabled || window == null || !window.HasFocus() || !IsCurrent()
-            || ev is not InputEventKey { Pressed:true, Echo:false, AltPressed:true, ShiftPressed:true } key
+        if (!enabled || window == null || !window.HasFocus() || !IsCurrent()) return;
+        if (combatView is { Alive: true } dock && dock.Root.Visible && dock.PartyBar.HandleInput(ev)) {
+            window.SetInputAsHandled();
+            return;
+        }
+        if (ev is not InputEventKey { Pressed:true, Echo:false, AltPressed:true, ShiftPressed:true } key
             || key.CtrlPressed || key.MetaPressed) return;
         switch (key.Keycode) {
             case Key.G: hidden = !hidden; break;
@@ -508,7 +743,12 @@ internal sealed class RunHud {
                 if (opened == null) opened = Guide;
                 else if ((combatView?.NextPage() ?? view?.NextPage()) != true) opened = null;
                 break;
+            case Key.R when !hidden && screen == "combat": OnCombatPrimary(); break;
             case Key.R when !hidden && CanRequest(): OnGuide(); break;
+            case Key.Key1 when !hidden && screen == "combat": OnCombatFocus("balanced"); break;
+            case Key.Key2 when !hidden && screen == "combat": OnCombatFocus("defensive"); break;
+            case Key.Key3 when !hidden && screen == "combat": OnCombatFocus("aggressive"); break;
+            case Key.Key4 when !hidden && screen == "combat" && hasMultiplayerAllies: OnCombatFocus("coop"); break;
             case Key.T when !hidden && screen == "combat": ToggleAlternative(); break;
             case Key.M when screen == "combat":
                 hidden = false;
@@ -522,14 +762,44 @@ internal sealed class RunHud {
     private bool CanRequest() => activeReply is { Client: not null } a
         && (a.Status is "ready" or "failed" || a.Presentation?.Plan?.IsLocalLethal == true)
         && a.Client == currentClient && a.Fresh(session, revision.Value);
+    private void SendCombatRequest(string action, string focus, bool force) {
+        var client = activeReply?.Client ?? currentClient;
+        if (string.IsNullOrEmpty(client)) return;
+        requestClient = client;
+        requestRevision = revision.Value;
+        requestAction = action;
+        requestFocus = focus;
+        requestForce = force;
+        requestNumber++;
+    }
+    private void OnCombatPrimary() {
+        if (combatWaiting) {
+            SendCombatRequest("cancel", combatFocus, false);
+            return;
+        }
+        if (activeReply?.Status == "setup") return;
+        bool hasBriefing = activeReply?.Presentation?.Plan != null || activeReply?.Status == "advice";
+        SendCombatRequest(hasBriefing ? "reanalyze" : "request", combatFocus, hasBriefing || activeReply?.Status == "failed");
+    }
+    private void OnCombatFocus(string focus) {
+        if (focus == "coop" && !hasMultiplayerAllies) return;
+        bool changed = !string.Equals(combatFocus, focus, StringComparison.OrdinalIgnoreCase);
+        combatFocus = focus;
+        if (activeReply?.Status == "setup") return;
+        bool hasBriefing = activeReply?.Presentation?.Plan != null || activeReply?.Status == "advice";
+        if (changed && (hasBriefing || combatWaiting))
+            SendCombatRequest("reanalyze", combatFocus, true);
+    }
     private void OnGuide() {
         if (!CanRequest()) { Toggle(Guide); return; }
         requestClient = activeReply!.Client;
         requestRevision = revision.Value;
+        requestAction = "request";
+        requestFocus = combatFocus;
+        requestForce = false;
         requestNumber++;
         activeReply = null;
         if (view != null) view.Guide.Disabled = true;
-        if (combatView != null) combatView.Guide.Disabled = true;
     }
     public void Close() {
         var oldWindow = window;
@@ -538,7 +808,9 @@ internal sealed class RunHud {
         window = null; view = null; combatView = null;
         owner = null; activeReply = null;
         opened = null; hidden = false; enabled = false; lastExternalHide = false; useAlternative = false; previewPartyCount = 0;
-        requestClient = null; currentClient = null; routeKey = null; revision.Leave();
+        combatWaiting = false; hasMultiplayerAllies = false;
+        liveHandCards.Clear(); liveEnemies.Clear();
+        requestClient = null; currentClient = null; lastEnemyTipKey = null; routeKey = null; revision.Leave();
         try { hider.Restore(); } catch (Exception) { }
         try { if (oldWindow != null && GodotObject.IsInstanceValid(oldWindow)) oldWindow.WindowInput -= Input; } catch (Exception) { }
         try { oldView?.Dispose(); } catch (Exception) { }
