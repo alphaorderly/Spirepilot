@@ -56,22 +56,43 @@ fn risk_parts(ins: &OptionInsight, en: bool) -> Vec<String> {
 /// A rate observed over fewer cases than this is left off the choice badge.
 const MIN_BADGE_SAMPLE: i64 = 30;
 
-/// Short in-game badge: tier, then pick rate, win rate and win delta.
+fn compact_delta(value: f64) -> String {
+    let rounded = (value * 10.0).round() / 10.0;
+    if rounded == 0.0 {
+        "0.0".into()
+    } else {
+        format!("{rounded:+.1}")
+    }
+}
+
+/// Short in-game badge: grade (`D`), pick/buy rate, and win rate with delta (`승 36% (+2.3)`).
 /// Pick rate counts offers (`sample`); win rate and delta count runs that took the option
 /// (`lift_sample`), which can be far larger, so each is judged on its own sample.
-/// When every rate is too thin the badge says "low sample". The full sentence stays in `metrics`.
-fn compact_badge(ins: &OptionInsight, en: bool) -> String {
+/// When every rate is too thin and no tier is shown, the badge says `표본↓` / `Low n`.
+fn compact_badge(ins: &OptionInsight, screen: &str, en: bool) -> String {
     let enough = |n: Option<i64>| n.is_none_or(|n| n >= MIN_BADGE_SAMPLE);
+    let tier = ins.badge_tier();
     let mut rates = Vec::new();
     if let Some(rate) = ins.pick_or_buy_rate.filter(|_| enough(ins.sample)) {
-        rates.push(format!("{} {}", tr(en, "선택", "Pick"), format_pct(rate)));
+        let label = if screen == "shop" {
+            tr(en, "구매", "Buy")
+        } else {
+            tr(en, "선택", "Pick")
+        };
+        rates.push(format!("{label} {}", format_pct(rate)));
     }
     if enough(ins.lift_sample.or(ins.sample)) {
-        if let Some(win) = ins.win_rate {
-            rates.push(format!("{} {win:.0}%", tr(en, "승률", "Win")));
-        }
-        if let Some(lift) = ins.lift {
-            rates.push(win_delta(lift, en));
+        match (ins.win_rate, ins.lift) {
+            (Some(win), Some(lift)) => rates.push(format!(
+                "{} {win:.0}% ({})",
+                tr(en, "승", "W"),
+                compact_delta(lift)
+            )),
+            (Some(win), None) => rates.push(format!("{} {win:.0}%", tr(en, "승", "W"))),
+            (None, Some(lift)) => {
+                rates.push(format!("{}{}", compact_delta(lift), tr(en, "%p", "pp")))
+            }
+            (None, None) => {}
         }
     }
     if enough(ins.sample) {
@@ -81,11 +102,10 @@ fn compact_badge(ins: &OptionInsight, en: bool) -> String {
         || ins.win_rate.is_some()
         || ins.lift.is_some()
         || ins.fatal_rate.is_some();
-    if has_rates && rates.is_empty() {
-        rates.push(tr(en, "부족", "Low sample").to_owned());
+    if has_rates && rates.is_empty() && tier.is_none() {
+        rates.push(tr(en, "표본↓", "Low n").to_owned());
     }
-    ins.tier_label(en)
-        .into_iter()
+    tier.into_iter()
         .chain(rates)
         .chain(ins.hint.clone())
         .collect::<Vec<_>>()
@@ -167,9 +187,24 @@ fn option_data(ins: &OptionInsight, screen: &str, selected: bool, en: bool) -> V
     let key = &ins.key;
     let metrics = choice_metrics(ins, screen, en);
     // The reward condition travels separately as `condition`, so rates stay on the badge after the model answers.
-    let badge = compact_badge(ins, en);
-    let tier_details: Vec<_> = ins.card_tiers.iter().map(|tier| tier.detail(en)).collect();
-    let mut details = tier_details.clone();
+    let badge = compact_badge(ins, screen, en);
+    // Avoid repeating the tier label and "Spire Codex" already shown in `metrics` and the source ledger.
+    let tier_details: Vec<_> = ins
+        .card_tiers
+        .iter()
+        .map(|tier| match &tier.grade {
+            Some(grade) => match &tier.name {
+                Some(name) => format!("{name} {grade} · {}", tier.basis_summary(en)),
+                None => format!("{grade} · {}", tier.basis_summary(en)),
+            },
+            None => format!("{} · {}", tier.label(en), tier.basis_summary(en)),
+        })
+        .collect();
+    let mut details: Vec<String> = ins
+        .card_tiers
+        .iter()
+        .map(|tier| tier.basis_summary(en))
+        .collect();
     details.extend([
         choice_sample(ins, screen, en),
         ins.scope.clone(),
@@ -186,7 +221,7 @@ fn option_data(ins: &OptionInsight, screen: &str, selected: bool, en: bool) -> V
                 choice_rate_label(ins, screen, en),
                 ins.pick_or_buy_rate,
             ),
-            ("win", observed_win_label(ins, en), ins.win_rate),
+            ("win", tr(en, "승률", "Win"), ins.win_rate),
         ] {
             if let Some(rate) = rate {
                 stats.push(
@@ -195,7 +230,7 @@ fn option_data(ins: &OptionInsight, screen: &str, selected: bool, en: bool) -> V
             }
         }
         if let Some(lift) = ins.lift {
-            stats.push(json!({"kind":"delta", "label":tr(en, "승률 차이", "Win Δ"), "value":win_delta(lift, en)}));
+            stats.push(json!({"kind":"delta", "label":tr(en, "승률 Δ", "Win Δ"), "value":win_delta(lift, en)}));
         }
         for (label, value) in [
             (tr(en, "표본", "Sample"), choice_sample(ins, screen, en)),
@@ -206,7 +241,7 @@ fn option_data(ins: &OptionInsight, screen: &str, selected: bool, en: bool) -> V
             }
         }
         entry["stats"] = json!(stats);
-        entry["tier"] = json!(ins.tier_label(en));
+        entry["tier"] = json!(ins.badge_tier());
         entry["tierDetails"] = json!(tier_details);
         entry["reason"] = json!(ins.summary);
     }
@@ -226,9 +261,9 @@ pub(super) fn presentation(state: &Value, advice: &Advice, en: bool) -> Value {
         tr(en, "★ 넘기기", "★ Skip")
     } else if selected.is_some() {
         match screen {
-            "combat" => tr(en, "추천 플레이", "PLAY"),
-            "map" => tr(en, "★ 추천 경로", "★ Route"),
-            _ => tr(en, "★ AI 추천", "★ AI pick"),
+            "combat" => tr(en, "플레이", "PLAY"),
+            "map" => tr(en, "★ 경로", "★ Route"),
+            _ => tr(en, "★ 추천", "★ Pick"),
         }
     } else {
         tr(en, "비교", "COMPARE")
@@ -302,7 +337,25 @@ pub(super) fn presentation(state: &Value, advice: &Advice, en: bool) -> Value {
         .iter()
         .map(|(label, value)| format!("{label}  {value}"))
         .collect();
-    let mut presentation = json!({"title":hero_title, "tab":corner_tab, "summary":advice.detail,
+    let summary = if screen == "combat" && advice.combat_plan.is_none() {
+        advice
+            .detail
+            .lines()
+            .map(|line| format_encounter_risk(line, screen, en))
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else if screen == "shop" && !advice.purchases.is_empty() {
+        // The main panel already displays Gold / Total / Remaining metrics; keep the full purchase plan in notes.
+        let marker = if en { " · Purchase " } else { " · 구매 계획 " };
+        advice
+            .detail
+            .split_once(marker)
+            .map(|(head, _)| head.to_owned())
+            .unwrap_or_else(|| advice.detail.clone())
+    } else {
+        advice.detail.clone()
+    };
+    let mut presentation = json!({"title":hero_title, "tab":corner_tab, "summary":summary,
         "notes":evidence_notes(advice, screen, en), "ledger":ledger, "options":options, "routes":routes,
         "plan":advice.combat_plan, "purchases":advice.purchases, "source":header,
         "model":advice.source});
@@ -338,7 +391,7 @@ mod tests {
         };
         assert_eq!(option_data(&node, "map", false, false)["badge"], "사망 5% · 피해 12");
         let thin = OptionInsight { sample: Some(8), ..node };
-        assert_eq!(option_data(&thin, "map", false, false)["badge"], "부족");
+        assert_eq!(option_data(&thin, "map", false, false)["badge"], "표본↓");
         let removal = OptionInsight {
             key: "REMOVE".into(),
             hint: Some("제거 후보 타격".into()),
@@ -347,6 +400,7 @@ mod tests {
         assert_eq!(option_data(&removal, "shop", false, false)["badge"], "제거 후보 타격");
         let card = OptionInsight {
             key: "reward:0:A".into(),
+            tier: Some("D".into()),
             pick_or_buy_rate: Some(18.0),
             win_rate: Some(36.2),
             lift: Some(2.3),
@@ -355,8 +409,12 @@ mod tests {
             ..Default::default()
         };
         let option = option_data(&card, "reward", true, false);
-        assert_eq!(option["badge"], "선택 18% · 승률 36% · +2.3%p");
+        assert_eq!(option["badge"], "D · 선택 18% · 승 36% (+2.3)");
         assert_eq!(option["condition"], "Needs strength.");
+        assert_eq!(
+            option_data(&card, "shop", false, false)["badge"],
+            "D · 구매 18% · 승 36% (+2.3)"
+        );
     }
 
     #[test]
@@ -372,7 +430,7 @@ mod tests {
             ..Default::default()
         };
         let option = option_data(&ins, "ancient", false, false);
-        assert_eq!(option["badge"], "선택 25% · 승률 31% · -5.5%p");
+        assert_eq!(option["badge"], "선택 25% · 승 31% (-5.5)");
         assert_eq!(
             option["metrics"],
             "무료 유물 선택률 25% (30/120) · 유물 획득 런 승률 31.4% · 승률 차이 -5.5%p"
@@ -383,11 +441,11 @@ mod tests {
         ins.sample = Some(4);
         ins.taken = Some(1);
         ins.lift_sample = Some(7805);
-        assert_eq!(option_data(&ins, "ancient", false, false)["badge"], "승률 31% · -5.5%p");
+        assert_eq!(option_data(&ins, "ancient", false, false)["badge"], "승 31% (-5.5)");
 
         ins.lift_sample = Some(12);
-        assert_eq!(option_data(&ins, "ancient", false, false)["badge"], "부족");
-        assert_eq!(option_data(&ins, "ancient", false, true)["badge"], "Low sample");
+        assert_eq!(option_data(&ins, "ancient", false, false)["badge"], "표본↓");
+        assert_eq!(option_data(&ins, "ancient", false, true)["badge"], "Low n");
     }
 
     #[test]

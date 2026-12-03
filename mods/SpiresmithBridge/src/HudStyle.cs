@@ -9,7 +9,12 @@ internal static class HudStyle {
     public static readonly Color Ink = new("#ede7df"), Muted = new("#a6abba"), Gold = new("#e8b25c"),
         Iron = new("#747a89"), Slate = new("#1e2028"), Raised = new("#2c303a"), Warm = new("#382c1d"),
         Shadow = new("#14151a"), Bronze = new("#634a2b"), Skip = new("#d68e88"), SkipFill = new("#32252a"),
-        Danger = new("#ef8585"), Positive = new("#73d8a4");
+        Danger = new("#ef8585"), Positive = new("#73d8a4"),
+        Attack = new("#e6675e"), Skill = new("#63b6ed"), Power = new("#f0c15a"), Curse = new("#b784e0"),
+        Block = new("#6fc2eb"), Star = new("#f4cf6a"), Arrow = new("#8fd4a8"),
+        PanelDark = new("#16232be6"), ChipBg = new("#1d2e38d8"),
+        StsTeal = new("#182730e0"), StsTealDeep = new("#101b22ec"), StsBorder = new("#0a1014"),
+        StsRim = new("#3c5b69"), EnergyCore = new("#c95a24"), EnergyRim = new("#f2b650");
     private static FontFile? regular, bold;
     public static FontFile Regular => regular ??= Load("Regular");
     public static FontFile Bold => bold ??= Load("Bold");
@@ -28,11 +33,45 @@ internal static class HudStyle {
         style.ContentMarginTop = style.ContentMarginBottom = vertical;
         return style;
     }
+    public static StyleBoxFlat Chip(Color fill, Color edge, int horizontal = 5, int vertical = 2, int radius = 4, int border = 1) {
+        var style = new StyleBoxFlat { BgColor = fill, BorderColor = edge, CornerDetail = 1 };
+        style.SetBorderWidthAll(border);
+        style.SetCornerRadiusAll(radius);
+        style.ContentMarginLeft = style.ContentMarginRight = horizontal;
+        style.ContentMarginTop = style.ContentMarginBottom = vertical;
+        return style;
+    }
+    public static Color CardTypeColor(MegaCrit.Sts2.Core.Entities.Cards.CardType type) => type switch {
+        MegaCrit.Sts2.Core.Entities.Cards.CardType.Power => Power,
+        MegaCrit.Sts2.Core.Entities.Cards.CardType.Attack => Attack,
+        MegaCrit.Sts2.Core.Entities.Cards.CardType.Skill => Skill,
+        MegaCrit.Sts2.Core.Entities.Cards.CardType.Curse or MegaCrit.Sts2.Core.Entities.Cards.CardType.Status => Curse,
+        _ => Muted
+    };
+    public static Color TierColor(string tier) => tier.Trim().ToUpperInvariant() switch {
+        "S+" or "S" => Gold.Lightened(.12f),
+        "A+" or "A" => Positive,
+        "B+" or "B" => Skill,
+        "C+" or "C" => Ink,
+        "D" or "D-" => Muted,
+        "F" => Danger,
+        _ => Gold
+    };
+    public static Color DeltaColor(string value) {
+        var s = value.Trim().TrimStart('(');
+        if (s.StartsWith('+')) return Positive;
+        if (s.StartsWith('-') || s.StartsWith('−')) return Danger;
+        return Ink;
+    }
     public static Theme Theme() {
         var t = new Theme { DefaultFont = Regular };
-        foreach (var (state, fill, edge) in new[] { ("normal", Slate, Iron), ("disabled", Slate, Iron),
-                 ("hover", Raised, Gold), ("pressed", Warm, Gold) })
-            t.SetStylebox(state, "Button", Box(fill, edge));
+        foreach (var (state, fill, edge) in new[] {
+            ("normal", StsTealDeep, StsRim),
+            ("disabled", StsTealDeep, StsBorder),
+            ("hover", new Color("#213844ee"), Gold),
+            ("pressed", Warm, Gold)
+        })
+            t.SetStylebox(state, "Button", StsCard(fill, edge, 10, 5, 5, 1));
         var focus = Box(Colors.Transparent, Gold);
         focus.DrawCenter = false;
         focus.SetBorderWidthAll(2);
@@ -40,7 +79,9 @@ internal static class HudStyle {
         t.SetColor("font_color", "Button", Ink);
         t.SetColor("font_disabled_color", "Button", Muted);
         t.SetColor("font_color", "Label", Ink);
-        t.SetStylebox("panel", "PanelContainer", Box(Slate, Iron, 15, 11));
+        t.SetStylebox("panel", "PanelContainer", StsCard(StsTeal, StsBorder, 12, 9, 7, 2));
+        var sep = new StyleBoxLine { Color = new Color(StsRim.R, StsRim.G, StsRim.B, 0.35f), Thickness = 1 };
+        t.SetStylebox("separator", "HSeparator", sep);
         return t;
     }
     public static void Frame(PanelContainer panel, Func<bool> selected) {
@@ -80,6 +121,23 @@ internal static class HudStyle {
         var label = new Label { MouseFilter = Control.MouseFilterEnum.Ignore };
         if (strong) label.AddThemeFontOverride("font", Bold);
         return label;
+    }
+    public static Label OutlinedLabel(bool strong = false, int outline = 3) {
+        var label = Label(strong);
+        label.AddThemeColorOverride("font_outline_color", new Color("#090d11"));
+        label.AddThemeConstantOverride("outline_size", outline);
+        return label;
+    }
+    public static StyleBoxFlat StsCard(Color fill, Color border, int horizontal = 9, int vertical = 7, int radius = 7, int borderWidth = 2) {
+        var style = new StyleBoxFlat { BgColor = fill, BorderColor = border, CornerDetail = 3 };
+        style.SetBorderWidthAll(borderWidth);
+        style.SetCornerRadiusAll(radius);
+        style.ContentMarginLeft = style.ContentMarginRight = horizontal;
+        style.ContentMarginTop = style.ContentMarginBottom = vertical;
+        style.ShadowColor = new Color(0, 0, 0, 0.35f);
+        style.ShadowSize = 4;
+        style.ShadowOffset = new Vector2(0, 2);
+        return style;
     }
     public static void SetText(Label label, string text) {
         if (label.Text != text) label.Text = text;

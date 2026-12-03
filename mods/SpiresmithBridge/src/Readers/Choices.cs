@@ -26,6 +26,15 @@ internal static class ChoiceReaders {
     private static readonly FieldInfo? Alternatives = typeof(NCardRewardSelectionScreen).GetField("_extraOptions", BindingFlags.Instance | BindingFlags.NonPublic);
     private static readonly FieldInfo? SpecialCard = typeof(SpecialCardReward).GetField("_card", BindingFlags.Instance | BindingFlags.NonPublic);
 
+    // Upgrade, transform and enchant screens show the picked card again in a confirmation preview.
+    // Those copies are not choices; reading them would renumber the options on every click.
+    private static bool InPreview(NCardHolder holder, Control screen) {
+        if (holder is NPreviewCardHolder) return true;
+        for (Node? node = holder.GetParent(); node != null && node != screen; node = node.GetParent())
+            if (node.Name.ToString().Contains("Preview", StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
     public static void Cards(Fields frame, SceneIndex scene, Control screen, string kind) {
         var options = new List<Fields>();
         if (screen is NChooseABundleSelectionScreen) {
@@ -63,6 +72,7 @@ internal static class ChoiceReaders {
         } else {
             foreach (var holder in scene.Visible<NCardHolder>("NCardHolder", screen)) {
                 if (holder.CardModel == null || holder.Hitbox == null || !holder.Hitbox.IsVisibleInTree()) continue;
+                if (InPreview(holder, screen)) continue;
                 var row = kind == "upgrade" ? RunReader.UpgradeOption(holder.CardModel) : RunReader.Card(holder.CardModel, PileType.None);
                 HudBindings.Artwork(row, () => holder.CardModel?.Portrait);
                 row["enabled"] = holder.Hitbox.IsEnabled;

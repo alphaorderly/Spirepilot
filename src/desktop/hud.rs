@@ -105,8 +105,20 @@ impl Writer {
             return Ok(false);
         };
         let now = Instant::now();
-        if self.last.as_ref() == Some(value) && now < self.next_write {
-            return Ok(false);
+        if self.last.as_ref() == Some(value) {
+            if now < self.next_write {
+                return Ok(false);
+            }
+            // Refresh mtime without creating a temp file or fsyncing unchanged payloads.
+            if std::fs::File::options()
+                .write(true)
+                .open(&self.path)
+                .and_then(|f| f.set_modified(SystemTime::now()))
+                .is_ok()
+            {
+                self.next_write = now + Duration::from_secs(2);
+                return Ok(true);
+            }
         }
         crate::coach::atomic_write(
             &self.path,
@@ -188,7 +200,7 @@ mod tests {
         let candidate = &wire["presentation"]["options"][0];
         assert!(wire["choice"].is_null());
         assert_eq!(candidate["selected"], false);
-        assert_eq!(candidate["badge"], "부족");
+        assert_eq!(candidate["badge"], "표본↓");
         assert!(candidate["metrics"]
             .as_str()
             .unwrap()

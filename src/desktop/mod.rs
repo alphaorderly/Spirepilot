@@ -539,9 +539,13 @@ impl eframe::App for Desktop {
                             ui.separator();
                             ui.colored_label(GOLD, &self.prefs.notice);
                         }
-                        let codex_tab = self.page == Page::Settings
-                            && self.prefs.tab == preferences::SettingsTab::Codex;
-                        if !codex_tab && !self.coach.status.is_empty() {
+                        let inline_status_tab = self.page == Page::Settings
+                            && matches!(
+                                self.prefs.tab,
+                                preferences::SettingsTab::Codex
+                                    | preferences::SettingsTab::AiProfiles
+                            );
+                        if !inline_status_tab && !self.coach.status.is_empty() {
                             ui.colored_label(MUTED, &self.coach.status);
                         }
                         if self.page == Page::Settings && !self.controls.warnings.is_empty() {

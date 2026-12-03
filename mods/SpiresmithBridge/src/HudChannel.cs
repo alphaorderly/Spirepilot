@@ -32,6 +32,8 @@ internal sealed class HudPlan {
     public HudStep[] Steps { get; set; } = Array.Empty<HudStep>();
 }
 internal sealed class HudStep {
+    public string Key { get; set; } = "";
+    public string Target { get; set; } = "";
     public string Label { get; set; } = "";
 }
 internal sealed class HudPurchase {

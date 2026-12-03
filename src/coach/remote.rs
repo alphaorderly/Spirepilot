@@ -23,8 +23,8 @@ pub fn client() -> Result<Client, String> {
         .map_err(|e| e.to_string())?;
     let network = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(4))
-        .timeout(Duration::from_secs(15))
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(30))
         .build()
         .map_err(|e| e.to_string())?;
     Ok(Client {
@@ -56,6 +56,43 @@ fn auth(request: RequestBuilder, p: &Profile, key: &str) -> RequestBuilder {
         request.bearer_auth(key)
     }
 }
+fn extract_error_detail(body: &str) -> Option<String> {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let raw = if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+        v["error"]["message"]
+            .as_str()
+            .or_else(|| v["error"].as_str())
+            .or_else(|| v["message"].as_str())
+            .or_else(|| v["detail"].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)?
+    } else {
+        trimmed.lines().next().unwrap_or(trimmed).trim().to_owned()
+    };
+    let clean: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if clean.is_empty() {
+        return None;
+    }
+    let mut out: String = clean.chars().take(180).collect();
+    if clean.chars().count() > 180 {
+        out.push('…');
+    }
+    Some(out)
+}
+
+fn strip_json_fence(text: &str) -> &str {
+    let trimmed = text.trim();
+    let Some(rest) = trimmed.strip_prefix("```") else {
+        return trimmed;
+    };
+    let rest = rest.split_once('\n').map(|(_, body)| body).unwrap_or(rest);
+    rest.trim().strip_suffix("```").unwrap_or(rest).trim()
+}
+
 fn send(
     http: &Client,
     request: RequestBuilder,
@@ -66,6 +103,10 @@ fn send(
             let response = request.send().await.map_err(|e| {
                 if e.is_timeout() {
                     "Request timed out"
+                } else if e.is_builder() {
+                    "Invalid API key or request header"
+                } else if e.is_connect() {
+                    "Could not connect to provider"
                 } else {
                     "Could not reach provider"
                 }
@@ -73,7 +114,11 @@ fn send(
             })?;
             let code = response.status();
             if !code.is_success() {
-                return Err(format!("HTTP {}", code.as_u16()));
+                let body = response.text().await.unwrap_or_default();
+                return Err(match extract_error_detail(&body) {
+                    Some(detail) => format!("HTTP {} · {detail}", code.as_u16()),
+                    None => format!("HTTP {}", code.as_u16()),
+                });
             }
             response
                 .json()
@@ -143,7 +188,7 @@ fn generate(
         body["thinking"] = json!({"type":p.thinking});
     }
     let endpoint = endpoint(p, false)?;
-    let timeout = Duration::from_secs(if input["game"]["screen"] == "map" { 60 } else { 15 });
+    let timeout = Duration::from_secs(if input["game"]["screen"] == "map" { 60 } else { 30 });
     #[cfg(test)]
     let (endpoint, timeout) = http
         .mock_provider
@@ -173,8 +218,18 @@ fn generate(
             .and_then(|c| c["text"].as_str()),
         _ => None,
     }
-    .ok_or("Incomplete model response")?;
-    serde_json::from_str(text).map_err(|_| "Model returned invalid JSON".into())
+    .ok_or_else(|| {
+        let reason = v["incomplete_details"]["reason"]
+            .as_str()
+            .or_else(|| v["stop_reason"].as_str())
+            .or_else(|| v["choices"][0]["finish_reason"].as_str())
+            .or_else(|| v["status"].as_str());
+        match reason {
+            Some(r) if !r.is_empty() => format!("Incomplete model response ({r})"),
+            _ => "Incomplete model response".into(),
+        }
+    })?;
+    serde_json::from_str(strip_json_fence(text)).map_err(|_| "Model returned invalid JSON".into())
 }
 pub fn test(http: &Client, p: &Profile, key: &str) -> Result<(), String> {
     let schema = json!({"type":"object","properties":{"line":{"type":"string"}},"required":["line"],"additionalProperties":false});
@@ -918,6 +973,7 @@ impl Codex {
         http: &Client,
         plural: &str,
         id: &str,
+        upgraded: Option<bool>,
         scopes: &[&str],
         character: &str,
         en: bool,
@@ -934,7 +990,16 @@ impl Codex {
             else {
                 continue;
             };
-            if let Some(row) = items(&table, "rows").iter().find(|r| s(r, "id") == id) {
+            let rows = items(&table, "rows");
+            let found = match upgraded {
+                Some(want) => rows
+                    .iter()
+                    .find(|r| s(r, "id") == id && (r["upgraded"] == true) == want)
+                    .or_else(|| rows.iter().find(|r| s(r, "id") == id && r["upgraded"] != true))
+                    .or_else(|| rows.iter().find(|r| s(r, "id") == id)),
+                None => rows.iter().find(|r| s(r, "id") == id),
+            };
+            if let Some(row) = found {
                 return Some((row.clone(), scope.to_owned()));
             }
         }
@@ -1944,7 +2009,7 @@ impl Codex {
             for o in options.iter().filter(|o| matches!(s(o, "kind"), "relic" | "potion")) {
                 let plural = if s(o, "kind") == "relic" { "relics" } else { "potions" };
                 if let Some((row, scope)) =
-                    self.entity_row(http, plural, model(o), &scopes, character, en, &active)
+                    self.entity_row(http, plural, model(o), None, &scopes, character, en, &active)
                 {
                     result[key(o)] = json!({
                         "winPct": row["win_rate"], "lift": row["lift"], "liftSample": row["lift_n"],
@@ -1959,7 +2024,7 @@ impl Codex {
                 let mut ranked: Vec<(f64, String)> = held
                     .iter()
                     .filter_map(|p| {
-                        let (row, _) = self.entity_row(http, "potions", model(p), &scopes, character, en, &active)?;
+                        let (row, _) = self.entity_row(http, "potions", model(p), None, &scopes, character, en, &active)?;
                         Some((row["lift"].as_f64()?, name(p).to_owned()))
                     })
                     .collect();
@@ -1992,7 +2057,16 @@ impl Codex {
                 if id.is_empty() {
                     continue;
                 }
-                let Some((row, scope)) = self.entity_row(http, "cards", id, &scopes, character, en, &active)
+                let Some((row, scope)) = self.entity_row(
+                    http,
+                    "cards",
+                    id,
+                    Some(decision::upgraded(c)),
+                    &scopes,
+                    character,
+                    en,
+                    &active,
+                )
                 else {
                     continue;
                 };

@@ -152,6 +152,11 @@ impl CardTier {
     }
 
     pub fn detail(&self, en: bool) -> String {
+        let basis = self.basis_summary(en);
+        format!("{} · Spire Codex · {basis}", self.label(en))
+    }
+
+    pub fn basis_summary(&self, en: bool) -> String {
         let basis = match self.basis {
             TierBasis::CurrentPatch => tr(en, "현재 패치", "Current patch"),
             TierBasis::AcrossPatches => tr(en, "여러 패치 합산", "Across patches"),
@@ -165,12 +170,7 @@ impl CardTier {
             }
             TierBasis::InsufficientData => tr(en, "티어 자료 부족", "Insufficient tier data"),
         };
-        let mut parts = vec![
-            self.label(en),
-            "Spire Codex".into(),
-            basis.into(),
-            self.scope.clone(),
-        ];
+        let mut parts = vec![basis.to_owned(), self.scope.clone()];
         if let Some(n) = self.offered {
             parts.push(if en {
                 format!("{n} offers")

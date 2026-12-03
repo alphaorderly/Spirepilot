@@ -57,9 +57,12 @@ internal static class MapReader {
         if (mapScreen == null || !mapScreen.IsOpen) return;
         var nodes = new List<Fields>();
         var options = new List<Fields>();
-        foreach (var control in scene.Visible<NMapPoint>("NMapPoint", mapScreen)) {
-            var point = control.Point;
-            if (point == null) continue;
+        // Order map nodes deterministically by graph coordinate so scrolling never alters option order.
+        foreach (var control in scene.Visible<NMapPoint>("NMapPoint", mapScreen)
+            .Where(c => c.Point != null)
+            .OrderBy(c => c.Point!.coord.row)
+            .ThenBy(c => c.Point!.coord.col)) {
+            var point = control.Point!;
             var coord = point.coord;
             var row = new Fields { ["col"] = coord.col, ["row"] = coord.row, ["kind"] = point.PointType.ToString(),
                 ["available"] = control.State == MapPointState.Travelable && mapScreen.IsTravelEnabled && !mapScreen.IsTraveling,

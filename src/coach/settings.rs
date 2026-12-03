@@ -95,6 +95,11 @@ impl Profile {
             }
             "anthropic" => &["low", "medium", "high", "max"],
             "openai" if model.starts_with("gpt-4") || model.starts_with("chatgpt-4") => &[],
+            "openai"
+                if model.starts_with("o1") || model.starts_with("o3") || model.starts_with("o4") =>
+            {
+                &["low", "medium", "high"]
+            }
             "openai" if model.starts_with("gpt-5-pro") => &["high"],
             "openai" if model == "gpt-5" || model.starts_with("gpt-5-") => {
                 &["minimal", "low", "medium", "high"]

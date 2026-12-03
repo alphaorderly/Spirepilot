@@ -132,6 +132,7 @@ pub(super) struct Tracking {
 
 pub(super) enum Progress {
     Resolving,
+    Paused,
     Show(Advice),
     Stop,
 }
@@ -158,10 +159,19 @@ impl Tracking {
     }
 
     pub fn observe(&mut self, frame: &Value) -> Progress {
+        // Viewing deck, piles, non-travelable map, or pause during combat should not discard an active plan.
+        if frame["screen"] != "combat" {
+            if frame["screen"] == "idle"
+                || frame["inCombat"] == true
+                || (frame["screen"] == "map" && items(frame, "options").is_empty())
+            {
+                return Progress::Paused;
+            }
+            return Progress::Stop;
+        }
         let before = &self.settled["combatTurn"];
         let now = &frame["combatTurn"];
-        if frame["screen"] != "combat"
-            || now["playerTurn"] != true
+        if now["playerTurn"] != true
             || self.settled["session"] != frame["session"]
             || self.settled["run"]["turn"] != frame["run"]["turn"]
             || now["combatId"] != before["combatId"]
@@ -188,7 +198,15 @@ impl Tracking {
         if now["ready"] == false {
             return Progress::Resolving;
         }
-        if now["ready"] != true || (delta.is_empty() && frame != &self.settled) {
+        if now["ready"] != true {
+            return Progress::Stop;
+        }
+        if delta.is_empty() {
+            if super::decision::remote_input(frame) == super::decision::remote_input(&self.settled)
+            {
+                self.settled = frame.clone();
+                return Progress::Show(self.advice.clone());
+            }
             return Progress::Stop;
         }
         let played: HashSet<_> = delta.iter().map(|p| s(p, "key")).collect();

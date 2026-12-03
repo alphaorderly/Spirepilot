@@ -128,8 +128,13 @@ fn desc(v: &Value) -> String {
     plain(text)
 }
 pub fn legal(v: &Value, run: &Value, screen: &str) -> bool {
-    // Informational rows (claimed rewards) carry statistics but are never a choice.
-    if key(v).is_empty() || v["enabled"] == false || v["playable"] == false || v["info"] == true {
+    // Informational rows (claimed rewards) and post-event proceed buttons are never choices.
+    if key(v).is_empty()
+        || v["enabled"] == false
+        || v["playable"] == false
+        || v["info"] == true
+        || v["proceed"] == true
+    {
         return false;
     }
     if screen == "shop" {
@@ -181,6 +186,7 @@ const ITEM_FIELDS: &[&str] = &[
     "kind",
     "enabled",
     "playable",
+    "info",
     "target",
     "targets",
     "amount",

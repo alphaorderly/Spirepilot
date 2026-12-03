@@ -5,7 +5,7 @@ use super::{
     },
     theme::{bold_font, tr, CAUTION, GOLD, INK, MUTED, POSITIVE, SURFACE_ALT},
 };
-use crate::coach::{Coach, CodexConnection, Profile, Settings};
+use crate::coach::{Coach, CodexConnection, Profile, ProfileConnection, Settings};
 use eframe::egui::{self, ComboBox, Margin, RichText, TextEdit};
 use std::path::Path;
 
@@ -561,6 +561,7 @@ impl Preferences {
                 });
                 if self.selected != selection {
                     coach.models.clear();
+                    coach.clear_profile_test();
                 }
                 self.select(selection);
                 let Some(p) = self
@@ -608,6 +609,7 @@ impl Preferences {
                             self.key.clear();
                             self.confirm_delete_key = false;
                             coach.models.clear();
+                            coach.clear_profile_test();
                         }
                         let previous_model = p.model.clone();
                         ui.label(tr(en, "모델 ID", "Model ID"));
@@ -710,7 +712,7 @@ impl Preferences {
                     })
                     .color(if saved_key { POSITIVE } else { MUTED }),
                 );
-                ui.add(
+                let key_input = ui.add(
                     TextEdit::singleline(&mut self.key)
                         .password(true)
                         .desired_width(f32::INFINITY)
@@ -720,7 +722,16 @@ impl Preferences {
                             "Enter only to replace the key",
                         )),
                 );
+                if key_input.changed() {
+                    coach.clear_profile_test();
+                    self.notice.clear();
+                    self.confirm_delete_key = false;
+                }
 
+                let busy = matches!(
+                    coach.profile_connection,
+                    ProfileConnection::Testing | ProfileConnection::FetchingModels
+                );
                 let mut fetch = false;
                 let mut test = false;
                 let mut remove = false;
@@ -737,14 +748,14 @@ impl Preferences {
                         ui,
                         tr(en, "모델 목록 조회", "Fetch models"),
                         FrameTone::Iron,
-                        true,
+                        !busy,
                     )
                     .clicked();
                     test = ui_button(
                         ui,
                         tr(en, "연결 테스트", "Test connection"),
                         FrameTone::Iron,
-                        true,
+                        !busy,
                     )
                     .clicked();
                     if saved_key
@@ -769,6 +780,7 @@ impl Preferences {
                 });
                 if remove {
                     self.confirm_delete_key = false;
+                    coach.clear_profile_test();
                     self.notice = coach
                         .remove_profile_key(&edited)
                         .map(|_| tr(en, "키를 삭제했습니다.", "Key deleted.").into())
@@ -778,14 +790,33 @@ impl Preferences {
                     self.save(coach, en);
                 }
                 if fetch || test {
-                    let result = if fetch {
+                    self.notice.clear();
+                    let _ = if fetch {
                         coach.list_draft(&edited, &self.key)
                     } else {
                         coach.test_draft(&edited, &self.key)
                     };
-                    self.notice = result
-                        .map(|_| tr(en, "요청 중…", "Request in progress…").into())
-                        .unwrap_or_else(|e| e);
+                }
+                match &coach.profile_connection {
+                    ProfileConnection::Idle => {}
+                    ProfileConnection::Testing => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(tr(en, "AI 연결 테스트 중…", "Testing AI connection…"));
+                        });
+                    }
+                    ProfileConnection::FetchingModels => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(tr(en, "모델 목록 조회 중…", "Fetching model list…"));
+                        });
+                    }
+                    ProfileConnection::Finished(Ok(message)) => {
+                        ui.colored_label(POSITIVE, message);
+                    }
+                    ProfileConnection::Finished(Err(message)) => {
+                        ui.colored_label(CAUTION, message);
+                    }
                 }
             },
         );

@@ -57,10 +57,16 @@ internal sealed class SceneIndex : IDisposable {
         var visible = controls.OfType<T>().Where(c => GodotObject.IsInstanceValid(c) && c.IsInsideTree()
             && c.IsVisibleInTree() && (ancestor == null || ancestor.IsAncestorOf(c)));
         // Option keys use the index in the displayed game list, including after a slot is replaced.
+        // Order by laid-out position, not tree order: a focused card holder moves itself to the front
+        // of its parent on hover, which would otherwise renumber every option and restart the advice.
         if (ancestor != null)
-            visible = visible.OrderBy(c => c, Comparer<T>.Create((a,b) => a == b ? 0 : a.IsGreaterThan(b) ? 1 : -1));
+            visible = visible.OrderBy(c => Math.Round(Layout(c).X / 8)).ThenBy(c => Math.Round(Layout(c).Y / 8))
+                .ThenBy(c => c, Comparer<T>.Create((a,b) => a == b ? 0 : a.IsGreaterThan(b) ? 1 : -1));
         foreach (var c in visible) yield return c;
     }
+
+    // The control's own position inside its parent ignores its hover scale and pivot.
+    private static Vector2 Layout(Control c) => (c.GetParent() as Control)?.GlobalPosition + c.Position ?? c.Position;
 
     public void Dispose() {
         tree.NodeAdded -= Added;

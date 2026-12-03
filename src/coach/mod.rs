@@ -14,6 +14,7 @@ use serde_json::Value;
 pub use settings::{Profile, Settings};
 pub(crate) use settings::atomic_write;
 use std::{
+    collections::VecDeque,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -99,6 +100,25 @@ impl OptionInsight {
                 .collect::<Vec<_>>()
                 .join(" / "),
         )
+    }
+
+    /// Short grade-only label for in-game badges (e.g. `D` instead of `티어 D`).
+    pub fn badge_tier(&self) -> Option<String> {
+        if self.card_tiers.is_empty() {
+            return self.tier.clone();
+        }
+        let labels: Vec<String> = self
+            .card_tiers
+            .iter()
+            .filter_map(|c| {
+                let grade = c.grade.as_deref()?;
+                Some(match &c.name {
+                    Some(name) => format!("{name} {grade}"),
+                    None => grade.to_owned(),
+                })
+            })
+            .collect();
+        (!labels.is_empty()).then(|| labels.join(" / "))
     }
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -192,6 +212,14 @@ pub enum CodexConnection {
     Finished(Result<String, String>),
 }
 
+#[derive(Debug, PartialEq)]
+pub enum ProfileConnection {
+    Idle,
+    Testing,
+    FetchingModels,
+    Finished(Result<String, String>),
+}
+
 struct LiveJob {
     rev: u64,
     input: Value,
@@ -279,13 +307,159 @@ fn worker(
     LiveQueue { wake, latest }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct AdviceCacheKey {
+    input: String,
+    profile_id: String,
+    provider: String,
+    model: String,
+    effort: String,
+    thinking: String,
+    max_tokens: u32,
+    en: bool,
+}
+
+const ADVICE_CACHE_LIMIT: usize = 16;
+
+#[derive(Clone)]
+struct ShopItemSpec {
+    id: String,
+    kind: String,
+    cost: i64,
+}
+
+struct ShopTracking {
+    gold: i64,
+    remaining: Vec<ShopItemSpec>,
+    advice: Advice,
+}
+
+impl ShopTracking {
+    fn start(frame: &Value, advice: &Advice) -> Option<Self> {
+        if s(frame, "screen") != "shop" {
+            return None;
+        }
+        let gold = decision::number(&frame["run"], "gold")?;
+        let bundle = advice.purchases.iter().find(|p| !p.alternative)?;
+        if bundle.keys.len() < 2 {
+            return None;
+        }
+        let options = items(frame, "options");
+        let mut remaining = Vec::with_capacity(bundle.keys.len());
+        for k in &bundle.keys {
+            let opt = options.iter().find(|o| decision::key(o) == k)?;
+            remaining.push(ShopItemSpec {
+                id: decision::model(opt).to_owned(),
+                kind: s(opt, "kind").to_owned(),
+                cost: decision::number(opt, "cost")?,
+            });
+        }
+        Some(Self {
+            gold,
+            remaining,
+            advice: advice.clone(),
+        })
+    }
+
+    fn observe(&mut self, frame: &Value) -> Option<Option<Advice>> {
+        // Keep bundle tracking alive while briefly peeking at deck/map/pause.
+        if s(frame, "screen") != "shop" {
+            if s(frame, "screen") == "idle"
+                || (s(frame, "screen") == "map" && items(frame, "options").is_empty())
+            {
+                return Some(None);
+            }
+            return None;
+        }
+        let new_gold = decision::number(&frame["run"], "gold")?;
+        let spent = self.gold - new_gold;
+        if spent <= 0 {
+            return (spent == 0).then_some(None);
+        }
+        let options = items(frame, "options");
+        // Try dropping one purchased bundle item whose price matches the gold delta.
+        let mut chosen_drop = None;
+        for (idx, item) in self.remaining.iter().enumerate() {
+            if item.cost != spent {
+                continue;
+            }
+            let mut used = vec![false; options.len()];
+            let mut matched_keys = Vec::with_capacity(self.remaining.len().saturating_sub(1));
+            let mut total_cost = 0i64;
+            let mut all_present = true;
+            for (j, other) in self.remaining.iter().enumerate() {
+                if j == idx {
+                    continue;
+                }
+                let found = options.iter().enumerate().find(|(oi, o)| {
+                    !used[*oi]
+                        && decision::model(o) == other.id
+                        && s(o, "kind") == other.kind
+                        && decision::number(o, "cost") == Some(other.cost)
+                        && decision::legal(o, &frame["run"], "shop")
+                });
+                if let Some((oi, o)) = found {
+                    used[oi] = true;
+                    total_cost += other.cost;
+                    matched_keys.push(decision::key(o).to_owned());
+                } else {
+                    all_present = false;
+                    break;
+                }
+            }
+            if all_present && total_cost <= new_gold {
+                chosen_drop = Some((idx, matched_keys, total_cost));
+                break;
+            }
+        }
+        let (drop_idx, matched_keys, total_cost) = chosen_drop?;
+        self.remaining.remove(drop_idx);
+        self.gold = new_gold;
+        if matched_keys.is_empty() {
+            return None;
+        }
+        // Remap insight keys to the shifted option keys in the updated shop snapshot.
+        let mut next_advice = self.advice.clone();
+        next_advice.choice = matched_keys.first().cloned();
+        next_advice.purchases = vec![Purchase {
+            alternative: false,
+            keys: matched_keys,
+            cost: total_cost,
+            remaining: new_gold - total_cost,
+        }];
+        let mut used_insights = vec![false; next_advice.insights.len()];
+        let mut remapped = Vec::new();
+        for o in options {
+            let id = decision::model(o);
+            let name = decision::name(o);
+            if let Some((ii, ins)) = next_advice
+                .insights
+                .iter()
+                .enumerate()
+                .find(|(ii, i)| !used_insights[*ii] && (i.id == id || (!name.is_empty() && i.name == name)))
+            {
+                used_insights[ii] = true;
+                let mut cloned = ins.clone();
+                cloned.key = decision::key(o).to_owned();
+                remapped.push(cloned);
+            }
+        }
+        next_advice.insights = remapped;
+        self.advice = next_advice.clone();
+        Some(Some(next_advice))
+    }
+}
+
 pub struct Coach {
     pub settings: Settings,
     pub advice: Option<Advice>,
     pub live_state: LiveState,
     tracking: Option<combat::Tracking>,
+    shop_tracking: Option<ShopTracking>,
+    advice_cache: VecDeque<(AdviceCacheKey, Advice)>,
     pub status: String,
     pub codex_connection: CodexConnection,
+    pub profile_connection: ProfileConnection,
     pub models: Vec<String>,
     dir: PathBuf,
     current: Option<Value>,
@@ -321,8 +495,11 @@ impl Coach {
             advice: None,
             live_state: LiveState::Idle,
             tracking: None,
+            shop_tracking: None,
+            advice_cache: VecDeque::new(),
             status: String::new(),
             codex_connection: CodexConnection::Idle,
+            profile_connection: ProfileConnection::Idle,
             models: vec![],
             dir,
             current: None,
@@ -433,8 +610,22 @@ impl Coach {
             }
             return Err(err);
         }
+        let old_live = self.settings.profile(&self.settings.live_profile).ok().cloned();
+        let new_live = proposed.profile(&proposed.live_profile).ok().cloned();
+        let key_changed = change.is_some();
+        let model_changed = self.settings.ai_enabled != proposed.ai_enabled
+            || self.settings.show_guide != proposed.show_guide
+            || self.settings.live_profile != proposed.live_profile
+            || self.settings.language != proposed.language
+            || old_live != new_live
+            || key_changed;
         self.settings = proposed;
-        self.refresh();
+        if model_changed {
+            if key_changed {
+                self.advice_cache.clear();
+            }
+            self.refresh();
+        }
         Ok(())
     }
     pub fn profile_has_key(&self, p: &Profile) -> bool {
@@ -442,6 +633,7 @@ impl Coach {
     }
     pub fn remove_profile_key(&mut self, p: &Profile) -> Result<(), String> {
         settings::write_key(&self.dir, p, "")?;
+        self.advice_cache.clear();
         self.refresh();
         Ok(())
     }
@@ -470,6 +662,7 @@ impl Coach {
         let key = key.trim();
         self.validate_codex_key(key)?;
         settings::write_codex_key(&self.dir, key)?;
+        self.advice_cache.clear();
         self.refresh();
         self.test_codex_connection("");
         Ok(())
@@ -477,6 +670,7 @@ impl Coach {
     pub fn remove_codex_key(&mut self) -> Result<(), String> {
         settings::write_codex_key(&self.dir, "")?;
         self.clear_codex_test();
+        self.advice_cache.clear();
         self.refresh();
         Ok(())
     }
@@ -533,9 +727,46 @@ impl Coach {
         self.advice = None;
         self.live_state = LiveState::Idle;
         self.tracking = None;
+        self.shop_tracking = None;
         self.rev.fetch_add(1, Ordering::Release);
         self.due = None;
         self.live_pending = false;
+    }
+    fn cache_key(&self, current: &Value) -> Option<AdviceCacheKey> {
+        if s(current, "screen") == "combat" {
+            return None;
+        }
+        let profile = self.settings.profile(&self.settings.live_profile).ok()?;
+        Some(AdviceCacheKey {
+            input: decision::remote_input(current).to_string(),
+            profile_id: profile.id.clone(),
+            provider: profile.provider.clone(),
+            model: profile.model.clone(),
+            effort: profile.effort.clone(),
+            thinking: profile.thinking.clone(),
+            max_tokens: profile.max_tokens,
+            en: self.settings.language == "en",
+        })
+    }
+    fn cached_advice(&mut self, current: &Value) -> Option<Advice> {
+        let key = self.cache_key(current)?;
+        let pos = self.advice_cache.iter().position(|(k, _)| k == &key)?;
+        let entry = self.advice_cache.remove(pos)?;
+        let advice = entry.1.clone();
+        self.advice_cache.push_back(entry);
+        Some(advice)
+    }
+    fn store_cache(&mut self, current: &Value, advice: &Advice) {
+        let Some(key) = self.cache_key(current) else {
+            return;
+        };
+        if let Some(pos) = self.advice_cache.iter().position(|(k, _)| k == &key) {
+            self.advice_cache.remove(pos);
+        }
+        if self.advice_cache.len() >= ADVICE_CACHE_LIMIT {
+            self.advice_cache.pop_front();
+        }
+        self.advice_cache.push_back((key, advice.clone()));
     }
     fn refresh(&mut self) {
         self.models.clear();
@@ -557,21 +788,48 @@ impl Coach {
         if self.current.as_ref() == Some(&current) {
             return;
         }
+        let prev_advice = self.advice.clone();
         let mut tracking = self.tracking.take();
         let progress = tracking.as_mut().map(|t| t.observe(&current));
+        let mut shop_tracking = self.shop_tracking.take();
+        let shop_progress = shop_tracking.as_mut().and_then(|t| t.observe(&current));
+        let shop_active = shop_progress.is_some();
+        let shop_advice = shop_progress.flatten();
+        if let Some(advice) = shop_advice {
+            self.store_cache(&current, &advice);
+            self.activate(current);
+            self.due = None;
+            self.live_state = LiveState::Idle;
+            self.advice = Some(advice);
+            self.shop_tracking = shop_tracking;
+            return;
+        }
         self.activate(current);
+        if shop_active {
+            self.shop_tracking = shop_tracking;
+        }
         match progress {
             Some(combat::Progress::Show(advice)) => {
+                self.due = None;
                 self.live_state = LiveState::Idle;
                 self.advice = Some(advice);
                 self.tracking = tracking;
             }
-            Some(combat::Progress::Resolving) => self.tracking = tracking,
+            Some(combat::Progress::Resolving) => {
+                self.due = None;
+                self.live_state = LiveState::Idle;
+                self.advice = prev_advice;
+                self.tracking = tracking;
+            }
+            Some(combat::Progress::Paused) => {
+                self.tracking = tracking;
+            }
             _ => {}
         }
     }
     fn activate(&mut self, current: Value) {
         self.tracking = None;
+        self.shop_tracking = None;
         self.rev.fetch_add(1, Ordering::Release);
         self.due = None;
         self.live_pending = false;
@@ -590,9 +848,25 @@ impl Coach {
                 | "upgrade"
                 | "selection"
         ) && !items(&current, "options").is_empty();
-        let can_choose = items(&current, "options")
+        let legal_options: Vec<_> = items(&current, "options")
             .iter()
-            .any(|o| decision::legal(o, &current["run"], screen));
+            .filter(|o| decision::legal(o, &current["run"], screen))
+            .collect();
+        let can_choose = !legal_options.is_empty();
+        let trivial_choice = match screen {
+            "shop" => legal_options
+                .iter()
+                .all(|o| matches!(s(o, "kind"), "leave" | "pass")),
+            "reward" => {
+                legal_options.len() == 1
+                    && (s(legal_options[0], "kind") == "skip"
+                        || decision::model(legal_options[0]).eq_ignore_ascii_case("skip"))
+            }
+            "map" | "rest" | "event" | "ancient" | "upgrade" | "selection" => {
+                legal_options.len() <= 1
+            }
+            _ => false,
+        };
         let combat = screen == "combat";
         let turn = &current["combatTurn"];
         let in_combat_menu = !combat && current["inCombat"].as_bool().unwrap_or_else(|| {
@@ -609,9 +883,9 @@ impl Coach {
         let informational = items(self.current.as_ref().unwrap(), "options")
             .iter()
             .any(|o| o["info"] == true);
-        if !actionable || !can_choose {
-            // Claimed rewards have nothing to choose but still carry statistics.
-            if informational && !combat {
+        if !actionable || !can_choose || trivial_choice {
+            // Claimed rewards and forced single-option screens carry statistics without needing an AI call.
+            if (informational || trivial_choice) && !combat {
                 self.schedule_stats();
             }
             return;
@@ -630,6 +904,13 @@ impl Coach {
             };
             // Encounter statistics show before the player asks for a plan.
             self.schedule_stats();
+        } else if let Some(cached) = self.current.clone().and_then(|c| self.cached_advice(&c)) {
+            self.shop_tracking = self
+                .current
+                .as_ref()
+                .and_then(|frame| ShopTracking::start(frame, &cached));
+            self.advice = Some(cached);
+            self.live_state = LiveState::Idle;
         } else {
             self.due = Some(Instant::now() + Duration::from_millis(350));
             self.stats_only = false;
@@ -703,7 +984,11 @@ impl Coach {
                 match result {
                     Ok(a) => {
                         self.live_state = LiveState::Idle;
-                        self.tracking = self.current.as_ref().and_then(|frame| combat::Tracking::start(frame, &a));
+                        if let Some(frame) = self.current.clone() {
+                            self.store_cache(&frame, &a);
+                            self.tracking = combat::Tracking::start(&frame, &a);
+                            self.shop_tracking = ShopTracking::start(&frame, &a);
+                        }
                         self.advice = Some(a);
                     }
                     Err(e) => {
@@ -728,22 +1013,40 @@ impl Coach {
                     match result {
                         Ok(m) => {
                             self.models = m;
-                            self.status = format!(
+                            let msg = format!(
                                 "{} {}",
                                 self.models.len(),
                                 tr(self.settings.language == "en", "개 모델", "models")
                             );
+                            self.status = msg.clone();
+                            self.profile_connection = ProfileConnection::Finished(Ok(msg));
                         }
-                        Err(e) => self.status = e,
+                        Err(e) => {
+                            self.status = e.clone();
+                            self.profile_connection = ProfileConnection::Finished(Err(e));
+                        }
                     }
                 }
             }
             Event::Test(version, result) => {
                 self.extra_jobs = self.extra_jobs.saturating_sub(1);
                 if self.test_version == version {
-                    self.status = result.err().unwrap_or_else(|| {
-                        tr(self.settings.language == "en", "연결 성공", "Connected").into()
-                    });
+                    match result {
+                        Ok(()) => {
+                            let msg: String = tr(
+                                self.settings.language == "en",
+                                "연결 성공",
+                                "Connected",
+                            )
+                            .into();
+                            self.status = msg.clone();
+                            self.profile_connection = ProfileConnection::Finished(Ok(msg));
+                        }
+                        Err(e) => {
+                            self.status = e.clone();
+                            self.profile_connection = ProfileConnection::Finished(Err(e));
+                        }
+                    }
                 }
             }
             Event::CodexTest(version, result) => {
@@ -766,6 +1069,11 @@ impl Coach {
         }
         Ok((p, key))
     }
+    pub fn clear_profile_test(&mut self) {
+        self.test_version += 1;
+        self.models_version += 1;
+        self.profile_connection = ProfileConnection::Idle;
+    }
     fn draft_credentials(&self, p: &Profile, entered: &str) -> Result<(Profile, String), String> {
         if self.offline {
             return Err("Network is disabled in replay".into());
@@ -776,14 +1084,25 @@ impl Coach {
         } else {
             entered.trim().to_owned()
         };
+        if !settings::valid_key_format(&key) {
+            return Err("Invalid API key".into());
+        }
         Ok((p.clone(), key))
     }
     pub fn test_draft(&mut self, draft: &Profile, entered: &str) -> Result<(), String> {
-        let (p, key) = self.draft_credentials(draft, entered)?;
+        self.status.clear();
+        let (p, key) = match self.draft_credentials(draft, entered) {
+            Ok(creds) => creds,
+            Err(err) => {
+                self.profile_connection = ProfileConnection::Finished(Err(err.clone()));
+                return Err(err);
+            }
+        };
         let tx = self.tx.clone();
         self.test_version += 1;
         let version = self.test_version;
         self.extra_jobs += 1;
+        self.profile_connection = ProfileConnection::Testing;
         thread::spawn(move || {
             let r = remote::client().and_then(|h| remote::test(&h, &p, &key));
             let _ = tx.send(Event::Test(version, r));
@@ -791,12 +1110,20 @@ impl Coach {
         Ok(())
     }
     pub fn list_draft(&mut self, draft: &Profile, entered: &str) -> Result<(), String> {
-        let (p, key) = self.draft_credentials(draft, entered)?;
+        self.status.clear();
+        let (p, key) = match self.draft_credentials(draft, entered) {
+            Ok(creds) => creds,
+            Err(err) => {
+                self.profile_connection = ProfileConnection::Finished(Err(err.clone()));
+                return Err(err);
+            }
+        };
         let tx = self.tx.clone();
         self.models_version += 1;
         let version = self.models_version;
         self.extra_jobs += 1;
         self.models.clear();
+        self.profile_connection = ProfileConnection::FetchingModels;
         thread::spawn(move || {
             let r = remote::client().and_then(|h| remote::models(&h, &p, &key));
             let _ = tx.send(Event::Models(version, r));
@@ -2124,5 +2451,159 @@ mod tests {
             }
             ref state => panic!("Expected a completed request, got {state:?}"),
         }
+    }
+
+    #[test]
+    fn claimed_rewards_proceed_and_single_choice_screens_skip_ai() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut coach = Coach::open(dir.path().to_owned());
+        let profile = coach
+            .settings
+            .profile(&coach.settings.live_profile)
+            .unwrap()
+            .clone();
+        settings::write_key(&coach.dir, &profile, "mock-key").unwrap();
+        coach.settings.ai_enabled = true;
+
+        // 1. NRewardsScreen claimed relic/potion (`info: true`) must survive semantic() and stay stats-only.
+        let claimed = json!({"protocol":1,"session":"s","screen":"reward","hudProtocol":2,"hudRevision":1,
+            "run":{"character":"IRONCLAD","gold":50},"options":[
+                {"key":"reward:0:ANCHOR","id":"ANCHOR","kind":"relic","info":true,"enabled":true},
+                {"key":"reward:1:POT","id":"POT","kind":"potion","info":true,"enabled":true}]});
+        coach.update(&claimed);
+        assert_eq!(coach.live_state, LiveState::Idle);
+        assert!(coach.stats_only);
+
+        // 2. Event screen with only a Proceed button must not request AI.
+        let proceed = json!({"protocol":1,"session":"s","screen":"event","hudProtocol":2,"hudRevision":2,
+            "run":{"character":"IRONCLAD"},"options":[
+                {"key":"PROCEED","id":"PROCEED","kind":"event","proceed":true,"enabled":true}]});
+        coach.update(&proceed);
+        assert_eq!(coach.live_state, LiveState::Idle);
+
+        // 3. Shop where nothing is affordable (only LEAVE legal) must not request AI.
+        let broke_shop = json!({"protocol":1,"session":"s","screen":"shop","hudProtocol":2,"hudRevision":3,
+            "run":{"character":"IRONCLAD","gold":10},"options":[
+                {"key":"shop:0:CARD","id":"CARD","kind":"card","cost":50,"enabled":false},
+                {"key":"LEAVE","id":"LEAVE","kind":"leave","enabled":true}]});
+        coach.update(&broke_shop);
+        assert_eq!(coach.live_state, LiveState::Idle);
+        assert!(coach.stats_only);
+
+        // 4. Forced 1-option map node must not request AI.
+        let single_map = json!({"protocol":1,"session":"s","screen":"map","hudProtocol":2,"hudRevision":4,
+            "run":{"character":"IRONCLAD"},"options":[
+                {"key":"2,14","id":"2,14","kind":"map","mapKind":"Boss","col":2,"row":14,"enabled":true}]});
+        coach.update(&single_map);
+        assert_eq!(coach.live_state, LiveState::Idle);
+        assert!(coach.stats_only);
+    }
+
+    #[test]
+    fn reopening_same_decision_and_display_settings_hit_cache_without_ai_calls() {
+        let calls = Arc::new(AtomicU64::new(0));
+        let count = calls.clone();
+        let base = spawn_mock(move |_, path, _, body| {
+            if path != "/api/model" {
+                return (200, "", "{\"rows\":[]}".into());
+            }
+            count.fetch_add(1, Ordering::SeqCst);
+            let req: Value = serde_json::from_str(body).unwrap();
+            let data: Value = serde_json::from_str(s(&req["messages"][0], "content")).unwrap();
+            let refs: Vec<_> = items(&data["game"], "options").iter().map(decision::key).collect();
+            (200, "", anthropic_response(&reward_reply(refs[0], refs[1], &refs)))
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let mut coach = Coach::open(dir.path().to_owned());
+        coach.queue = worker(coach.rev.clone(), coach.tx.clone(), move || {
+            let mut http = remote::client().unwrap();
+            http.mock_provider = Some((format!("{base}/model"), Duration::from_secs(2)));
+            (remote::Codex::with_base_url(base), Ok(http))
+        });
+        let profile = coach.settings.profile(&coach.settings.live_profile).unwrap().clone();
+        settings::write_key(&coach.dir, &profile, "mock-key").unwrap();
+        coach.settings.ai_enabled = true;
+
+        let mut frame = json!({"protocol":1,"session":"s","screen":"reward","hudProtocol":2,"hudRevision":10,
+            "run":{"character":"IRONCLAD","gold":50},"options":[
+                {"key":"reward:0:A","id":"A","kind":"card","name":"Card A","enabled":true},
+                {"key":"reward:1:B","id":"B","kind":"card","name":"Card B","enabled":true}]});
+        coach.update(&frame);
+        finish_live(&mut coach);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(coach.advice.as_ref().and_then(|a| a.choice.as_deref()), Some("reward:0:A"));
+
+        // Changing display-only settings must not re-call AI.
+        let mut display = coach.settings.clone();
+        display.font_size = 18.0;
+        display.position = "top-right".into();
+        coach.apply_settings(display, &profile.id, None).unwrap();
+        finish_live(&mut coach);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Peeking at Deck (`idle`) and returning (`hudRevision` bumped) must hit cache with 0 AI calls.
+        coach.update(&json!({"protocol":1,"session":"s","screen":"idle","run":{},"options":[]}));
+        assert!(coach.advice.is_none());
+        frame["hudRevision"] = json!(11);
+        coach.update(&frame);
+        finish_live(&mut coach);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(coach.advice.as_ref().and_then(|a| a.choice.as_deref()), Some("reward:0:A"));
+    }
+
+    #[test]
+    fn shop_bundle_tracking_advances_after_purchase_without_extra_ai_call() {
+        let calls = Arc::new(AtomicU64::new(0));
+        let count = calls.clone();
+        let base = spawn_mock(move |_, path, _, _| {
+            if path != "/api/model" {
+                return (200, "", "{\"rows\":[]}".into());
+            }
+            count.fetch_add(1, Ordering::SeqCst);
+            let reply = json!({
+                "pick": "shop:0:A",
+                "reason": "Buy A and B together.",
+                "target": "",
+                "ratings": [
+                    {"ref": "shop:0:A", "reason": "Core card"},
+                    {"ref": "shop:1:B", "reason": "Great relic"},
+                    {"ref": "LEAVE", "reason": "Keep gold"}
+                ],
+                "bundle": ["shop:0:A", "shop:1:B"],
+                "alternativeBundle": []
+            });
+            (200, "", anthropic_response(&reply))
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let mut coach = Coach::open(dir.path().to_owned());
+        coach.queue = worker(coach.rev.clone(), coach.tx.clone(), move || {
+            let mut http = remote::client().unwrap();
+            http.mock_provider = Some((format!("{base}/model"), Duration::from_secs(2)));
+            (remote::Codex::with_base_url(base), Ok(http))
+        });
+        let profile = coach.settings.profile(&coach.settings.live_profile).unwrap().clone();
+        settings::write_key(&coach.dir, &profile, "mock-key").unwrap();
+        coach.settings.ai_enabled = true;
+
+        let shop1 = json!({"protocol":1,"session":"s","screen":"shop","hudProtocol":2,"hudRevision":1,
+            "run":{"character":"IRONCLAD","gold":200},"options":[
+                {"key":"shop:0:A","id":"A","modelId":"A","kind":"card","name":"Card A","cost":60,"enabled":true},
+                {"key":"shop:1:B","id":"B","modelId":"B","kind":"relic","name":"Relic B","cost":120,"enabled":true},
+                {"key":"LEAVE","id":"LEAVE","kind":"leave","name":"Leave","enabled":true}]});
+        coach.update(&shop1);
+        finish_live(&mut coach);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(coach.advice.as_ref().and_then(|a| a.choice.as_deref()), Some("shop:0:A"));
+
+        // Player buys A (60G); B shifts to index 0 (`shop:0:B`). Tracking must advance to B with 0 AI calls.
+        let shop2 = json!({"protocol":1,"session":"s","screen":"shop","hudProtocol":2,"hudRevision":2,
+            "run":{"character":"IRONCLAD","gold":140},"options":[
+                {"key":"shop:0:B","id":"B","modelId":"B","kind":"relic","name":"Relic B","cost":120,"enabled":true},
+                {"key":"LEAVE","id":"LEAVE","kind":"leave","name":"Leave","enabled":true}]});
+        coach.update(&shop2);
+        finish_live(&mut coach);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(coach.advice.as_ref().and_then(|a| a.choice.as_deref()), Some("shop:0:B"));
+        assert_eq!(coach.advice.as_ref().unwrap().purchases[0].remaining, 20);
     }
 }
