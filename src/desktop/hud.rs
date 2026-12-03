@@ -61,7 +61,14 @@ impl Client {
         hidden: bool,
     ) -> Value {
         let status = match live {
-            LiveState::Idle if advice.is_some() => "advice",
+            // A statistics preview has no model judgement, so the scene keeps its own title.
+            LiveState::Idle
+                if advice.is_some_and(|a| {
+                    a.choice.is_some() || a.combat_plan.is_some() || !a.options.is_empty()
+                }) =>
+            {
+                "advice"
+            }
             LiveState::Idle => "idle",
             LiveState::CombatReady => "ready",
             LiveState::Waiting => "waiting",
@@ -181,7 +188,8 @@ mod tests {
         let candidate = &wire["presentation"]["options"][0];
         assert!(wire["choice"].is_null());
         assert_eq!(candidate["selected"], false);
-        assert!(candidate["badge"]
+        assert_eq!(candidate["badge"], "부족");
+        assert!(candidate["metrics"]
             .as_str()
             .unwrap()
             .contains("무료 유물 선택률 50% (2/4)"));

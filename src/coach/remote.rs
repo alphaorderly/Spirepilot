@@ -216,6 +216,99 @@ struct ModelRating {
     path: Option<Vec<String>>,
 }
 
+/// Codex statistics for one option, without any model judgement.
+fn codex_insight(option: &Value, data: &Value, card_tiers: Vec<CardTier>, reward: bool) -> OptionInsight {
+    OptionInsight {
+        key: key(option).to_owned(),
+        id: model(option).to_owned(),
+        name: name(option).to_owned(),
+        card_tiers,
+        drivers: if reward {
+            items(data, "drivers").iter().filter_map(Value::as_str).map(str::to_owned).collect()
+        } else {
+            Vec::new()
+        },
+        win_rate: data["winPct"].as_f64(),
+        pick_or_buy_rate: data["rate"].as_f64(),
+        free_relic_offer: data["freeRelicOffer"] == true,
+        lift: data["lift"].as_f64(),
+        sample: number(data, "count"),
+        taken: number(data, "bought").or_else(|| number(data, "picks")),
+        rate_act: number(data, "rateAct"),
+        lift_sample: number(data, "liftSample"),
+        fatal_rate: data["fatalPct"].as_f64(),
+        avg_damage: data["avgDamage"].as_f64(),
+        hint: data["hint"].as_str().map(str::to_owned),
+        scope: s(data, "scope").to_owned(),
+        ..Default::default()
+    }
+}
+
+fn codex_meta(stats: &Value) -> Option<CodexMeta> {
+    let meta = &stats["_meta"];
+    let strings = |field: &str| -> Vec<String> {
+        items(meta, field).iter().filter_map(Value::as_str).map(str::to_owned).collect()
+    };
+    meta.as_object().map(|_| CodexMeta {
+        archetype: meta["archetype"].as_str().map(str::to_owned),
+        deck_suggestions: strings("deckSuggestions"),
+        encounter_risks: strings("encounterRisks"),
+        notes: strings("notes"),
+        source: "Spire Codex".into(),
+        requested_scope: s(meta, "requestedScope").to_owned(),
+        applied_scope: s(meta, "appliedScope").to_owned(),
+        widened: meta["widened"] == true,
+        data_through: meta["dataThrough"].as_str().map(str::to_owned),
+        status_note: meta["statusNote"].as_str().map(str::to_owned),
+        ..Default::default()
+    })
+}
+
+/// Advice made from public statistics alone, shown while the model is still answering
+/// or when no model is configured. It never selects an option.
+pub fn preview(input: &Value, stats: &Value, en: bool) -> Option<Advice> {
+    let reward = s(input, "screen") == "reward";
+    let insights: Vec<_> = items(input, "options")
+        .iter()
+        .filter(|o| !key(o).is_empty())
+        .map(|o| {
+            let tiers = items(&stats["cardTiers"], key(o))
+                .iter()
+                .filter_map(|v| serde_json::from_value(v.clone()).ok())
+                .collect();
+            codex_insight(o, &stats[key(o)], tiers, reward)
+        })
+        .filter(|i| {
+            !i.card_tiers.is_empty()
+                || i.pick_or_buy_rate.is_some()
+                || i.win_rate.is_some()
+                || i.lift.is_some()
+                || i.fatal_rate.is_some()
+                || i.hint.is_some()
+        })
+        .collect();
+    let meta = codex_meta(stats);
+    // Screen-wide statistics stand in for the model's reason until it answers.
+    let detail = meta.as_ref().map_or_else(String::new, |m| {
+        let combat = s(input, "screen") == "combat";
+        let lines: Vec<&str> = m
+            .notes
+            .iter()
+            .chain(m.encounter_risks.iter().take(usize::from(combat)))
+            .map(String::as_str)
+            .collect();
+        lines.join("\n")
+    });
+    (!insights.is_empty() || !detail.is_empty()).then(|| Advice {
+        title: decision::screen_name(s(input, "screen"), en).to_owned(),
+        source: "Spire Codex".into(),
+        detail,
+        meta,
+        insights,
+        ..Default::default()
+    })
+}
+
 pub fn advise(
     http: &Client,
     p: &Profile,
@@ -352,29 +445,10 @@ pub fn advise(
             return Err("Unexpected map route".into());
         }
         printed.push((name(o).to_owned(), explanation.to_owned()));
-        let data = &stats[r];
         insights.push(OptionInsight {
-            key: r.to_owned(),
-            id: model(o).to_owned(),
-            name: name(o).to_owned(),
             summary: explanation.to_owned(),
             better_when: better_when.map(str::to_owned),
-            card_tiers: card_tiers(r),
-            drivers: if reward {
-                items(data, "drivers").iter().filter_map(Value::as_str).map(str::to_owned).collect()
-            } else {
-                Vec::new()
-            },
-            win_rate: data["winPct"].as_f64(),
-            pick_or_buy_rate: data["rate"].as_f64(),
-            free_relic_offer: data["freeRelicOffer"] == true,
-            lift: data["lift"].as_f64(),
-            sample: number(data, "count"),
-            taken: number(data, "bought").or_else(|| number(data, "picks")),
-            rate_act: number(data, "rateAct"),
-            lift_sample: number(data, "liftSample"),
-            scope: s(data, "scope").to_owned(),
-            ..Default::default()
+            ..codex_insight(o, &stats[r], card_tiers(r), reward)
         });
     }
     if seen.len() != by_ref.len() {
@@ -480,18 +554,7 @@ pub fn advise(
         options: printed,
         choice: (pick != "uncertain").then(|| pick.to_owned()),
         routes,
-        meta: stats["_meta"].as_object().map(|_| {
-            let meta = &stats["_meta"];
-            CodexMeta {
-                source: "Spire Codex".into(),
-                requested_scope: s(meta, "requestedScope").to_owned(),
-                applied_scope: s(meta, "appliedScope").to_owned(),
-                widened: meta["widened"] == true,
-                data_through: meta["dataThrough"].as_str().map(str::to_owned),
-                status_note: meta["statusNote"].as_str().map(str::to_owned),
-                ..Default::default()
-            }
-        }),
+        meta: codex_meta(stats),
         insights,
         combat_plan: None,
     })
@@ -846,6 +909,36 @@ impl Codex {
                 None
             }
         }
+    }
+
+    /// The first `runs/metrics/{plural}` row for `id` across `scopes`, most specific first,
+    /// with the scope it came from. Responses are cached, so repeated lookups cost no requests.
+    fn entity_row(
+        &mut self,
+        http: &Client,
+        plural: &str,
+        id: &str,
+        scopes: &[&str],
+        character: &str,
+        en: bool,
+        active: &dyn Fn() -> bool,
+    ) -> Option<(Value, String)> {
+        for &scope in scopes {
+            let mut params = vec![("bracket", scope)];
+            if !character.is_empty() && plural != "potions" {
+                params.push(("character", character));
+            }
+            let Some(table) = active()
+                .then(|| self.get(http, &format!("runs/metrics/{plural}"), &params, en, active))
+                .flatten()
+            else {
+                continue;
+            };
+            if let Some(row) = items(&table, "rows").iter().find(|r| s(r, "id") == id) {
+                return Some((row.clone(), scope.to_owned()));
+            }
+        }
+        None
     }
 
     pub fn data(
@@ -1758,15 +1851,47 @@ impl Codex {
             let act_str = act_num.to_string();
             let params = [
                 ("act", act_str.as_str()),
-                ("room_type", "elite,boss"),
+                ("room_type", "monster,elite,boss"),
                 ("bracket", bracket.as_str()),
-                ("limit", "10"),
+                ("limit", "60"),
             ];
             if let Some(d) = active()
                 .then(|| self.get(http, "runs/encounter-stats", &params, en, &active))
                 .flatten()
             {
                 let boss_id = run["bossId"].as_str().unwrap_or(s(run, "boss"));
+                // Each reachable node shows the pooled outcome of its room type in this act.
+                let mut pooled: HashMap<&str, (i64, i64, f64)> = HashMap::new();
+                for enc in items(&d, "encounters") {
+                    let room_type = s(enc, "room_type");
+                    if room_type == "boss" && !boss_id.is_empty() && s(enc, "encounter_id") != boss_id {
+                        continue;
+                    }
+                    let scoped = items(enc, "characters")
+                        .iter()
+                        .find(|c| s(c, "character") == character)
+                        .unwrap_or(enc);
+                    let total = number(scoped, "total").unwrap_or(0);
+                    let entry = pooled.entry(room_type).or_default();
+                    entry.0 += total;
+                    entry.1 += number(scoped, "fatal").unwrap_or(0);
+                    entry.2 += scoped["avg_damage"].as_f64().unwrap_or(0.0) * total as f64;
+                }
+                for o in options {
+                    let room = match s(o, "mapKind").to_ascii_lowercase().as_str() {
+                        "monster" => "monster",
+                        "elite" => "elite",
+                        "boss" => "boss",
+                        _ => continue,
+                    };
+                    if let Some(&(total, fatal, damage)) = pooled.get(room).filter(|p| p.0 > 0) {
+                        result[key(o)] = json!({
+                            "fatalPct": fatal as f64 * 100.0 / total as f64,
+                            "avgDamage": damage / total as f64,
+                            "count": total, "scope": bracket,
+                        });
+                    }
+                }
                 let mut risks: Vec<(bool, f64, String)> = Vec::new();
                 for enc in items(&d, "encounters") {
                     let eid = s(enc, "encounter_id");
@@ -1811,6 +1936,120 @@ impl Codex {
             }
         }
 
+        let scopes: Vec<&str> = patch_bracket.iter().map(String::as_str).chain([bracket.as_str()]).collect();
+        let mut notes: Vec<String> = Vec::new();
+
+        // Reward relics and potions are claimed, not chosen, so they carry run outcomes only.
+        if screen == "reward" {
+            for o in options.iter().filter(|o| matches!(s(o, "kind"), "relic" | "potion")) {
+                let plural = if s(o, "kind") == "relic" { "relics" } else { "potions" };
+                if let Some((row, scope)) =
+                    self.entity_row(http, plural, model(o), &scopes, character, en, &active)
+                {
+                    result[key(o)] = json!({
+                        "winPct": row["win_rate"], "lift": row["lift"], "liftSample": row["lift_n"],
+                        "scope": scope, "widened": scope != requested_scope,
+                    });
+                }
+            }
+            // With every slot full, a new potion means discarding one: rank the held ones.
+            let held: Vec<_> = items(run, "potions").iter().filter(|p| !p.is_null()).collect();
+            let full = number(run, "potionCapacity").is_some_and(|cap| held.len() as i64 >= cap);
+            if full && options.iter().any(|o| s(o, "kind") == "potion") {
+                let mut ranked: Vec<(f64, String)> = held
+                    .iter()
+                    .filter_map(|p| {
+                        let (row, _) = self.entity_row(http, "potions", model(p), &scopes, character, en, &active)?;
+                        Some((row["lift"].as_f64()?, name(p).to_owned()))
+                    })
+                    .collect();
+                ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
+                if !ranked.is_empty() {
+                    let list: Vec<_> = ranked.iter().map(|(l, n)| format!("{n} {l:+.1}")).collect();
+                    notes.push(format!(
+                        "{}: {}",
+                        tr(en, "물약 칸 가득 · 버릴 후보(승률 차이 낮은 순)", "Potion slots full · discard candidates (lowest win Δ first)"),
+                        list.join(" · ")
+                    ));
+                }
+            }
+        }
+
+        // Deck choices: cards with the worst held-run win delta are the first to remove,
+        // transform or enchant away; upgrades favour the best ones.
+        let deck_choice = matches!(screen, "upgrade" | "selection");
+        let removal = screen == "shop" && options.iter().any(|o| s(o, "kind") == "remove");
+        if deck_choice || removal {
+            let mut deck_lifts: Vec<(f64, String)> = Vec::new();
+            let mut seen_ids = HashSet::new();
+            let cards: Vec<&Value> = if deck_choice {
+                options.iter().collect()
+            } else {
+                items(run, "deck").iter().collect()
+            };
+            for c in cards {
+                let id = model(c);
+                if id.is_empty() {
+                    continue;
+                }
+                let Some((row, scope)) = self.entity_row(http, "cards", id, &scopes, character, en, &active)
+                else {
+                    continue;
+                };
+                if deck_choice {
+                    result[key(c)] = json!({
+                        "lift": row["lift"], "liftSample": row["lift_n"],
+                        "scope": scope, "widened": scope != requested_scope,
+                    });
+                }
+                if let Some(lift) = row["lift"].as_f64().filter(|_| number(&row, "lift_n").is_none_or(|n| n >= 30)) {
+                    if seen_ids.insert(id.to_owned()) {
+                        deck_lifts.push((lift, name(c).to_owned()));
+                    }
+                }
+            }
+            deck_lifts.sort_by(|a, b| a.0.total_cmp(&b.0));
+            if removal {
+                let worst: Vec<_> = deck_lifts.iter().take(2).map(|(_, n)| n.as_str()).collect();
+                if let Some(remove) = options.iter().find(|o| s(o, "kind") == "remove") {
+                    if !worst.is_empty() {
+                        result[key(remove)]["hint"] =
+                            json!(format!("{} {}", tr(en, "제거 후보", "Remove"), worst.join(", ")));
+                    }
+                }
+            }
+        }
+
+        // Similar winning decks: the staples this deck still lacks.
+        if matches!(screen, "reward" | "map") && !character.is_empty() && meta["deckSuggestions"].is_null() {
+            let cards_csv = deck_ids.join(",");
+            let relics_csv = relic_ids.join(",");
+            let params = [
+                ("character", character),
+                ("cards", cards_csv.as_str()),
+                ("relics", relics_csv.as_str()),
+                ("limit", "5"),
+                ("lang", lang),
+            ];
+            if let Some(da) = active()
+                .then(|| self.get(http, "runs/deck-advisor", &params, en, &active))
+                .flatten()
+                .filter(|d| d["available"] == true)
+            {
+                let staples: Vec<_> = items(&da, "items")
+                    .iter()
+                    .take(5)
+                    .map(|i| format!("{} ({:.0}%)", i["name"].as_str().unwrap_or(s(i, "id")), i["support"].as_f64().unwrap_or(0.0)))
+                    .collect();
+                if !staples.is_empty() {
+                    meta["deckSuggestions"] = json!(staples);
+                }
+            }
+        }
+
+        if !notes.is_empty() {
+            meta["notes"] = json!(notes);
+        }
         if let Some(status) = &self.last_status {
             meta["statusNote"] = json!(status);
         }

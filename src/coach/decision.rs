@@ -128,7 +128,8 @@ fn desc(v: &Value) -> String {
     plain(text)
 }
 pub fn legal(v: &Value, run: &Value, screen: &str) -> bool {
-    if key(v).is_empty() || v["enabled"] == false || v["playable"] == false {
+    // Informational rows (claimed rewards) carry statistics but are never a choice.
+    if key(v).is_empty() || v["enabled"] == false || v["playable"] == false || v["info"] == true {
         return false;
     }
     if screen == "shop" {

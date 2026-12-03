@@ -8,7 +8,8 @@ namespace SpiresmithBridge;
 // Store game controls only on the game thread. Reproject on draw, including
 // while cards tween or the map scrolls between the bridge's semantic samples.
 internal sealed class HudMarks {
-    internal record Mark(Control? Node, string Text, bool Selected, string? Note = null, bool Target = false, bool Skip = false);
+    internal record Mark(Control? Node, string Text, bool Selected, string? Note = null, bool Target = false, bool Skip = false,
+        string? Row = null);
     private sealed record BadgeSize(Vector2 Total, Vector2 Plate);
     private readonly Control layer = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
     private readonly List<(Mark Mark, Rect2 Rect, Vector2 Plate, bool Below)> badges = new();
@@ -23,7 +24,8 @@ internal sealed class HudMarks {
     private int fontSize;
     private readonly Dictionary<(string,string?,int,float),BadgeSize> sizes = new();
     private bool alternative;
-    public bool NeedsList { get; private set; }
+    // Panel rows for the marks that found no place beside their control.
+    public string ListRows { get; private set; } = "";
 
     public HudMarks(Control root) {
         root.AddChild(layer);
@@ -51,22 +53,26 @@ internal sealed class HudMarks {
     }
     public void Layout(Rect2 panel, Rect2 drawer, bool details) {
         if (marks.Count == 0 && route == null && badges.Count == 0 && lines.Count == 0 && ring == null) {
-            NeedsList = false;
+            ListRows = "";
             return;
         }
-        badges.Clear(); lines.Clear(); ring = null; NeedsList = false;
+        badges.Clear(); lines.Clear(); ring = null;
+        var unplaced = new List<string>();
         var area = new Rect2(Vector2.Zero, layer.Size).Grow(-4);
         var reserved = marks.Count > 0 && (!details || screen == "combat") ? obstacles.Select(Bounds).OfType<Rect2>().ToList() : new List<Rect2>();
         if (!details || screen == "combat") foreach (var mark in marks) {
             var hit = Bounds(mark.Node);
             if (hit == null || !hit.Value.Intersects(area)) {
-                if (screen != "combat") NeedsList = true;
+                if (screen != "combat" && mark.Row != null) unplaced.Add(mark.Row);
                 continue;
             }
             var h = hit.Value;
             bool hasNote = !string.IsNullOrEmpty(mark.Note);
+            // Event options stack without gaps, so their badges sit on the button's top-right corner.
+            bool beside = screen is "event" or "ancient" or "rewards";
             float limit = Math.Min(area.Size.X - 28,Math.Clamp(h.Size.X * 1.22f, 140, 280));
-            if (!hasNote) limit = Math.Max(limit,area.Size.X * .48f);
+            if (beside) limit = Math.Min(area.Size.X - 28, 360);
+            else if (!hasNote) limit = Math.Max(limit,area.Size.X * .48f);
             var key = (mark.Text,mark.Note,fontSize,limit);
             if (!sizes.TryGetValue(key,out var measured)) {
                 var header = Measure(mark.Text,HudStyle.Bold,fontSize,limit);
@@ -81,22 +87,27 @@ internal sealed class HudMarks {
                 sizes[key] = measured;
             }
             var size = measured.Total;
-            float x = screen is "event" or "ancient" ? h.End.X - size.X - 5 : h.GetCenter().X - size.X / 2;
+            float x = beside ? h.End.X - size.X - 5 : h.GetCenter().X - size.X / 2;
             x = Math.Clamp(x, area.Position.X, Math.Max(area.Position.X, area.End.X - size.X));
             float gap = screen == "combat" ? (mark.Target ? 42 : 28) : screen == "shop" ? 12 : 7;
             var above = new Rect2(x, h.Position.Y - size.Y - gap, size.X, size.Y);
             var below = new Rect2(x, h.End.Y + 6, size.X, size.Y);
+            // The corner tab straddles the button's top edge, clear of its left title and wrapped description.
+            // It overlays its own button by design, so only other badges and the HUD panels block it.
+            float cornerX = Math.Clamp(h.End.X - size.X - 18, area.Position.X, Math.Max(area.Position.X, area.End.X - size.X));
+            var corner = new Rect2(cornerX, h.Position.Y - size.Y / 2, size.X, size.Y);
             Rect2? placed = null;
-            var candidates = hasNote ? new[]{below,above} : new[]{above,below};
+            var candidates = beside ? new[]{corner,above,below} : hasNote ? new[]{below,above} : new[]{above,below};
             foreach (var rect in candidates) {
                 if (!area.Encloses(rect) || rect.Intersects(panel) || rect.Intersects(drawer) ||
-                    badges.Any(b => b.Rect.Grow(3).Intersects(rect)) || reserved.Any(r => r.Intersects(rect))) continue;
+                    badges.Any(b => b.Rect.Grow(3).Intersects(rect))) continue;
+                if (rect != corner && reserved.Any(r => r.Intersects(rect))) continue;
                 placed = rect; break;
             }
             if (placed.HasValue) badges.Add((mark,placed.Value,measured.Plate,placed.Value == below));
-            else if (screen != "combat") NeedsList = true;
+            else if (screen != "combat" && mark.Row != null) unplaced.Add(mark.Row);
         }
-        if (NeedsList) badges.Clear();
+        ListRows = string.Join("\n",unplaced);
         if (route != null) {
             Rect2? previous = current.HasValue ? Bounds(map.GetValueOrDefault(current.Value)) : null;
             for (int i = 0; i < route.Nodes.Length; i++) {

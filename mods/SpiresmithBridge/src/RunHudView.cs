@@ -157,10 +157,11 @@ internal sealed class RunHudView : IDisposable {
         footer.AddThemeFontSizeOverride("font_size", Math.Max(12, desired - 1));
         foreach (var cell in cells) StyleMetric(cell.Name, cell.Value);
     }
-    public void Shortcuts(bool ko, bool ready) {
+    public void Shortcuts(bool ko, bool ready, string model) {
         string mods = OperatingSystem.IsMacOS() ? "Opt+Shift+" : "Alt+Shift+";
-        HudStyle.SetText(footer, (ready ? mods + (ko ? "R 요청 · " : "R Request · ") : "") +
-            mods + (ko ? "D 상세 · " : "D Details · ") + mods + (ko ? "G 숨김" : "G Hide"));
+        string keys = (ready ? mods + (ko ? "R 요청 · " : "R Request · ") : "") +
+            mods + (ko ? "D 상세 · " : "D Details · ") + mods + (ko ? "G 숨김" : "G Hide");
+        HudStyle.SetText(footer, model.Length > 0 ? model + "\n" + keys : keys);
     }
     public void Portrait(Texture2D? texture, string energyCost) {
         artFrame.Visible = texture != null;

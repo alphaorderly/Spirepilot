@@ -40,6 +40,19 @@ internal static class ChoiceReaders {
             }
         } else if (screen.GetType().Name == "NRewardsScreen") {
             foreach (var button in scene.Visible<NRewardButton>("NRewardButton", screen)) {
+                // Relics and potions are claimed rather than chosen: rows for statistics only.
+                Fields? claimed = button.Reward switch {
+                    RelicReward { Relic: { } relic } => RunReader.Relic(relic),
+                    PotionReward { Potion: { } potion } => RunReader.Potion(potion),
+                    _ => null
+                };
+                if (claimed != null) {
+                    claimed["info"] = true;
+                    claimed["enabled"] = button.IsEnabled;
+                    HudBindings.Anchor(claimed, button);
+                    options.Add(claimed);
+                    continue;
+                }
                 if (button.Reward is not SpecialCardReward reward || SpecialCard?.GetValue(reward) is not CardModel card) continue;
                 var row = RunReader.Card(card, PileType.None);
                 HudBindings.Artwork(row, () => card.Portrait);
@@ -104,7 +117,12 @@ internal static class ChoiceReaders {
             var previews = option.HoverTips.OfType<CardHoverTip>()
                 .Select(tip => RunReader.Card(tip.Card, PileType.None)).ToArray();
             if (previews.Length > 0) row["cards"] = previews;
-            if (button.Event != null) frame["eventId"] = button.Event.Id.Entry;
+            if (button.Event is { } ev) {
+                frame["eventId"] = ev.Id.Entry;
+                // The HUD panel covers the ancient's name banner, so it repeats the name and epithet.
+                frame["eventName"] = RunReader.Text(ev.Title.GetFormattedText);
+                if (ev is AncientEventModel ancient) frame["eventEpithet"] = RunReader.Text(ancient.Epithet.GetFormattedText);
+            }
             HudBindings.Anchor(row, button);
             options.Add(row);
         }

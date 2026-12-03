@@ -42,6 +42,8 @@ internal sealed class HudPurchase {
 }
 internal sealed class Presentation {
     public string Source { get; set; } = "";
+    // The provider and model alone, shown in the panel footer.
+    public string Model { get; set; } = "";
     public HudPurchase[] Purchases { get; set; } = Array.Empty<HudPurchase>();
     public string Title { get; set; } = "";
     public string Tab { get; set; } = "";

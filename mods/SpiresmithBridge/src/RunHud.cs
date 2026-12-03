@@ -16,7 +16,7 @@ internal sealed class RunHud {
     private Window? window;
     private RunHudView? view;
     private HudReply? activeReply;
-    private string screen = "", session = "", compareRows = "";
+    private string screen = "", session = "";
     private string? opened, requestClient, routeKey;
     private long requestRevision, requestNumber;
     private bool hidden, enabled, lastExternalHide;
@@ -91,7 +91,8 @@ internal sealed class RunHud {
         hud.SetStyle(font);
         string sceneTitle = screen switch {
             "combat" => L("전투","Combat"), "shop" => L("상점","Shop"), "map" => L("지도","Map"),
-            "reward" => L("카드 보상","Card reward"), "event" => L("이벤트","Event"),
+            "reward" => Str(frame,"subscreen") == "NRewardsScreen" ? L("전투 보상","Rewards") : L("카드 보상","Card reward"),
+            "event" => L("이벤트","Event"),
             "ancient" => L("고대인","Ancient"), "rest" => L("휴식","Rest site"),
             "upgrade" => L("카드 강화","Upgrade"),
             _ => Str(frame, "subscreen") switch {
@@ -124,8 +125,13 @@ internal sealed class RunHud {
             ribbon = L("대안 경로", "Alternative route");
             hero = MapOptionName(alternate, ko);
         }
-        string origin = data?.Source ?? (sceneTitle == hero ? "" : sceneTitle);
-        hud.Header(origin, ribbon, hero, path?.Name ?? (combat ? "" : data?.Summary ?? prompt), choice != null && !preview);
+        // Events name their speaker above the pick; the model moves to the footer.
+        string eventLine = string.Join(" · ", new[]{Str(frame,"eventName"), Str(frame,"eventEpithet")}.Where(s => s.Length > 0));
+        string origin = eventLine.Length > 0 ? eventLine : sceneTitle == hero ? "" : sceneTitle;
+        // Combat shows encounter statistics until a plan replaces them.
+        string note = path?.Name ?? (combat ? (status == "advice" ? "" : data?.Summary ?? "")
+            : string.IsNullOrEmpty(data?.Summary) ? prompt : data!.Summary);
+        hud.Header(origin, ribbon, hero, note, choice != null && !preview);
         var picked = choice == null ? null : options.FirstOrDefault(o => Str(o, "key") == choice);
         var energyCost = "";
         if (screen == "reward" && picked != null && Str(picked,"kind") == "card") {
@@ -142,19 +148,18 @@ internal sealed class RunHud {
             _ when combat && status == "advice" => L("연계·근거 보기","Plan & evidence"),
             _ => combat ? L("전투 상세","Combat details") : L("선택지 상세","Choice details")
         };
-        hud.Shortcuts(ko, combat && status is ("ready" or "failed"));
+        hud.Shortcuts(ko, combat && status is ("ready" or "failed"), data?.Model ?? "");
         hud.Draw.Visible = combat && run.ContainsKey("drawCount");
         hud.Draw.Text = L("뽑을 카드  ","Draw pile  ") + Str(run,"drawCount");
         string drawerTitle = sceneTitle, body = "";
         var detailRows = new List<string>();
         var evidence = new List<HudStat>();
-        var compactRows = new List<string>();
         var marks = new List<HudMarks.Mark>();
         var obstacles = new List<Control>();
         var nodes = new Dictionary<(int,int),Control>();
         foreach (var n in Rows(graph,"nodes"))
             if (Coord(n) is { } id && HudBindings.Bound(n) is { } point) nodes[id] = point;
-        BuildChoices(options, data, nodes, choice, ko, marks, obstacles, detailRows, compactRows, evidence);
+        BuildChoices(options, data, nodes, choice, ko, marks, obstacles, detailRows, evidence);
         UpdateParty(frame, advice, hud, ko, marks, ref drawerTitle, ref body);
         if (opened == Guide) {
             var sections = new List<string>{ prompt, Str(frame,"description") };
@@ -174,9 +179,11 @@ internal sealed class RunHud {
             foreach (var actor in Rows(frame, "enemies").Concat(Rows(frame, "allies")))
                 if (HudBindings.Bound(actor) is { } bound) obstacles.Add(bound);
         }
-        hud.Place(prefs?.Position,combat,obstacles);
-        hud.Marks.Set(screen,marks,obstacles,font+1,nodes,Coord(graph.GetValueOrDefault("current") as Fields),path,preview);
-        compareRows = string.Join("\n",compactRows);
+        // Ancient option controls reach under the name banner, so they never push the panel off its corner.
+        hud.Place(prefs?.Position,combat,screen == "ancient" ? new List<Control>() : obstacles);
+        // Claimed-reward buttons stack like event options, so their badges use the same corner layout.
+        string layout = screen == "reward" && Str(frame,"subscreen") == "NRewardsScreen" ? "rewards" : screen;
+        hud.Marks.Set(layout,marks,obstacles,font+1,nodes,Coord(graph.GetValueOrDefault("current") as Fields),path,preview);
         LayoutMarks(hud);
     }
     private void UpdateMetrics(RunHudView hud, Fields frame, Fields run, Fields[] options, Presentation? data, string? choice, bool ko) {
@@ -220,7 +227,7 @@ internal sealed class RunHud {
     }
 
     private void BuildChoices(Fields[] options, Presentation? data, Dictionary<(int,int),Control> nodes, string? choice,
-            bool ko, List<HudMarks.Mark> marks, List<Control> obstacles, List<string> detailRows, List<string> compactRows,
+            bool ko, List<HudMarks.Mark> marks, List<Control> obstacles, List<string> detailRows,
             List<HudStat> evidence) {
         string L(string k,string e) => ko ? k : e;
         foreach (var option in options) {
@@ -246,16 +253,15 @@ internal sealed class RunHud {
             bool skip = screen == "reward" && (Str(option,"kind") == "skip" || Str(option,"id").Equals("SKIP",StringComparison.OrdinalIgnoreCase));
             bool inBundle = screen == "shop" && data?.Purchases.Any(p => !p.Alternative && p.Keys.Contains(key)) == true;
             if (Available(option) && (picked || inBundle || caption.Length > 0 || (skip && data != null))) {
-                if (!string.IsNullOrEmpty(condition)) {
-                    if (ins?.Stats != null) caption = ins.Tier ?? "";
-                    else if (caption.EndsWith(condition,StringComparison.Ordinal)) caption = caption[..^condition.Length].TrimEnd();
-                }
+                // Older desktops append the condition to the badge; it is drawn as the note instead.
+                if (!string.IsNullOrEmpty(condition) && caption.EndsWith(condition,StringComparison.Ordinal))
+                    caption = caption[..^condition.Length].TrimEnd();
                 if (skip) caption = L("넘기기","Skip") + (caption.Length > 0 ? "  |  " + caption : "");
                 if (inBundle && !picked) caption = L("함께 구매", "Buy together") + (caption.Length > 0 ? " · " + caption : "");
-                if (picked) caption = L("★ 추천","★ Pick") + (caption.Length > 0 ? "  |  " + caption : "");
+                if (picked) caption = "★" + (caption.Length > 0 ? " " + caption : "");
                 if (caption.Length == 0) caption = name;
-                marks.Add(new(node,caption,picked || inBundle,Note:condition,Skip:skip));
-                compactRows.Add(name + "  " + caption + (string.IsNullOrEmpty(condition) ? "" : "\n" + condition));
+                marks.Add(new(node,caption,picked || inBundle,Note:condition,Skip:skip,
+                    Row:name + "  " + caption + (string.IsNullOrEmpty(condition) ? "" : "\n" + condition)));
             }
             if (opened != Guide) continue;
             string heading = (picked ? "★ " : "") + name + (!Available(option) ? L(" · 선택 불가"," · Unavailable") : "");
@@ -315,7 +321,7 @@ internal sealed class RunHud {
     }
     private void LayoutMarks(RunHudView hud) {
         hud.Marks.Layout(hud.PanelRect,hud.DrawerRect,hud.DrawerOpen);
-        hud.Compare(hud.Marks.NeedsList && !hud.DrawerOpen ? compareRows : "");
+        hud.Compare(hud.DrawerOpen ? "" : hud.Marks.ListRows);
     }
     private bool IsCurrent() {
         if (owner == null || !GodotObject.IsInstanceValid(owner) || !owner.IsVisibleInTree() || owner.GetTree().Paused) return false;

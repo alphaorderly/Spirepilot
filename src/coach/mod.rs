@@ -61,6 +61,14 @@ pub struct OptionInsight {
     pub rate_act: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lift_sample: Option<i64>,
+    /// Map nodes: share of fights of this room type that ended the run, in percent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fatal_rate: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_damage: Option<f64>,
+    /// A short statistical pointer shown on the badge, such as removal candidates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
     #[serde(default)]
     pub tier: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -114,6 +122,9 @@ pub struct CodexMeta {
     pub deck_suggestions: Vec<String>,
     #[serde(default)]
     pub encounter_risks: Vec<String>,
+    /// Statistical notes for the screen as a whole, such as potion discard candidates.
+    #[serde(default)]
+    pub notes: Vec<String>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Purchase {
@@ -184,12 +195,15 @@ pub enum CodexConnection {
 struct LiveJob {
     rev: u64,
     input: Value,
-    profile: (Profile, String),
+    /// None fetches public statistics only, for a scene without a usable AI profile.
+    profile: Option<(Profile, String)>,
     codex_key: Option<String>,
     en: bool,
 }
 enum Event {
     Live(u64, Result<Advice, String>),
+    /// Public statistics ahead of the model. `true` when no model reply follows.
+    Stats(u64, Option<Advice>, bool),
     Models(u64, Result<Vec<String>, String>),
     Test(u64, Result<(), String>),
     CodexTest(u64, Result<String, String>),
@@ -237,15 +251,25 @@ fn worker(
             };
             let deadline = Instant::now() + Duration::from_secs(7);
             codex.set_api_key(job.codex_key.clone());
-            let data = if job.input["screen"] == "combat" {
+            let combat = job.input["screen"] == "combat";
+            let model = job.profile.is_some();
+            // Combat plans use the live hand only; combat statistics come from a separate stats-only job.
+            let data = if combat && model {
                 Value::Null
             } else {
-                codex.data(http, &job.input, true, job.en, || current() && Instant::now() < deadline)
+                codex.data(http, &job.input, model, job.en, || current() && Instant::now() < deadline)
             };
             if !current() {
                 continue;
             }
-            let (profile, secret) = &job.profile;
+            // Statistics arrive in well under the model's latency, so show them first.
+            if !combat || !model {
+                let early = remote::preview(&job.input, &data, job.en);
+                let _ = tx.send(Event::Stats(job.rev, early, job.profile.is_none()));
+            }
+            let Some((profile, secret)) = &job.profile else {
+                continue;
+            };
             let answer = remote::advise(
                 http, profile, secret, &job.input, &data, job.en, &current,
             );
@@ -270,6 +294,8 @@ pub struct Coach {
     tx: Sender<Event>,
     rx: Receiver<Event>,
     due: Option<Instant>,
+    /// The job at `due` fetches public statistics only, never the model.
+    stats_only: bool,
     live_pending: bool,
     offline: bool,
     extra_jobs: usize,
@@ -305,6 +331,7 @@ impl Coach {
             tx,
             rx,
             due: None,
+            stats_only: false,
             live_pending: false,
             offline: false,
             extra_jobs: 0,
@@ -576,17 +603,23 @@ impl Coach {
             || turn.is_null()
             || (turn["ready"] == true && turn["playerTurn"] == true);
         self.current = Some(current);
-        if !is_decision
-            || !actionable
-            || !self.settings.show_guide
-            || self.offline
-            || !can_choose
-            || in_combat_menu
-        {
+        if !is_decision || !self.settings.show_guide || self.offline || in_combat_menu {
+            return;
+        }
+        let informational = items(self.current.as_ref().unwrap(), "options")
+            .iter()
+            .any(|o| o["info"] == true);
+        if !actionable || !can_choose {
+            // Claimed rewards have nothing to choose but still carry statistics.
+            if informational && !combat {
+                self.schedule_stats();
+            }
             return;
         }
         if !self.settings.ai_enabled {
             self.live_state = LiveState::NeedsSetup;
+            // Public statistics need no AI profile.
+            self.schedule_stats();
         } else if combat {
             self.live_state = if self.settings.profile(&self.settings.live_profile)
                 .is_ok_and(|p| self.profile_has_key(p))
@@ -595,14 +628,22 @@ impl Coach {
             } else {
                 LiveState::NeedsSetup
             };
+            // Encounter statistics show before the player asks for a plan.
+            self.schedule_stats();
         } else {
             self.due = Some(Instant::now() + Duration::from_millis(350));
+            self.stats_only = false;
             self.live_state = LiveState::Waiting;
         }
+    }
+    fn schedule_stats(&mut self) {
+        self.due = Some(Instant::now() + Duration::from_millis(350));
+        self.stats_only = true;
     }
     pub fn request_combat(&mut self) {
         if self.live_state == LiveState::CombatReady {
             self.due = Some(Instant::now());
+            self.stats_only = false;
             self.live_state = LiveState::Waiting;
         }
     }
@@ -627,20 +668,30 @@ impl Coach {
             let Some(input) = self.current.as_ref() else {
                 return;
             };
-            match self.credentials(&self.settings.live_profile) {
-                Ok(profile) => {
-                    self.live_pending = self.queue.submit(LiveJob {
-                        rev: self.rev.load(Ordering::Acquire),
-                        input: input.clone(),
-                        profile,
-                        codex_key: self.codex_request_key("").ok().flatten(),
-                        en: self.settings.language == "en",
-                    });
-                    if !self.live_pending {
-                        self.live_state = LiveState::Failed("AI worker unavailable".into());
-                    }
+            if self.offline {
+                return;
+            }
+            let profile = if self.settings.ai_enabled && !self.stats_only {
+                self.credentials(&self.settings.live_profile).ok()
+            } else {
+                None
+            };
+            if profile.is_none() && !self.stats_only {
+                self.live_state = LiveState::NeedsSetup;
+                if s(input, "screen") == "combat" {
+                    return;
                 }
-                Err(_) => self.live_state = LiveState::NeedsSetup,
+            }
+            let model = profile.is_some();
+            self.live_pending = self.queue.submit(LiveJob {
+                rev: self.rev.load(Ordering::Acquire),
+                input: input.clone(),
+                profile,
+                codex_key: self.codex_request_key("").ok().flatten(),
+                en: self.settings.language == "en",
+            });
+            if !self.live_pending && model {
+                self.live_state = LiveState::Failed("AI worker unavailable".into());
             }
         }
     }
@@ -656,9 +707,19 @@ impl Coach {
                         self.advice = Some(a);
                     }
                     Err(e) => {
-                        self.advice = None;
+                        // Keep the statistics preview: it is still true without the model.
+                        self.advice = self.advice.take().filter(|a| a.choice.is_none() && a.combat_plan.is_none());
                         self.live_state = LiveState::Failed(e);
                     }
+                }
+            }
+            Event::Stats(r, preview, last) if r == current_rev => {
+                // A model request queued meanwhile for this scene keeps the worker busy.
+                if last && self.live_state != LiveState::Waiting {
+                    self.live_pending = false;
+                }
+                if self.advice.is_none() {
+                    self.advice = preview;
                 }
             }
             Event::Models(version, result) => {
@@ -760,9 +821,49 @@ mod tests {
         coach.poll();
         assert_eq!(coach.live_state, LiveState::NeedsSetup);
         assert!(coach.advice.is_none());
-        assert!(!coach.busy());
+        // Public statistics are still scheduled without an AI profile.
+        assert!(coach.busy());
         drop(coach);
         assert!(!dir.path().join("native-history-v1.json").exists());
+    }
+
+    #[test]
+    fn statistics_preview_shows_before_the_model_and_survives_its_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut coach = Coach::open(dir.path().to_owned());
+        let input = json!({"screen":"ancient","options":[
+            {"key":"boots","id":"boots","name":"Boots","kind":"event"},
+            {"key":"oyster","id":"oyster","name":"Oyster","kind":"event"},
+            {"key":"","name":"Unkeyed"}]});
+        let stats = json!({"boots":{"rate":25.0,"winPct":18.2,"lift":-5.5,"count":4,"liftSample":7805},
+            "_meta":{"appliedScope":"solo"}});
+        let early = remote::preview(&input, &stats, false).unwrap();
+        assert_eq!(early.choice, None);
+        assert_eq!(early.insights.len(), 1);
+        assert_eq!(early.insights[0].lift_sample, Some(7805));
+        assert_eq!(early.meta.as_ref().unwrap().applied_scope, "solo");
+        assert!(remote::preview(&input, &json!({}), false).is_none());
+
+        let rev = coach.rev.load(Ordering::Acquire);
+        coach.live_state = LiveState::Waiting;
+        coach.live_pending = true;
+        coach.handle(Event::Stats(rev + 1, Some(early.clone()), false));
+        assert!(coach.advice.is_none(), "an obsolete scene's statistics are ignored");
+        coach.handle(Event::Stats(rev, Some(early.clone()), false));
+        assert_eq!(coach.advice.as_ref().unwrap().insights.len(), 1);
+        assert!(coach.live_pending, "the model reply is still pending");
+        assert_eq!(coach.live_state, LiveState::Waiting);
+
+        coach.handle(Event::Live(rev, Err("timeout".into())));
+        assert!(matches!(coach.live_state, LiveState::Failed(_)));
+        assert_eq!(coach.advice.as_ref().unwrap().insights.len(), 1);
+
+        let picked = Advice { choice: Some("oyster".into()), ..early.clone() };
+        coach.advice = None;
+        coach.handle(Event::Live(rev, Ok(picked)));
+        coach.handle(Event::Stats(rev, Some(early), true));
+        assert_eq!(coach.advice.as_ref().unwrap().choice.as_deref(), Some("oyster"));
+        assert!(!coach.live_pending);
     }
 
     #[test]
@@ -1005,7 +1106,8 @@ mod tests {
         for energy in [3, 2, 1] {
             frame["run"]["energy"] = json!(energy);
             coach.update(&frame);
-            assert!(coach.due.is_none());
+            // Only encounter statistics are scheduled; the model waits for a request.
+            assert!(coach.due.is_none() || coach.stats_only);
             assert!(!coach.live_pending);
         }
     }
@@ -1127,7 +1229,9 @@ mod tests {
         finish_live(&mut coach);
         assert_eq!(coach.live_state, LiveState::NeedsSetup);
         assert_eq!(calls.load(Ordering::SeqCst), 0);
-        assert_eq!(stats_calls.load(Ordering::SeqCst), 0);
+        // Without a usable AI profile the scene still fetches public statistics, never the model.
+        let public_only = stats_calls.load(Ordering::SeqCst);
+        assert!(public_only > 0);
         let profile = coach
             .settings
             .profile(&coach.settings.live_profile)
@@ -1138,14 +1242,13 @@ mod tests {
         finish_live(&mut coach);
         assert!(coach.advice.is_none());
         assert_eq!(calls.load(Ordering::SeqCst), 0);
-        assert_eq!(stats_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(stats_calls.load(Ordering::SeqCst), public_only);
 
         coach.set_offline(false);
         assert_eq!(coach.live_state, LiveState::Waiting);
         finish_live(&mut coach);
         let accepted = coach.advice.clone().unwrap();
         assert_eq!(accepted.choice.as_deref(), Some("strike"));
-        assert!(stats_calls.load(Ordering::SeqCst) > 0);
         let old_rev = coach.rev.load(Ordering::Acquire);
         frame["turn"] = json!(2);
         coach.update(&frame);
@@ -1159,14 +1262,15 @@ mod tests {
         coach.update(&frame);
         finish_live(&mut coach);
         assert!(matches!(&coach.live_state, LiveState::Failed(e) if e == "HTTP 401"));
-        assert!(coach.advice.is_none());
+        // A failed model keeps only the statistics preview, never a stale pick.
+        assert!(coach.advice.as_ref().is_none_or(|a| a.choice.is_none() && a.detail.is_empty()));
         let old_rev = coach.rev.load(Ordering::Acquire);
         let mut disabled = coach.settings.clone();
         disabled.ai_enabled = false;
         coach.apply_settings(disabled, &profile.id, None).unwrap();
         coach.handle(Event::Live(old_rev, Ok(accepted)));
         finish_live(&mut coach);
-        assert!(coach.advice.is_none());
+        assert!(coach.advice.as_ref().is_none_or(|a| a.choice.is_none() && a.detail.is_empty()));
         assert_eq!(calls.load(Ordering::SeqCst), 3);
     }
 
@@ -1652,6 +1756,68 @@ mod tests {
     }
 
     #[test]
+    fn map_reward_and_deck_screens_carry_preview_statistics() {
+        let base = spawn_mock(move |_, target, _, _| {
+            let body = if target.starts_with("/api/runs/encounter-stats") {
+                json!({"encounters":[
+                    {"encounter_id":"E1","room_type":"elite","total":100,"fatal":10,"avg_damage":20.0},
+                    {"encounter_id":"E2","room_type":"elite","total":300,"fatal":10,"avg_damage":10.0},
+                    {"encounter_id":"M1","room_type":"monster","total":1000,"fatal":5,"avg_damage":6.0},
+                    {"encounter_id":"OTHER_BOSS","room_type":"boss","total":500,"fatal":250,"avg_damage":40.0}]})
+            } else if target.starts_with("/api/runs/metrics/relics") {
+                json!({"rows":[{"id":"ANCHOR","win_rate":33.0,"lift":1.5,"lift_n":900}]})
+            } else if target.starts_with("/api/runs/metrics/potions") {
+                json!({"rows":[{"id":"FIRE_POTION","lift":2.0,"lift_n":900},{"id":"BLOCK_POTION","lift":-1.0,"lift_n":900},
+                    {"id":"SWIFT_POTION","win_rate":30.0,"lift":0.5,"lift_n":900}]})
+            } else if target.starts_with("/api/runs/metrics/cards") {
+                json!({"rows":[{"id":"STRIKE","lift":-4.0,"lift_n":500},{"id":"DEFEND","lift":-2.0,"lift_n":500},
+                    {"id":"CINDER","lift":3.0,"lift_n":500}]})
+            } else if target.starts_with("/api/runs/deck-advisor") {
+                json!({"available":true,"items":[{"id":"CINDER","name":"잿불","support":41.0}]})
+            } else {
+                return (404, "", "{}".into());
+            };
+            (200, "", body.to_string())
+        });
+        let http = remote::client().unwrap();
+        let mut codex = remote::Codex::with_base_url(base);
+        let deck = json!([{"id":"STRIKE","name":"타격"},{"id":"DEFEND","name":"수비"},{"id":"CINDER","name":"잿불"}]);
+        let run = json!({"character":"IRONCLAD","act":1,"bossId":"THE_BOSS","deck":deck,"relics":[],
+            "potionCapacity":2,"potions":[{"id":"FIRE_POTION","name":"화염"},{"id":"BLOCK_POTION","name":"방어"}]});
+
+        // Map nodes pool their room type in this act; other bosses stay out of the boss pool.
+        let map = json!({"screen":"map","run":run,"options":[
+            {"key":"0,1","mapKind":"Elite"},{"key":"1,1","mapKind":"Monster"},{"key":"2,1","mapKind":"RestSite"}]});
+        let stats = codex.data(&http, &map, false, false, || true);
+        assert_eq!(stats["0,1"]["fatalPct"], 5.0);
+        assert_eq!(stats["0,1"]["avgDamage"], 12.5);
+        assert_eq!(stats["0,1"]["count"], 400);
+        assert!(stats["2,1"].is_null());
+        let early = remote::preview(&map, &stats, false).unwrap();
+        assert_eq!(early.insights.len(), 2);
+        assert_eq!(early.meta.unwrap().deck_suggestions, ["잿불 (41%)"]);
+
+        // Claimed rewards carry run outcomes; a full potion belt ranks discard candidates.
+        let reward = json!({"screen":"reward","run":run,"options":[
+            {"key":"reward:0:ANCHOR","id":"ANCHOR","kind":"relic","info":true},
+            {"key":"reward:1:SWIFT_POTION","id":"SWIFT_POTION","kind":"potion","info":true}]});
+        let stats = codex.data(&http, &reward, false, false, || true);
+        assert_eq!(stats["reward:0:ANCHOR"]["lift"], 1.5);
+        assert_eq!(stats["reward:1:SWIFT_POTION"]["winPct"], 30.0);
+        let early = remote::preview(&reward, &stats, false).unwrap();
+        assert!(early.detail.contains("방어 -1.0 · 화염 +2.0"), "{}", early.detail);
+        assert!(!decision::legal(&reward["options"][0], &run, "reward"));
+
+        // Removal points at the deck's weakest cards; upgrades show each card's win delta.
+        let shop = json!({"screen":"shop","run":run,"options":[{"key":"REMOVE","id":"REMOVE","kind":"remove"}]});
+        let stats = codex.data(&http, &shop, false, false, || true);
+        assert_eq!(stats["REMOVE"]["hint"], "제거 후보 타격, 수비");
+        let upgrade = json!({"screen":"upgrade","run":run,"options":[{"key":"upgrade:0:CINDER","id":"CINDER","kind":"card"}]});
+        let stats = codex.data(&http, &upgrade, false, false, || true);
+        assert_eq!(stats["upgrade:0:CINDER"]["lift"], 3.0);
+    }
+
+    #[test]
     fn shop_event_rest_and_combat_connect_to_codex_endpoints() {
         let saw_plural_pairings = Arc::new(AtomicBool::new(false));
         let sp = saw_plural_pairings.clone();
@@ -1762,6 +1928,10 @@ mod tests {
             "enemies":[{"id":"SLUDGE_SPINNER:1","modelId":"SLUDGE_SPINNER","name":"오물팽이","hp":39,"maxHp":39,"hittable":true,"damage":8,"hits":1,"intent":"Attack"}]
         }));
         let combat_stats = codex.data(&http, &combat, false, false, || true);
+        // The panel shows the encounter's danger before any plan is requested.
+        let early = remote::preview(&combat, &combat_stats, false).unwrap();
+        assert!(early.detail.contains("SLUDGE_SPINNER_WEAK"), "{}", early.detail);
+        assert!(early.choice.is_none() && early.combat_plan.is_none());
         assert!(items(&combat_stats["_meta"], "encounterRisks")
             .iter()
             .any(|v| v
