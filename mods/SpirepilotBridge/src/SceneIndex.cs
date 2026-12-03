@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Godot;
 
-namespace SpiresmithBridge;
+namespace SpirepilotBridge;
 
 // Register only controls used by a reader; sample-time lookups never walk the full game tree.
 internal sealed class SceneIndex : IDisposable {

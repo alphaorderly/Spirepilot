@@ -8,7 +8,7 @@ mod game;
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("Spiresmith: {error}");
+        eprintln!("Spirepilot: {error}");
         std::process::exit(1);
     }
 }
@@ -28,9 +28,9 @@ fn run() -> Result<(), String> {
             "--replay" if args.len() == 2 => {
                 let path = std::fs::canonicalize(&args[1]).map_err(|e| e.to_string())?;
                 bridge::read_snapshot(&path)?;
-                std::env::set_var("SPIRESMITH_REPLAY_FILE", path);
+                std::env::set_var("SPIREPILOT_REPLAY_FILE", path);
             }
-            _ => return Err("Usage: spiresmith [--install-bridge | --diagnose | --replay SNAPSHOT.json]".into()),
+            _ => return Err("Usage: spirepilot [--install-bridge | --diagnose | --replay SNAPSHOT.json]".into()),
         }
     }
     desktop::run().map_err(|e| e.to_string())

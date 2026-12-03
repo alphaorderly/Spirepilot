@@ -35,7 +35,7 @@ pub fn run() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
         viewport: ViewportBuilder::default()
-            .with_title("Spiresmith")
+            .with_title("Spirepilot")
             .with_inner_size([1000., 700.])
             .with_min_inner_size([720., 500.])
             .with_icon(theme::icon()),
@@ -43,7 +43,7 @@ pub fn run() -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "Spiresmith",
+        "Spirepilot",
         options,
         Box::new(|cc| Ok(Box::new(Desktop::new(&cc.egui_ctx)))),
     )
@@ -161,8 +161,12 @@ struct Desktop {
 impl Desktop {
     fn new(ctx: &egui::Context) -> Self {
         theme::setup(ctx);
-        let replay = std::env::var_os("SPIRESMITH_REPLAY_FILE").is_some();
-        let smoke = std::env::var_os("SPIRESMITH_SMOKE").is_some();
+        let replay = std::env::var_os("SPIREPILOT_REPLAY_FILE")
+            .or_else(|| std::env::var_os("SPIRESMITH_REPLAY_FILE"))
+            .is_some();
+        let smoke = std::env::var_os("SPIREPILOT_SMOKE")
+            .or_else(|| std::env::var_os("SPIRESMITH_SMOKE"))
+            .is_some();
         let sandbox = if replay || smoke {
             tempfile::tempdir().ok()
         } else {
@@ -246,14 +250,14 @@ impl Desktop {
             .resizable(false)
             .frame(Frame::new().fill(SIDEBAR).inner_margin(Margin::symmetric(14, 16)))
             .show(ctx, |ui| {
-                // Brand header with forged-gold Spire + Anvil emblem
+                // Brand header with Guiding Card emblem
                 ui.horizontal(|ui| {
                     let (emblem_rect, _) =
                         ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
                     paint_brand_emblem(ui.painter(), emblem_rect);
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new("SPIRESMITH")
+                        RichText::new("SPIREPILOT")
                             .font(bold_font(18.5))
                             .color(GOLD),
                     );
@@ -576,7 +580,9 @@ impl eframe::App for Desktop {
                 && (!self.replay || self.rendered_reward_options > 0))
                 || waited > Duration::from_secs(8)
             {
-                if let Some(path) = std::env::var_os("SPIRESMITH_SMOKE_REPORT") {
+                if let Some(path) = std::env::var_os("SPIREPILOT_SMOKE_REPORT")
+                    .or_else(|| std::env::var_os("SPIRESMITH_SMOKE_REPORT"))
+                {
                     let korean_font = ctx
                         .fonts(|f| f.has_glyphs(&egui::FontId::proportional(14.), "게임설정추천"));
                     let report = serde_json::json!({"frames": self.frames,

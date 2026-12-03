@@ -404,32 +404,85 @@ pub fn ui_nav_item(ui: &mut Ui, label: &str, selected: bool) -> Response {
     resp
 }
 
-/// Minimal forged-gold Spire + Anvil emblem for the sidebar header.
+/// Guiding Card brand emblem matching the Spirepilot app icon (tilted cards + 4-point star).
 pub fn paint_brand_emblem(painter: &Painter, rect: Rect) {
-    let cx = rect.center().x;
     let w = rect.width();
     let h = rect.height();
-    // Spire triangle above anvil
-    let spire = vec![
-        pos2(cx, rect.top() + h * 0.08),
-        pos2(cx + w * 0.22, rect.top() + h * 0.52),
-        pos2(cx - w * 0.22, rect.top() + h * 0.52),
-    ];
-    painter.add(Shape::convex_polygon(spire, GOLD, Stroke::NONE));
-    // Anvil top bar
-    let anvil_top = vec![
-        pos2(rect.left() + w * 0.12, rect.top() + h * 0.56),
-        pos2(rect.right() - w * 0.10, rect.top() + h * 0.56),
-        pos2(rect.right() - w * 0.20, rect.top() + h * 0.72),
-        pos2(rect.left() + w * 0.24, rect.top() + h * 0.72),
-    ];
-    painter.add(Shape::convex_polygon(anvil_top, GOLD, Stroke::NONE));
-    // Anvil base
-    let base = Rect::from_min_max(
-        pos2(cx - w * 0.24, rect.top() + h * 0.78),
-        pos2(cx + w * 0.24, rect.top() + h * 0.90),
+    let center = rect.center();
+    let bg_teal = Color32::from_rgb(5, 41, 39);
+    let card_teal = Color32::from_rgb(13, 94, 85);
+    let card_mint = Color32::from_rgb(122, 210, 176);
+    let card_cream = Color32::from_rgb(252, 224, 166);
+    let rim_teal = Color32::from_rgb(38, 108, 96);
+
+    // Rounded deep-teal squircle container
+    painter.rect(
+        rect,
+        egui::CornerRadius::same((w * 0.22).round() as u8),
+        bg_teal,
+        Stroke::new(1.0_f32, rim_teal),
+        egui::StrokeKind::Inside,
     );
-    painter.rect_filled(base, 1.5, GOLD_DIM);
+
+    let rot = |origin: Pos2, dx: f32, dy: f32, angle: f32| -> Pos2 {
+        let (s, c) = angle.sin_cos();
+        pos2(origin.x + dx * c - dy * s, origin.y + dx * s + dy * c)
+    };
+    let card_poly = |origin: Pos2, hw: f32, hh: f32, ch: f32, angle: f32| -> Vec<Pos2> {
+        let pts = [
+            (-hw + ch, -hh),
+            (hw - ch, -hh),
+            (hw, -hh + ch),
+            (hw, hh - ch),
+            (hw - ch, hh),
+            (-hw + ch, hh),
+            (-hw, hh - ch),
+            (-hw, -hh + ch),
+        ];
+        pts.into_iter().map(|(x, y)| rot(origin, x, y, angle)).collect()
+    };
+
+    // Back card (tilted counter-clockwise, teal fill + mint border)
+    let back_angle = -0.25_f32;
+    let back_center = pos2(center.x - w * 0.10, center.y - h * 0.03);
+    let back_pts = card_poly(back_center, w * 0.20, h * 0.27, w * 0.035, back_angle);
+    painter.add(Shape::convex_polygon(
+        back_pts,
+        card_teal,
+        Stroke::new((w * 0.055).max(1.2), card_mint),
+    ));
+
+    // Subtle dark-teal separator shadow behind front card
+    let front_angle = 0.21_f32;
+    let front_center = pos2(center.x + w * 0.08, center.y + h * 0.04);
+    let shadow_pts = card_poly(
+        pos2(front_center.x - w * 0.045, front_center.y - h * 0.01),
+        w * 0.22,
+        h * 0.295,
+        w * 0.04,
+        front_angle,
+    );
+    painter.add(Shape::convex_polygon(shadow_pts, bg_teal, Stroke::NONE));
+
+    // Front card (tilted clockwise, warm parchment cream)
+    let front_pts = card_poly(front_center, w * 0.22, h * 0.295, w * 0.04, front_angle);
+    painter.add(Shape::convex_polygon(front_pts, card_cream, Stroke::NONE));
+
+    // 4-point guiding star (two overlapping convex diamonds aligned with front card)
+    let v_star = vec![
+        rot(front_center, 0.0, -h * 0.20, front_angle),
+        rot(front_center, w * 0.05, 0.0, front_angle),
+        rot(front_center, 0.0, h * 0.20, front_angle),
+        rot(front_center, -w * 0.05, 0.0, front_angle),
+    ];
+    let h_star = vec![
+        rot(front_center, 0.0, -h * 0.045, front_angle),
+        rot(front_center, w * 0.145, 0.0, front_angle),
+        rot(front_center, 0.0, h * 0.045, front_angle),
+        rot(front_center, -w * 0.145, 0.0, front_angle),
+    ];
+    painter.add(Shape::convex_polygon(v_star, bg_teal, Stroke::NONE));
+    painter.add(Shape::convex_polygon(h_star, bg_teal, Stroke::NONE));
 }
 
 pub fn format_pct(v: f64) -> String {

@@ -1,7 +1,7 @@
 using System;
 using Godot;
 
-namespace SpiresmithBridge;
+namespace SpirepilotBridge;
 
 // Instant, readable, STS2-styled floating tooltip for relics and powers.
 // Anchored cleanly outside the hovered dock/strip so the mouse cursor never obscures the text.

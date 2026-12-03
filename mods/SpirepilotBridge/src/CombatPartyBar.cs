@@ -10,7 +10,7 @@ using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Platform;
 using MegaCrit.Sts2.Core.Runs;
 
-namespace SpiresmithBridge;
+namespace SpirepilotBridge;
 
 // Ultra-compact top-right multiplayer ally strip in STS2 deep-teal/ink style:
 // Row 1: [CharIcon+✓] Name  ♥HP/Max  🛡Block  ⚡E/Max  ★Stars
@@ -79,7 +79,7 @@ internal sealed class CombatPartyBar : IDisposable {
             wrap.AddChild(Cost);
             Box.AddChild(wrap);
 
-            Box.MouseEntered += () => { if (Card != null) preview.Show(Card, PileType.Hand, Box, false, Ko); };
+            Box.MouseEntered += () => { if (Card != null) preview.Show(Card, PileType.Hand, Box, CardHoverPreview.Placement.Below, Ko); };
             Box.MouseExited += () => { if (Card != null) preview.Hide(Card); };
         }
     }

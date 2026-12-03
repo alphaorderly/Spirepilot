@@ -165,6 +165,11 @@ pub fn legal(v: &Value, run: &Value, screen: &str) -> bool {
                 return false;
             }
         }
+        if let (Some(stars), Some(star_cost)) = (number(run, "stars"), number(v, "starCost")) {
+            if star_cost > stars {
+                return false;
+            }
+        }
     }
     true
 }
@@ -192,9 +197,15 @@ const ITEM_FIELDS: &[&str] = &[
     "amount",
     "cost",
     "energyCost",
+    "starCost",
+    "starCostX",
     "onSale",
     "costsX",
     "costX",
+    "keywords",
+    "usage",
+    "count",
+    "ready",
     "upgrade",
     "upgradeable",
     "enchantmentAmount",
@@ -304,7 +315,7 @@ pub fn semantic(frame: &Value) -> Value {
             "playerId",
         ],
     );
-    for f in ["deck", "relics", "potions", "hand", "powers"] {
+    for f in ["deck", "relics", "potions", "hand", "powers", "drawPile"] {
         if let Some(a) = r[f].as_array() {
             run[f] = a
                 .iter()

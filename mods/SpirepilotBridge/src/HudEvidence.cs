@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using Godot;
 
-namespace SpiresmithBridge;
+namespace SpirepilotBridge;
 
 // Rows are kept alive across bridge samples so scrolling and focus remain stable.
 internal sealed class HudEvidence {

@@ -8,14 +8,15 @@ using Godot;
 using MegaCrit.Sts2.Core.Modding;
 using Environment = System.Environment;
 
-namespace SpiresmithBridge;
+namespace SpirepilotBridge;
 
 public sealed class Fields : Dictionary<string, object?> { }
 
 // Disk work and JSON conversion always run off the Godot thread. Frames contain only copied CLR data.
 internal sealed class Publisher : IDisposable {
-    private readonly string directory = Environment.GetEnvironmentVariable("SPIRESMITH_BRIDGE_DIR")
-        ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".spiresmith");
+    private readonly string directory = Environment.GetEnvironmentVariable("SPIREPILOT_BRIDGE_DIR")
+        ?? Environment.GetEnvironmentVariable("SPIRESMITH_BRIDGE_DIR")
+        ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".spirepilot");
     public readonly HudChannel Hud = new();
     private readonly object gate = new();
     private readonly Thread worker;
@@ -24,7 +25,7 @@ internal sealed class Publisher : IDisposable {
     private long sequence;
 
     public Publisher() {
-        worker = new Thread(WriteLoop) { Name = "Spiresmith snapshot writer", IsBackground = true };
+        worker = new Thread(WriteLoop) { Name = "Spirepilot snapshot writer", IsBackground = true };
         worker.Start();
     }
 
@@ -106,7 +107,7 @@ public static class Bridge {
         scene = new SceneIndex(tree);
         tree.ProcessFrame += OnFrame;
         tree.Root.TreeExiting += Close;
-        GD.Print("[Spiresmith] Run HUD and bridge ready (" + gameVersion + ")");
+        GD.Print("[Spirepilot] Run HUD and bridge ready (" + gameVersion + ")");
     }
 
     private static void Close() {
@@ -132,7 +133,7 @@ public static class Bridge {
             retryAt.Remove(name);
             return true;
         } catch (Exception e) {
-            if (!retryAt.ContainsKey(name)) GD.PrintErr($"[Spiresmith] {name} reader: {e.GetType().Name}: {e.Message}");
+            if (!retryAt.ContainsKey(name)) GD.PrintErr($"[Spirepilot] {name} reader: {e.GetType().Name}: {e.Message}");
             retryAt[name] = now + 3000;
             return false;
         }

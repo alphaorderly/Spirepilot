@@ -5,7 +5,7 @@ using System.Text.RegularExpressions;
 using Godot;
 using MegaCrit.Sts2.Core.Nodes.Combat;
 
-namespace SpiresmithBridge;
+namespace SpirepilotBridge;
 
 // Store game controls only on the game thread. Reproject on draw, including
 // while cards tween or the map scrolls between the bridge's semantic samples.
@@ -20,9 +20,12 @@ internal sealed class HudMarks {
 
     private readonly Control layer = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
     private readonly List<PlacedBadge> badges = new();
-    private readonly List<(Rect2 Card, string Label, bool Active, bool EndTurn)> combatCards = new();
+    private readonly List<(Rect2 Card, string Label, bool Active, string Kind)> combatCards = new();
     private Rect2? combatTarget;
     private (Vector2 Start, Vector2 End)? combatArc;
+    private Rect2? previewTarget;
+    private (Vector2 Start, Vector2 End)? previewArc;
+    private Rect2? guardEndTurn;
     private readonly List<(Vector2 From, Vector2 To, float Width)> lines = new();
     private List<Mark> marks = new();
     private List<Control> obstacles = new();
@@ -143,7 +146,8 @@ internal sealed class HudMarks {
 
     public void Layout(Rect2 panel, Rect2 drawer, bool details) {
         if (marks.Count == 0 && route == null && badges.Count == 0 && combatCards.Count == 0 && combatTarget == null
-            && combatArc == null && lines.Count == 0 && ring == null) {
+            && combatArc == null && previewTarget == null && previewArc == null && guardEndTurn == null
+            && lines.Count == 0 && ring == null) {
             ListRows = "";
             dirty = false;
             return;
@@ -152,7 +156,9 @@ internal sealed class HudMarks {
         if (!dirty && layoutHash == lastLayoutHash) return;
         lastLayoutHash = layoutHash;
         dirty = false;
-        badges.Clear(); combatCards.Clear(); combatTarget = null; combatArc = null; lines.Clear(); ring = null;
+        badges.Clear(); combatCards.Clear(); combatTarget = null; combatArc = null;
+        previewTarget = null; previewArc = null; guardEndTurn = null;
+        lines.Clear(); ring = null;
         var unplaced = new List<string>();
         var area = new Rect2(Vector2.Zero, layer.Size).Grow(-4);
         if (screen == "combat") {
@@ -305,27 +311,53 @@ internal sealed class HudMarks {
 
     private void LayoutCombat(Rect2 area) {
         Rect2? activeCard = null;
-        bool activeIsEndTurn = false;
+        string activeKind = "";
+        Rect2? previewCard = null;
+        string previewKind = "";
         foreach (var mark in marks) {
             var hit = Bounds(mark.Node);
             if (hit == null || !hit.Value.Intersects(area)) continue;
+            if (mark.Note == "PREVIEW_TARGET") {
+                previewTarget = hit.Value;
+                continue;
+            }
+            if (mark.Note == "PREVIEW_CARD") {
+                previewCard = hit.Value;
+                previewKind = mark.Text;
+                continue;
+            }
+            if (mark.Note == "GUARD") {
+                guardEndTurn = hit.Value;
+                continue;
+            }
             if (mark.Target) {
                 combatTarget = hit.Value;
                 continue;
             }
-            bool isEndTurn = mark.Note == "END_TURN";
-            combatCards.Add((hit.Value, mark.Text, mark.Selected, isEndTurn));
+            string kind = mark.Note ?? "";
+            combatCards.Add((hit.Value, mark.Text, mark.Selected, kind));
             if (mark.Selected) {
                 activeCard = hit.Value;
-                activeIsEndTurn = isEndTurn;
+                activeKind = kind;
             }
         }
-        if (activeCard is Rect2 card && !activeIsEndTurn && combatTarget is Rect2 target && !IsDraggingCard()) {
-            var start = new Vector2(card.GetCenter().X, Math.Max(area.Position.Y + 18f, card.Position.Y - 72f));
+        if (activeCard is Rect2 card && activeKind != "END_TURN" && combatTarget is Rect2 target && !IsDraggingCard()) {
+            var start = activeKind == "POTION"
+                ? new Vector2(card.GetCenter().X, Math.Min(area.End.Y - 18f, card.End.Y + 26f))
+                : new Vector2(card.GetCenter().X, Math.Max(area.Position.Y + 18f, card.Position.Y - 72f));
             var end = new Vector2(target.GetCenter().X, target.GetCenter().Y);
             var dir = (end - start).Normalized();
             var radius = Math.Min(target.Size.X, target.Size.Y) * 0.42f;
             combatArc = (start, end - dir * Math.Clamp(radius, 24f, 62f));
+        }
+        if (previewCard is Rect2 pCard && previewTarget is Rect2 pTarget && !IsDraggingCard()) {
+            var start = previewKind == "POTION"
+                ? new Vector2(pCard.GetCenter().X, Math.Min(area.End.Y - 18f, pCard.End.Y + 26f))
+                : new Vector2(pCard.GetCenter().X, Math.Max(area.Position.Y + 18f, pCard.Position.Y - 72f));
+            var end = new Vector2(pTarget.GetCenter().X, pTarget.GetCenter().Y);
+            var dir = (end - start).Normalized();
+            var radius = Math.Min(pTarget.Size.X, pTarget.Size.Y) * 0.42f;
+            previewArc = (start, end - dir * Math.Clamp(radius, 24f, 62f));
         }
     }
 
@@ -346,7 +378,50 @@ internal sealed class HudMarks {
         }
     }
 
+    private void PaintArc((Vector2 Start, Vector2 End) arc, Color lineColor, Color tipColor) {
+        var p0 = arc.Start;
+        var p2 = arc.End;
+        var mid = (p0 + p2) * 0.5f;
+        float lift = Math.Clamp(p0.DistanceTo(p2) * 0.24f, 55f, 160f);
+        var p1 = new Vector2(mid.X, Math.Min(p0.Y, p2.Y) - lift);
+        const int segments = 24;
+        var dashShadow = new Color(0f, 0f, 0f, 0.42f);
+        Vector2 Quad(float u) {
+            float inv = 1f - u;
+            return inv * inv * p0 + 2f * inv * u * p1 + u * u * p2;
+        }
+        for (int i = 0; i < segments; i += 2) {
+            var a = Quad(i / (float)segments);
+            var b = Quad(Math.Min(1f, (i + 1.15f) / segments));
+            layer.DrawLine(a, b, dashShadow, 4.5f, true);
+            layer.DrawLine(a, b, lineColor, 2.2f, true);
+        }
+        var tipDir = (p2 - Quad(0.92f)).Normalized();
+        var perp = new Vector2(-tipDir.Y, tipDir.X);
+        var tip = p2 + tipDir * 4f;
+        var leftWing = tip - tipDir * 13f + perp * 7f;
+        var rightWing = tip - tipDir * 13f - perp * 7f;
+        layer.DrawColoredPolygon(new[] { tip + tipDir * 1.5f, leftWing - tipDir * 1.5f, rightWing - tipDir * 1.5f }, dashShadow);
+        layer.DrawColoredPolygon(new[] { tip, leftWing, rightWing }, tipColor);
+    }
+
     private void PaintCombat() {
+        if (guardEndTurn is Rect2 g) {
+            var amber = new Color("#e8a545cc");
+            var halo = g.Grow(4f);
+            layer.DrawRect(halo, new Color(0f, 0f, 0f, 0.52f), false, 4f);
+            layer.DrawRect(halo, amber, false, 2f);
+        }
+
+        if (previewTarget is Rect2 pt) {
+            var cyan = HudStyle.Skill.Lightened(.18f);
+            DrawCornerBrackets(pt, cyan, 6f);
+        }
+        if (previewArc is { } pArc) {
+            var cyan = HudStyle.Skill.Lightened(.18f);
+            PaintArc(pArc, new Color(cyan.R, cyan.G, cyan.B, 0.72f), cyan.Lightened(.12f));
+        }
+
         if (combatTarget is Rect2 t) {
             var gold = HudStyle.Gold.Lightened(.12f);
             DrawCornerBrackets(t, gold, 7f);
@@ -362,39 +437,17 @@ internal sealed class HudMarks {
         }
 
         if (combatArc is { } arc) {
-            var p0 = arc.Start;
-            var p2 = arc.End;
-            var mid = (p0 + p2) * 0.5f;
-            float lift = Math.Clamp(p0.DistanceTo(p2) * 0.24f, 55f, 160f);
-            var p1 = new Vector2(mid.X, Math.Min(p0.Y, p2.Y) - lift);
-            const int segments = 24;
-            var dashShadow = new Color(0f, 0f, 0f, 0.42f);
-            var dashGold = new Color(HudStyle.Gold.R, HudStyle.Gold.G, HudStyle.Gold.B, 0.68f);
-            Vector2 Quad(float u) {
-                float inv = 1f - u;
-                return inv * inv * p0 + 2f * inv * u * p1 + u * u * p2;
-            }
-            for (int i = 0; i < segments; i += 2) {
-                var a = Quad(i / (float)segments);
-                var b = Quad(Math.Min(1f, (i + 1.15f) / segments));
-                layer.DrawLine(a, b, dashShadow, 4.5f, true);
-                layer.DrawLine(a, b, dashGold, 2.2f, true);
-            }
-            var tipDir = (p2 - Quad(0.92f)).Normalized();
-            var perp = new Vector2(-tipDir.Y, tipDir.X);
-            var tip = p2 + tipDir * 4f;
-            var leftWing = tip - tipDir * 13f + perp * 7f;
-            var rightWing = tip - tipDir * 13f - perp * 7f;
-            layer.DrawColoredPolygon(new[] { tip + tipDir * 1.5f, leftWing - tipDir * 1.5f, rightWing - tipDir * 1.5f }, dashShadow);
-            layer.DrawColoredPolygon(new[] { tip, leftWing, rightWing }, HudStyle.Gold.Lightened(.12f));
+            PaintArc(arc, new Color(HudStyle.Gold.R, HudStyle.Gold.G, HudStyle.Gold.B, 0.68f), HudStyle.Gold.Lightened(.12f));
         }
 
-        foreach (var (card, label, active, endTurn) in combatCards) {
+        foreach (var (card, label, active, kind) in combatCards) {
+            bool endTurn = kind == "END_TURN";
+            bool potion = kind == "POTION" || card.Position.Y < 96f;
             float cx = card.GetCenter().X;
-            if (endTurn) {
+            if (endTurn || potion) {
                 var halo = card.Grow(5f);
                 layer.DrawRect(halo, new Color(0f, 0f, 0f, 0.65f), false, 4.5f);
-                layer.DrawRect(halo, HudStyle.Gold.Lightened(.12f), false, 2.2f);
+                layer.DrawRect(halo, active ? HudStyle.Gold.Lightened(.12f) : HudStyle.Gold.Darkened(.15f), false, active ? 2.2f : 1.6f);
             } else if (active) {
                 float barW = Math.Clamp(card.Size.X * 0.54f, 36f, 96f);
                 var yBar = card.Position.Y - 2f;
@@ -403,20 +456,31 @@ internal sealed class HudMarks {
             }
 
             float radius = active ? 14f : 11f;
-            float liftY = endTurn ? 22f : 56f;
-            var center = new Vector2(cx, Math.Max(radius + 6f, card.Position.Y - liftY));
+            Vector2 center;
+            if (potion) {
+                center = new Vector2(cx, card.End.Y + radius + 10f);
+            } else {
+                float liftY = endTurn ? 22f : 56f;
+                center = new Vector2(cx, Math.Max(radius + 6f, card.Position.Y - liftY));
+            }
             var fill = active ? new Color("#2b2114eb") : new Color("#14222bcc");
             var rim = active ? HudStyle.Gold.Lightened(.15f) : new Color(HudStyle.Gold.R, HudStyle.Gold.G, HudStyle.Gold.B, 0.62f);
             var ink = active ? HudStyle.Gold.Lightened(.25f) : new Color(HudStyle.Ink.R, HudStyle.Ink.G, HudStyle.Ink.B, 0.82f);
 
             if (active) {
-                var tri = new[] {
-                    center + new Vector2(-6f, radius - 1f),
-                    center + new Vector2(6f, radius - 1f),
-                    center + new Vector2(0f, radius + 9f)
-                };
+                var tri = potion
+                    ? new[] {
+                        center + new Vector2(-6f, -(radius - 1f)),
+                        center + new Vector2(6f, -(radius - 1f)),
+                        center + new Vector2(0f, -(radius + 9f))
+                    }
+                    : new[] {
+                        center + new Vector2(-6f, radius - 1f),
+                        center + new Vector2(6f, radius - 1f),
+                        center + new Vector2(0f, radius + 9f)
+                    };
                 layer.DrawColoredPolygon(new[] {
-                    tri[0] + new Vector2(-1.5f, 0), tri[1] + new Vector2(1.5f, 0), tri[2] + new Vector2(0, 2f)
+                    tri[0] + new Vector2(-1.5f, 0), tri[1] + new Vector2(1.5f, 0), tri[2] + new Vector2(0, potion ? -2f : 2f)
                 }, new Color(0, 0, 0, 0.72f));
                 layer.DrawColoredPolygon(tri, rim);
             }

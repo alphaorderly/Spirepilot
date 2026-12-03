@@ -1,4 +1,4 @@
-name: Build Spiresmith
+name: Build Spirepilot
 on:
   push:
     branches: [main]
@@ -17,9 +17,9 @@ jobs:
       matrix:
         include:
           - runner: windows-2022
-            package: Spiresmith-Windows-x64-Setup.exe
+            package: Spirepilot-Windows-x64-Setup.exe
           - runner: macos-15
-            package: Spiresmith-macOS-arm64.zip
+            package: Spirepilot-macOS-arm64.zip
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -52,7 +52,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Mesa extraction failed' }
           $gl = (Resolve-Path -LiteralPath (Join-Path $driver 'x64/opengl32.dll')).Path
           (Split-Path -Parent $gl) >> $env:GITHUB_PATH
-          "SPIRESMITH_CI_GL_DIRECTORY=$(Split-Path -Parent $gl)" >> $env:GITHUB_ENV
+          "SPIREPILOT_CI_GL_DIRECTORY=$(Split-Path -Parent $gl)" >> $env:GITHUB_ENV
           'GALLIUM_DRIVER=llvmpipe' >> $env:GITHUB_ENV
       - name: Verify packaged offline reward screen
         run: python scripts/smoke-native.py out/${{ matrix.package }}
@@ -70,7 +70,7 @@ jobs:
       contents: write
       actions: read
     concurrency:
-      group: publish-spiresmith-release
+      group: publish-spirepilot-release
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803

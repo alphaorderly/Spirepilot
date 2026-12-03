@@ -124,6 +124,29 @@ impl Preferences {
                 );
 
                 ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(tr(en, "전투 AI 요청 방식", "Combat AI trigger")).color(MUTED));
+                    for (code, ko, eng) in [
+                        ("manual", "수동 요청", "Manual"),
+                        ("danger", "위험 턴·보스전 자동", "Auto on danger / boss"),
+                        ("always", "매 턴 자동", "Auto every turn"),
+                    ] {
+                        if ui_tab_button(ui, tr(en, ko, eng), self.draft.combat_auto_mode == code)
+                            .clicked()
+                        {
+                            self.draft.combat_auto_mode = code.to_owned();
+                        }
+                    }
+                });
+                ui.checkbox(
+                    &mut self.draft.combat_auto_continue,
+                    tr(
+                        en,
+                        "드로우로 새 카드를 뽑으면 전투 플랜 자동 이어받기",
+                        "Auto-continue combat plan after drawing new cards",
+                    ),
+                );
+
+                ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(tr(en, "가이드 기준 위치", "Guide anchor")).color(MUTED));
                     for (key, ko, eng) in [
                         ("bottom-left", "좌측 하단", "Bottom-left"),
@@ -234,6 +257,7 @@ impl Preferences {
                 };
                 for (key, ko, eng) in [
                     ("R", "내 차례에 전투 연계 요청", "Request combat plan on your turn"),
+                    ("T", "전투 대안 플랜 전환", "Toggle alternative combat plan"),
                     ("G", "이번 가이드 표시 전환", "Toggle this guide"),
                     ("D", "다음 페이지 / 상세 근거 전환", "Next page / toggle details"),
                 ] {
@@ -254,8 +278,8 @@ impl Preferences {
                 ui.collapsing(
                     RichText::new(tr(
                         en,
-                        "이전 Spiresmith 설정 가져오기",
-                        "Import previous Spiresmith settings",
+                        "이전 Spiresmith / Spirepilot 설정 가져오기",
+                        "Import previous Spiresmith / Spirepilot settings",
                     ))
                     .font(bold_font(13.5))
                     .color(INK),
@@ -349,7 +373,7 @@ impl Preferences {
                     ),
                     MUTED,
                 );
-                ui_ledger_row(ui, "STORAGE", "spiresmith-keys/spire-codex.txt", MUTED);
+                ui_ledger_row(ui, "STORAGE", "spirepilot-keys/spire-codex.txt", MUTED);
                 ui.hyperlink_to(
                     tr(
                         en,
@@ -874,7 +898,7 @@ mod tests {
         let draft = render(vec![Event::Paste("sk-codex-ui-test".into())]);
         let preview = render(click(draft["Test without saving"]));
         assert!(preview.contains_key("Connection testing is unavailable in offline mode."));
-        let path = dir.path().join("spiresmith-keys/spire-codex.txt");
+        let path = dir.path().join("spirepilot-keys/spire-codex.txt");
         assert!(!path.exists());
         render(click(preview["Save key and test"]));
         let saved = render(vec![]);

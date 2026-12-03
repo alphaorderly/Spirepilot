@@ -8,13 +8,16 @@ using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Entities.Potions;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.MonsterMoves.Intents;
+using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Cards.Holders;
 using MegaCrit.Sts2.Core.Nodes.Combat;
+using MegaCrit.Sts2.Core.Nodes.Potions;
 using MegaCrit.Sts2.Core.Runs;
 
-namespace SpiresmithBridge;
+namespace SpirepilotBridge;
 
 internal static class CombatReader {
     private sealed class InstanceId {
@@ -24,9 +27,11 @@ internal static class CombatReader {
     private static readonly ConditionalWeakTable<object, InstanceId> ids = new();
     private static long Id(object value) => ids.GetValue(value, _ => new InstanceId()).Value;
     internal static string CardKey(CardModel card) => "hand:" + Id(card) + ":" + card.Id.Entry;
+    internal static string PotionKey(PotionModel potion) => "potion:" + Id(potion) + ":" + potion.Id.Entry;
     internal static string Key(Creature creature) => creature.ModelId.Entry + ":" + creature.CombatId;
-    private static bool SelectsTarget(CardModel card) =>
-        card.TargetType is TargetType.AnyEnemy or TargetType.AnyPlayer or TargetType.AnyAlly;
+    private static bool SelectsTarget(TargetType targetType) =>
+        targetType is TargetType.AnyEnemy or TargetType.AnyPlayer or TargetType.AnyAlly;
+    private static bool SelectsTarget(CardModel card) => SelectsTarget(card.TargetType);
 
     public static void Read(Fields frame, Fields run, SceneIndex scene, Player player, Func<string, Action, bool> guard) {
         var state = CombatManager.Instance.DebugOnlyGetState();
@@ -83,6 +88,36 @@ internal static class CombatReader {
         }
         run["hand"] = hand;
         var options = new List<Fields>(hand);
+        var potionHolders = new Dictionary<PotionModel, NPotionHolder>();
+        try {
+            if (NRun.Instance?.GlobalUi?.TopBar?.PotionContainer?.Holders is { } holders) {
+                foreach (var holder in holders) {
+                    if (holder != null && Godot.GodotObject.IsInstanceValid(holder) && holder.HasPotion && holder.Potion?.Model is { } pm)
+                        potionHolders[pm] = holder;
+                }
+            }
+        } catch (Exception) { }
+        foreach (var potion in player.Potions) {
+            if (potion == null) continue;
+            if (potion.Usage is not (PotionUsage.CombatOnly or PotionUsage.AnyTime)) continue;
+            var pChoice = RunReader.Potion(potion);
+            pChoice["key"] = PotionKey(potion);
+            pChoice["cost"] = 0;
+            bool selects = SelectsTarget(potion.TargetType);
+            var candidates = potion.TargetType is TargetType.AnyAlly or TargetType.AnyPlayer
+                ? state.PlayerCreatures.AsEnumerable() : state.Enemies.AsEnumerable();
+            var targets = selects
+                ? candidates.Where(e => e.IsAlive && e.IsHittable && presented.ContainsKey(e) && potion.IsValidTarget(e))
+                    .Select(Key).ToArray()
+                : Array.Empty<string>();
+            pChoice["targets"] = targets;
+            bool usable = false;
+            try { usable = potion.PassesCustomUsabilityCheck && !potion.IsQueued; } catch (Exception) { }
+            pChoice["enabled"] = pChoice["playable"] = localTurn && usable && (!selects || targets.Length > 0);
+            if (potionHolders.TryGetValue(potion, out var holder) && holder.IsVisibleInTree())
+                HudBindings.Anchor(pChoice, holder);
+            options.Add(pChoice);
+        }
         var end = scene.Visible<NEndTurnButton>("NEndTurnButton").FirstOrDefault();
         if (end != null) {
             var finish = new Fields { ["id"]="END_TURN", ["key"]="END_TURN", ["kind"]="endTurn", ["name"]=SceneIndex.VisibleText(end),
@@ -96,7 +131,18 @@ internal static class CombatReader {
         frame["enemies"] = threat;
         frame["allies"] = state.PlayerCreatures.Where(presented.ContainsKey)
             .Select(c => {
-                var ally = new Fields { ["id"] = Key(c), ["name"] = c.Name, ["hp"] = c.CurrentHp };
+                var ally = new Fields {
+                    ["id"] = Key(c), ["name"] = c.Name,
+                    ["hp"] = c.CurrentHp, ["maxHp"] = c.MaxHp, ["block"] = c.Block,
+                    ["powers"] = RunReader.Powers(c)
+                };
+                if (c.Player is { } ap) {
+                    if (ap.PlayerCombatState is { } apcs) {
+                        ally["energy"] = apcs.Energy;
+                        ally["maxEnergy"] = apcs.MaxEnergy;
+                    }
+                    try { ally["ready"] = manager.IsPlayerReadyToEndTurn(ap); } catch (Exception) { }
+                }
                 HudBindings.Anchor(ally, presented[c].Hitbox ?? presented[c]);
                 return ally;
             }).ToArray();
@@ -116,7 +162,13 @@ internal static class CombatReader {
                     ["key"] = CardKey(play.Card),
                     ["target"] = SelectsTarget(play.Card) && play.Target != null ? Key(play.Target) : ""
                 });
-            } else if (entry is PotionUsedEntry || (entry.Actor == player.Creature && entry is (CardDrawnEntry or CardDiscardedEntry))) {
+            } else if (entry is PotionUsedEntry used) {
+                if (entry.Actor != player.Creature || used.Potion == null) { interruptions++; continue; }
+                plays.Add(new Fields {
+                    ["key"] = PotionKey(used.Potion),
+                    ["target"] = SelectsTarget(used.Potion.TargetType) && used.Target != null ? Key(used.Target) : ""
+                });
+            } else if (entry.Actor == player.Creature && entry is (CardDrawnEntry or CardDiscardedEntry)) {
                 interruptions++;
             }
         }

@@ -116,6 +116,21 @@ fn evidence_notes(advice: &Advice, screen: &str, en: bool) -> Vec<String> {
     let mut notes = Vec::new();
     if let Some(plan) = &advice.combat_plan {
         notes.extend(plan.lines());
+        if let Some(alt) = &plan.alternative {
+            let steps: Vec<_> = alt
+                .steps
+                .iter()
+                .enumerate()
+                .map(|(i, s)| format!("{}. {}", i + 1, s.label))
+                .collect();
+            notes.push(format!(
+                "{} ({}): {} — {}",
+                tr(en, "대안 플랜", "Alternative"),
+                alt.label,
+                steps.join(" → "),
+                alt.reason
+            ));
+        }
     }
     if let Some(ins) = advice
         .choice

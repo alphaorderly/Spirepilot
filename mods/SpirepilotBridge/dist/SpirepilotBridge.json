@@ -1,0 +1,11 @@
+{
+  "id": "SpirepilotBridge",
+  "name": "Spirepilot Bridge",
+  "author": "Spirepilot",
+  "description": "Shows the in-game run coach HUD and connects to the Spirepilot desktop coach on this computer.",
+  "version": "1.4.2",
+  "min_game_version": "0.111.0",
+  "has_pck": false,
+  "has_dll": true,
+  "affects_gameplay": false
+}

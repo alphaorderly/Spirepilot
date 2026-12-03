@@ -25,7 +25,7 @@ fn unique() -> String {
 pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), String> {
     let directory = path.parent().ok_or("Invalid storage directory")?;
     fs::create_dir_all(directory).map_err(|e| e.to_string())?;
-    let temp = directory.join(format!(".spiresmith-{}.tmp", unique()));
+    let temp = directory.join(format!(".spirepilot-{}.tmp", unique()));
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -210,6 +210,8 @@ pub struct Settings {
     pub position: String,
     pub font_size: f32,
     pub ai_enabled: bool,
+    pub combat_auto_mode: String,
+    pub combat_auto_continue: bool,
     pub profiles: Vec<Profile>,
     pub live_profile: String,
 }
@@ -222,6 +224,8 @@ impl Default for Settings {
             position: "bottom-left".into(),
             font_size: 14.,
             ai_enabled: false,
+            combat_auto_mode: "manual".into(),
+            combat_auto_continue: false,
             profiles: vec![Profile::default()],
             live_profile: "default".into(),
         }
@@ -256,6 +260,7 @@ impl Settings {
         }
         self.profile(&self.live_profile)?;
         if !matches!(self.language.as_str(), "en" | "ko")
+            || !matches!(self.combat_auto_mode.as_str(), "manual" | "danger" | "always")
             || !matches!(
                 self.position.as_str(),
                 "bottom-left" | "bottom-right" | "top-left" | "top-right" | "left" | "right" | "bottom"
@@ -307,6 +312,8 @@ impl Settings {
                 .as_bool()
                 .or_else(|| saved["enabled"].as_bool())
                 .unwrap_or(false),
+            combat_auto_mode: "manual".into(),
+            combat_auto_continue: false,
             live_profile: saved["liveId"].as_str().unwrap_or(&fallback).into(),
             profiles,
         };
@@ -336,16 +343,24 @@ fn optional_named_key(dir: &Path, name: &str) -> Result<Option<String>, String> 
     if !safe_id(name) {
         return Err("Invalid credential reference".into());
     }
-    match fs::read_to_string(dir.join("spiresmith-keys").join(format!("{name}.txt"))) {
-        Ok(s) => Ok(s
-            .lines()
-            .next()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.to_string()),
+    for sub in ["spirepilot-keys", "spiresmith-keys"] {
+        match fs::read_to_string(dir.join(sub).join(format!("{name}.txt"))) {
+            Ok(s) => {
+                if let Some(key) = s
+                    .lines()
+                    .next()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                {
+                    return Ok(Some(key));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.to_string()),
+        }
     }
+    Ok(None)
 }
 pub(super) fn valid_key_format(key: &str) -> bool {
     (8..=1024).contains(&key.len()) && key.bytes().all(|c| (33..=126).contains(&c))
@@ -354,15 +369,19 @@ fn write_named_key(dir: &Path, name: &str, key: &str) -> Result<(), String> {
     if !safe_id(name) {
         return Err("Invalid credential reference".into());
     }
-    let folder = dir.join("spiresmith-keys");
+    let folder = dir.join("spirepilot-keys");
     let path = folder.join(format!("{name}.txt"));
     let key = key.trim();
     if key.is_empty() {
-        return match fs::remove_file(path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e.to_string()),
-        };
+        for sub in ["spirepilot-keys", "spiresmith-keys"] {
+            let p = dir.join(sub).join(format!("{name}.txt"));
+            match fs::remove_file(p) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        return Ok(());
     }
     if !valid_key_format(key) {
         return Err("Invalid API key".into());

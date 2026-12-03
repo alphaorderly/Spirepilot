@@ -39,15 +39,22 @@ pub struct BridgeFeed {
 }
 
 pub fn live_snapshot_path() -> PathBuf {
-    std::env::var_os("SPIRESMITH_BRIDGE_FILE").map(PathBuf::from).unwrap_or_else(|| {
-        std::env::var_os("SPIRESMITH_BRIDGE_DIR").map(PathBuf::from)
-            .unwrap_or_else(|| crate::game::home_dir().join(".spiresmith")).join("bridge-v1.json")
-    })
+    std::env::var_os("SPIREPILOT_BRIDGE_FILE")
+        .or_else(|| std::env::var_os("SPIRESMITH_BRIDGE_FILE"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::var_os("SPIREPILOT_BRIDGE_DIR")
+                .or_else(|| std::env::var_os("SPIRESMITH_BRIDGE_DIR"))
+                .map(PathBuf::from)
+                .unwrap_or_else(|| crate::game::home_dir().join(".spirepilot"))
+                .join("bridge-v1.json")
+        })
 }
 
 impl BridgeFeed {
     pub fn new() -> Self {
-        let replay = std::env::var_os("SPIRESMITH_REPLAY_FILE");
+        let replay = std::env::var_os("SPIREPILOT_REPLAY_FILE")
+            .or_else(|| std::env::var_os("SPIRESMITH_REPLAY_FILE"));
         let path = replay
             .clone()
             .map(PathBuf::from)

@@ -28,7 +28,7 @@ def compiler_path():
     versions = [re.fullmatch(r"(\S+) \[(.+)\]", row) for row in sdk_rows]
     sdks = [Path(m[2]) / m[1] for m in versions if m]
     if not sdks:
-        raise SystemExit("A .NET SDK is required to compile SpiresmithBridge.")
+        raise SystemExit("A .NET SDK is required to compile SpirepilotBridge.")
     return sdks[-1] / "Roslyn/bincore/csc.dll"
 
 
@@ -68,7 +68,7 @@ def compile_bridge(references, output, compiler):
     dlls = [p for p in dlls if p.is_file() and not p.name.endswith(".Native.dll")]
     args = ["dotnet", str(compiler), "-nologo", "-deterministic+", "-optimize+", "-langversion:latest",
             "-nullable:enable", "-target:library", "-nostdlib+", f"-out:{output}",
-            f"-pathmap:{ROOT}=SpiresmithBridge", *[f"-r:{p}" for p in dlls],
+            f"-pathmap:{ROOT}=SpirepilotBridge", *[f"-r:{p}" for p in dlls],
             *[f"-resource:{font},{font.name}" for font in sorted((ROOT.parents[1] / "assets/fonts").glob("*"))],
             *map(str, sorted((ROOT / "src").rglob("*.cs")))]
     result = subprocess.run(args)
@@ -85,8 +85,8 @@ def main():
     release = next((p / "release_info.json" for p in (refs.parent, refs.parent.parent)
                     if (p / "release_info.json").is_file()), None)
     version = json.loads(release.read_text(encoding="utf-8")).get("version") if release else "unknown"
-    with tempfile.TemporaryDirectory(prefix="spiresmith-bridge-") as work:
-        built = Path(work) / "SpiresmithBridge.dll"
+    with tempfile.TemporaryDirectory(prefix="spirepilot-bridge-") as work:
+        built = Path(work) / "SpirepilotBridge.dll"
         compiler = compiler_path()
         compile_bridge(refs, built, compiler)
         check_named_bindings(refs, Path(work), compiler)

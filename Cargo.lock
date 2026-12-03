@@ -5492,7 +5492,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "spiresmith"
+name = "spirepilot"
 version = "2.0.0"
 dependencies = [
  "bcdec_rs",

@@ -27,34 +27,34 @@ def publish(artifact, out):
 
 
 def windows(work, out, binary, version):
-    app = work / "Spiresmith"
+    app = work / "Spirepilot"
     app.mkdir()
-    shutil.copy2(binary, app / "Spiresmith.exe")
+    shutil.copy2(binary, app / "Spirepilot.exe")
     nsis = os.environ.get("MAKENSIS") or shutil.which("makensis") or Path(os.environ["ProgramFiles(x86)"]) / "NSIS/makensis.exe"
-    setup = work / "Spiresmith-Windows-x64-Setup.exe"
+    setup = work / "Spirepilot-Windows-x64-Setup.exe"
     subprocess.run([str(nsis), "/V2", f"/DVERSION={version}", f"/DSOURCE={app}",
                     f"/DOUTFILE={setup}", str(ROOT / "packaging/windows/installer.nsi")], check=True)
     publish(setup, out)
 
 
 def macos(work, out, binary, version):
-    app = work / "Spiresmith.app"
+    app = work / "Spirepilot.app"
     contents = app / "Contents"
     (contents / "MacOS").mkdir(parents=True)
     (contents / "Resources").mkdir()
-    shutil.copy2(binary, contents / "MacOS/Spiresmith")
-    shutil.copy2(ROOT / "packaging/macos/spiresmith.icns", contents / "Resources/Spiresmith.icns")
+    shutil.copy2(binary, contents / "MacOS/Spirepilot")
+    shutil.copy2(ROOT / "packaging/macos/spirepilot.icns", contents / "Resources/Spirepilot.icns")
     with (contents / "Info.plist").open("wb") as file:
         plistlib.dump({
-            "CFBundlePackageType": "APPL", "CFBundleExecutable": "Spiresmith",
-            "CFBundleName": "Spiresmith", "CFBundleDisplayName": "Spiresmith",
-            "CFBundleIdentifier": "app.spiresmith.coach", "CFBundleIconFile": "Spiresmith",
+            "CFBundlePackageType": "APPL", "CFBundleExecutable": "Spirepilot",
+            "CFBundleName": "Spirepilot", "CFBundleDisplayName": "Spirepilot",
+            "CFBundleIdentifier": "app.spirepilot.coach", "CFBundleIconFile": "Spirepilot",
             "CFBundleVersion": version, "CFBundleShortVersionString": version,
             "NSHighResolutionCapable": True,
         }, file)
     subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)
     subprocess.run(["codesign", "--verify", "--strict", str(app)], check=True)
-    archive = work / "Spiresmith-macOS-arm64.zip"
+    archive = work / "Spirepilot-macOS-arm64.zip"
     subprocess.run(["ditto", "-c", "-k", "--keepParent", str(app), str(archive)], check=True)
     publish(archive, out)
 
@@ -78,7 +78,7 @@ def main():
         parser.error(f"Packaging expects native target {triple}")
     subprocess.run(["cargo", "build", "--release", "--locked"], cwd=ROOT, check=True)
     target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
-    binary = ROOT / target / (requested or "") / "release" / ("spiresmith.exe" if sys.platform == "win32" else "spiresmith")
+    binary = ROOT / target / (requested or "") / "release" / ("spirepilot.exe" if sys.platform == "win32" else "spirepilot")
     out = args.output.resolve()
     out.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=out, prefix=".package-") as temp:

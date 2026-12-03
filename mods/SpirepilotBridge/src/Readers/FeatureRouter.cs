@@ -11,7 +11,7 @@ using MegaCrit.Sts2.Core.Nodes.Screens.Shops;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 
-namespace SpiresmithBridge;
+namespace SpirepilotBridge;
 
 internal static class FeatureRouter {
     public static void Capture(Fields frame, SceneIndex scene, Func<string, Action, bool> guard, List<string> capabilities) {

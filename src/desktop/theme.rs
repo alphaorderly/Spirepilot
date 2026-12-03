@@ -97,7 +97,7 @@ pub fn setup(ctx: &egui::Context) {
 
 pub fn icon() -> egui::IconData {
     eframe::icon_data::from_png_bytes(include_bytes!("../../packaging/icon.png"))
-        .expect("bundled Spiresmith icon must be a valid PNG")
+        .expect("bundled Spirepilot icon must be a valid PNG")
 }
 
 pub(crate) use crate::coach::screen_name;

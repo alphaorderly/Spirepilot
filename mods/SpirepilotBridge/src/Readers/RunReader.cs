@@ -10,11 +10,12 @@ using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Entities.Relics;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
 
-namespace SpiresmithBridge;
+namespace SpirepilotBridge;
 
 // Methods in Readers/ are the only part coupled to a particular game API. The wire IDs are version-independent.
 internal static class RunReader {
@@ -60,14 +61,49 @@ internal static class RunReader {
         }
         if (combat != null) {
             run["drawCount"] = combat.DrawPile.Cards.Count;
+            run["drawPile"] = PileSummary(combat.DrawPile.Cards);
             run["discardPile"] = combat.DiscardPile.Cards.Select(c => c.Id.Entry).ToArray();
             run["exhaustPile"] = combat.ExhaustPile.Cards.Select(c => c.Id.Entry).ToArray();
         }
         return run;
     }
 
+    private static Fields[] PileSummary(IReadOnlyList<CardModel> cards) => cards
+        .GroupBy(c => {
+            int cost = c.EnergyCost.CostsX ? -2 : c.EnergyCost.GetWithModifiers(CostModifiers.All);
+            int star = c.HasStarCostX ? -2 : Math.Max(0, c.GetStarCostWithModifiers());
+            return (c.Id.Entry, c.Title, Type: c.Type.ToString(), c.CurrentUpgradeLevel, cost, c.EnergyCost.CostsX, star, c.HasStarCostX);
+        })
+        .OrderBy(g => g.Key.Type, StringComparer.Ordinal)
+        .ThenBy(g => g.Key.cost)
+        .ThenBy(g => g.Key.Title, StringComparer.CurrentCulture)
+        .Select(g => {
+            var row = new Fields {
+                ["id"] = g.Key.Entry,
+                ["name"] = g.Key.Title,
+                ["cardType"] = g.Key.Type,
+                ["cost"] = g.Key.cost,
+                ["upgrade"] = g.Key.CurrentUpgradeLevel,
+                ["count"] = g.Count()
+            };
+            if (g.Key.CostsX) row["costX"] = true;
+            if (g.Key.star > 0) row["starCost"] = g.Key.star;
+            if (g.Key.HasStarCostX) row["starCostX"] = true;
+            return row;
+        })
+        .ToArray();
+
     public static Fields[] Powers(Creature creature) => creature.Powers.Where(p => p.IsVisible)
-        .Select(p => new Fields { ["id"] = p.Id.Entry, ["name"] = Text(() => p.Title.GetFormattedText(), p.Id.Entry), ["amount"] = p.Amount }).ToArray();
+        .Select(p => {
+            var row = new Fields {
+                ["id"] = p.Id.Entry,
+                ["name"] = Text(() => p.Title.GetFormattedText(), p.Id.Entry),
+                ["amount"] = p.Amount
+            };
+            string desc = HudStyle.GameText(Text(() => p.SmartDescription.GetFormattedText()));
+            if (desc.Length > 0) row["description"] = desc;
+            return row;
+        }).ToArray();
 
     public static string Text(Func<string> getter, string fallback = "") {
         // Localized descriptions can be absent on modded items, or while a scene is being constructed.
@@ -119,21 +155,73 @@ internal static class RunReader {
             ["upgrade"] = card.CurrentUpgradeLevel, ["upgradeable"] = card.IsUpgradable, ["enabled"] = true,
             ["cost"] = pile == PileType.Hand ? card.EnergyCost.GetWithModifiers(CostModifiers.All) : card.EnergyCost.Canonical,
             ["costX"] = card.EnergyCost.CostsX };
+        int starCost = pile == PileType.Hand ? card.GetStarCostWithModifiers() : card.CanonicalStarCost;
+        if (starCost > 0) row["starCost"] = starCost;
+        if (card.HasStarCostX) row["starCostX"] = true;
+        var keywords = new HashSet<string>(StringComparer.Ordinal);
+        try {
+            foreach (var kw in card.Keywords) keywords.Add(kw.ToString());
+            if (card.ExhaustOnNextPlay) keywords.Add("Exhaust");
+            if (card.ShouldRetainThisTurn) keywords.Add("Retain");
+        } catch (Exception) { }
+        if (keywords.Count > 0) row["keywords"] = keywords.OrderBy(k => k, StringComparer.Ordinal).ToArray();
         if (card.Enchantment is { } enchant) {
             row["enchantment"] = enchant.Id.Entry;
             row["enchantmentAmount"] = enchant.Amount;
         }
-        foreach (var (variable, field) in Numbers)
-            if (card.DynamicVars.TryGetValue(variable, out var v)) row[field] = (int)v.EnchantedValue;
+        if (card.Affliction is { } affliction) row["affliction"] = affliction.Id.Entry;
+        foreach (var (variable, field) in Numbers) {
+            if (!card.DynamicVars.TryGetValue(variable, out var v)) continue;
+            int baseVal = (int)v.EnchantedValue;
+            int val = baseVal;
+            if (pile == PileType.Hand && field is "damage" or "block") {
+                try {
+                    int previewVal = (int)v.PreviewValue;
+                    if (previewVal >= 0 && (previewVal != 0 || baseVal == 0)) val = previewVal;
+                } catch (Exception) { }
+                if (field == "damage" && val != baseVal) row["baseDamage"] = baseVal;
+            }
+            row[field] = val;
+        }
+        if (pile == PileType.Hand) {
+            try {
+                int replay = Math.Max(0, card.BaseReplayCount + card.ExtraReplayThisTurn);
+                if (replay > 0) {
+                    int existingHits = row.TryGetValue("hits", out var hObj) && hObj is int h && h > 0 ? h : 1;
+                    row["hits"] = existingHits * (1 + replay);
+                }
+            } catch (Exception) { }
+        }
         return row;
     }
 
     private static readonly (string, string)[] Numbers = { ("Damage","damage"), ("Block","block"), ("Repeat","hits"), ("Cards","draw") };
 
-    public static Fields Relic(RelicModel r) => new() { ["id"] = r.Id.Entry, ["modelId"] = r.Id.Entry,
-        ["kind"] = "relic", ["name"] = Text(r.Title.GetFormattedText, r.Id.Entry),
-        ["description"] = Text(() => r.DynamicDescription.GetFormattedText()), ["enabled"] = true };
-    public static Fields Potion(PotionModel p) => new() { ["id"] = p.Id.Entry, ["modelId"] = p.Id.Entry,
-        ["kind"] = "potion", ["name"] = Text(p.Title.GetFormattedText, p.Id.Entry),
-        ["description"] = Text(() => p.DynamicDescription.GetFormattedText()), ["enabled"] = true };
+    public static Fields Relic(RelicModel r) {
+        var row = new Fields {
+            ["id"] = r.Id.Entry,
+            ["modelId"] = r.Id.Entry,
+            ["kind"] = "relic",
+            ["name"] = Text(r.Title.GetFormattedText, r.Id.Entry),
+            ["description"] = Text(() => r.DynamicDescription.GetFormattedText()),
+            ["enabled"] = true
+        };
+        try {
+            if (r.ShowCounter) row["counter"] = r.DisplayAmount;
+            if (r.IsUsedUp || r.IsMelted) row["status"] = "used";
+            else if (r.Status != RelicStatus.Normal) row["status"] = r.Status.ToString().ToLowerInvariant();
+        } catch (Exception) { }
+        return row;
+    }
+
+    public static Fields Potion(PotionModel p) => new() {
+        ["id"] = p.Id.Entry,
+        ["modelId"] = p.Id.Entry,
+        ["kind"] = "potion",
+        ["name"] = Text(p.Title.GetFormattedText, p.Id.Entry),
+        ["description"] = Text(() => p.DynamicDescription.GetFormattedText()),
+        ["usage"] = p.Usage.ToString(),
+        ["target"] = p.TargetType.ToString(),
+        ["enabled"] = true
+    };
 }

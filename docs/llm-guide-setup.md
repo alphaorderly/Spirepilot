@@ -1,6 +1,6 @@
 # 설치 후 사용
 
-게임을 종료한 상태에서 앱의 **설정 → Steam 게임에 브리지 설치 / 갱신**을 선택합니다. 브리지는 게임의 `mods/SpiresmithBridge/`에 설치됩니다. 게임을 다시 시작하고 게임에서 모드 사용을 허용하면 앱에서 현재 게임 상태를 볼 수 있습니다. 게임은 모드가 활성화된 프로필에 진행 상황을 따로 저장할 수 있습니다.
+게임을 종료한 상태에서 앱의 **설정 → Steam 게임에 브리지 설치 / 갱신**을 선택합니다. 브리지는 게임의 `mods/SpirepilotBridge/`에 설치되며, 기존 `mods/SpiresmithBridge/` 설치본이 있으면 자동으로 정리합니다. 게임을 다시 시작하고 게임에서 모드 사용을 허용하면 앱에서 현재 게임 상태를 볼 수 있습니다. 게임은 모드가 활성화된 프로필에 진행 상황을 따로 저장할 수 있습니다.
 
 브리지 1.4.0 이상에서 게임 창에 포커스가 있을 때 Windows에서는 `Alt + Shift`, macOS에서는 `Option + Shift`와 아래 키를 함께 누릅니다.
 
@@ -54,7 +54,7 @@ AI를 설정한 앱이 연결되면 내 차례에 **연계 요청**을 누를 �
 
 AI는 기본적으로 꺼져 있습니다. **설정 → AI 프로필**에서 제공자(OpenAI, Anthropic, DeepSeek, Z.AI), 모델, 키를 입력하고 플레이에 사용할 프로필을 선택합니다. AI 추천 사용을 켜면 해당 모델에 현재 판단에 필요한 게임 정보가 전달됩니다. 현재 장면의 응답을 확인한 뒤에만 추천과 전투 대상이 표시됩니다. AI 호출이 실패하면 실시간 화면에서 다시 시도할 수 있습니다. Spire Codex의 공개 통계는 선택지에 표시됩니다.
 
-Windows에서는 `%APPDATA%/spiresmith`, macOS에서는 `~/Library/Application Support/spiresmith`를 사용합니다. 기존 Spiresmith 폴더의 설정은 첫 실행 시 가져옵니다. 다른 폴더에 저장했다면 **설정 → 이전 Spiresmith 설정 가져오기**에서 그 경로를 입력합니다. 제공자 키는 해당 사용자 데이터 폴더의 `spiresmith-keys`에 저장합니다.
+Windows에서는 `%APPDATA%/spirepilot`, macOS에서는 `~/Library/Application Support/spirepilot`를 사용합니다. 기존 Spiresmith 폴더(`%APPDATA%/spiresmith` 또는 `~/Library/Application Support/spiresmith`)의 설정과 API 키는 첫 실행 시 자동으로 가져옵니다. 다른 폴더에 저장했다면 **설정 → 이전 Spiresmith / Spirepilot 설정 가져오기**에서 그 경로를 입력합니다. 제공자 키는 해당 사용자 데이터 폴더의 `spirepilot-keys`에 저장합니다.
 
 ## 연결 진단
 

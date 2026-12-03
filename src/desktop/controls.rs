@@ -64,7 +64,7 @@ impl Controls {
                 let icon = Icon::from_rgba(icon.rgba, icon.width, icon.height)
                     .map_err(|e| e.to_string())?;
                 TrayIconBuilder::new()
-                    .with_tooltip("Spiresmith")
+                    .with_tooltip("Spirepilot")
                     .with_icon(icon)
                     .with_menu(Box::new(menu))
                     .with_menu_on_left_click(true)

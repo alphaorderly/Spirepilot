@@ -75,11 +75,17 @@ impl Client {
             LiveState::NeedsSetup => "setup",
             LiveState::Failed(_) => "failed",
         };
+        let combat_guard = (frame["screen"] == "combat"
+            && frame["combatTurn"]["playerTurn"] != false
+            && frame["combatTurn"]["ready"] != false)
+            .then(|| crate::coach::analyze_combat(frame, settings.language == "en").safety_warning)
+            .flatten();
         json!({
             "protocol": 2, "client": self.id, "session": frame["session"],
             "screen": frame["screen"], "revision": frame["hudRevision"], "request": frame["hudRequest"]["number"],
             "status": status, "hidden": hidden,
             "choice": advice.and_then(|a| a.choice.as_deref()), "target": advice.and_then(Advice::combat_target),
+            "combatGuard": combat_guard,
             "presentation": advice.map(|a| super::hud_presentation::presentation(frame, a, settings.language == "en"))
         })
     }

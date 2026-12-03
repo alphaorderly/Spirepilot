@@ -19,7 +19,7 @@ using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
 using MegaCrit.Sts2.Core.Nodes.Rewards;
 using MegaCrit.Sts2.Core.Rewards;
 
-namespace SpiresmithBridge;
+namespace SpirepilotBridge;
 
 internal static class ChoiceReaders {
     // The game builds translated buttons from the corresponding entries in this model list.

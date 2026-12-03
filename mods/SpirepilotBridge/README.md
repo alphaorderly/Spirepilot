@@ -1,14 +1,14 @@
-# Spiresmith Bridge
+# Spirepilot Bridge
 
-게임의 공식 모드 로더가 `dist/SpiresmithBridge.dll`을 불러옵니다. `dist/SpiresmithBridge.json`과 DLL은 게임의 `mods/SpiresmithBridge/`에 함께 설치합니다. 게임이 처음 모드를 사용할 때는 게임 내 모드 설정에서 모드를 활성화하고 재시작합니다.
+게임의 공식 모드 로더가 `dist/SpirepilotBridge.dll`을 불러옵니다. `dist/SpirepilotBridge.json`과 DLL은 게임의 `mods/SpirepilotBridge/`에 함께 설치합니다. 게임이 처음 모드를 사용할 때는 게임 내 모드 설정에서 모드를 활성화하고 재시작합니다.
 
 ## 게임 업데이트 후 점검
 
 Python 3와 .NET SDK가 있는 환경에서 설치된 게임을 지정합니다. 게임 폴더, macOS 앱 번들, `data_sts2_*` 폴더를 지정할 수 있습니다.
 
 ```sh
-python mods/SpiresmithBridge/build.py "/path/to/Slay the Spire 2" --check
-python mods/SpiresmithBridge/build.py "/path/to/Slay the Spire 2"
+python mods/SpirepilotBridge/build.py "/path/to/Slay the Spire 2" --check
+python mods/SpirepilotBridge/build.py "/path/to/Slay the Spire 2"
 ```
 
 첫 명령은 해당 게임의 `sts2.dll`과 `GodotSharp.dll`에 대해 바인딩을 확인합니다. 두 번째 명령은 배포 DLL을 갱신합니다. 새 게임 버전에서 API가 바뀌면 진단에 표시된 리더의 필드와 화면 판별을 수정한 후, 해당 화면 한 곳에서 실제 값과 위치를 확인합니다.
@@ -31,7 +31,7 @@ python mods/SpiresmithBridge/build.py "/path/to/Slay the Spire 2"
 
 ## 데스크톱 연결
 
-브리지가 `~/.spiresmith/bridge-v1.json`을 기록합니다. 개발용 출력 디렉터리는 `SPIRESMITH_BRIDGE_DIR` 환경 변수로 변경할 수 있습니다. 게임 스레드는 최근 상태만 전달하고, 백그라운드 작업자가 JSON 직렬화와 파일 교체를 수행합니다. 상태가 그대로면 1초마다 파일 수정 시각만 갱신합니다. `session`과 `seq`로 실제 상태 변경을 구분합니다.
+브리지가 `~/.spirepilot/bridge-v1.json`을 기록합니다. 개발용 출력 디렉터리는 `SPIREPILOT_BRIDGE_DIR` 환경 변수로 변경할 수 있습니다. 게임 스레드는 최근 상태만 전달하고, 백그라운드 작업자가 JSON 직렬화와 파일 교체를 수행합니다. 상태가 그대로면 1초마다 파일 수정 시각만 갱신합니다. `session`과 `seq`로 실제 상태 변경을 구분합니다.
 
 브리지 1.1.0은 손패의 카드 인스턴스마다 고유 키를 부여합니다. `combatTurn`의 `playerTurn`과 `ready`는 플레이어 차례와 입력 가능 상태를 구분합니다. `plays`에는 이번 턴에 로컬 플레이어가 사용을 마친 카드 키와 그 대상 ID가 순서대로 담깁니다. `interruptions`는 드로우, 버리기, 물약, 자동 사용 등 연계를 중단할 사건의 수입니다.
 

@@ -1,8 +1,8 @@
 /.local/
 /target/
 /release/
-/mods/SpiresmithBridge/obj/
-/mods/SpiresmithBridge/bin/
+/mods/SpirepilotBridge/obj/
+/mods/SpirepilotBridge/bin/
 /.auth/
 /macbuild/
 /out/
@@ -10,7 +10,7 @@
 /ext/
 /*.7z
 *.app/
-.spiresmith-build.*/
+.spirepilot-build.*/
 node_modules/
 __pycache__/
 .DS_Store

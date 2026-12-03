@@ -11,7 +11,7 @@ using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using MegaCrit.Sts2.Core.Nodes.Screens.Shops;
 using MegaCrit.Sts2.Core.Runs;
 
-namespace SpiresmithBridge;
+namespace SpirepilotBridge;
 
 internal static class ShopReader {
     public static void Read(Fields frame, SceneIndex scene, Player player, NMerchantInventory inventory) {

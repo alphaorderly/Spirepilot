@@ -3,7 +3,7 @@ using System.IO;
 using System.Text.RegularExpressions;
 using Godot;
 
-namespace SpiresmithBridge;
+namespace SpirepilotBridge;
 
 internal static class HudStyle {
     public static readonly Color Ink = new("#ede7df"), Muted = new("#a6abba"), Gold = new("#e8b25c"),

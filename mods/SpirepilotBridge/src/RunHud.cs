@@ -8,7 +8,7 @@ using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Screens.ScreenContext;
 using MegaCrit.Sts2.Core.Nodes.Screens.Overlays;
 
-namespace SpiresmithBridge;
+namespace SpirepilotBridge;
 
 internal sealed class RunHud {
     private readonly HudRevision revision = new();
@@ -21,7 +21,7 @@ internal sealed class RunHud {
     private string screen = "", session = "";
     private string? opened, requestClient, routeKey;
     private long requestRevision, requestNumber;
-    private bool hidden, enabled, lastExternalHide;
+    private bool hidden, enabled, lastExternalHide, useAlternative;
     private int previewPartyCount;
     private string? currentClient;
     private const string Guide = "guide";
@@ -44,7 +44,7 @@ internal sealed class RunHud {
         if (owner != host || screen != next || !alive) {
             Close();
             owner = host; screen = next; session = gameSession;
-            if (nextCombat) combatView = new CombatDockView(host, OnGuide, () => opened = null);
+            if (nextCombat) combatView = new CombatDockView(host, OnGuide, () => opened = null, ToggleAlternative);
             else view = new RunHudView(host, OnGuide, () => opened = null, CycleRoute);
             window = host.GetWindow();
             window.WindowInput += Input;
@@ -69,7 +69,7 @@ internal sealed class RunHud {
         frame["hudOwner"] = "mod";
         frame["hudProtocol"] = 2;
         if (previous != revision.Value) {
-            hidden = false; routeKey = null; lastExternalHide = false;
+            hidden = false; routeKey = null; lastExternalHide = false; useAlternative = false;
             if (opened == Guide) opened = null;
         }
         currentClient = prefs?.Client;
@@ -259,12 +259,20 @@ internal sealed class RunHud {
             if (node != null) obstacles.Add(node);
             if (screen == "combat") {
                 bool isEndTurn = key == "END_TURN";
+                bool isPotion = Str(option, "kind") == "potion";
+                string? markKind = isEndTurn ? "END_TURN" : isPotion ? "POTION" : null;
+                var steps = data?.Plan?.Steps;
+                int nextIdx = data?.Plan?.Next ?? 0;
+                if (useAlternative && data?.Plan?.Alternative is { Steps.Length: > 0 } alt) {
+                    steps = alt.Steps;
+                    nextIdx = 0;
+                }
                 if (picked && Available(option)) {
-                    string stepLabel = data?.Plan is { Steps.Length: > 1 } plan ? (plan.Next + 1).ToString() : "★";
-                    marks.Add(new(node, stepLabel, true, Note: isEndTurn ? "END_TURN" : null));
-                } else if (!isEndTurn && data?.Plan is { Steps.Length: > 1 } plan) {
-                    int upcoming = Array.FindIndex(plan.Steps, plan.Next + 1, s => s.Key == key);
-                    if (upcoming >= 0) marks.Add(new(node, (upcoming + 1).ToString(), false));
+                    string stepLabel = steps is { Length: > 1 } ? (nextIdx + 1).ToString() : "★";
+                    marks.Add(new(node, stepLabel, true, Note: markKind));
+                } else if (!isEndTurn && steps is { Length: > 1 }) {
+                    int upcoming = Array.FindIndex(steps, Math.Min(nextIdx + 1, steps.Length), s => s.Key == key);
+                    if (upcoming >= 0) marks.Add(new(node, (upcoming + 1).ToString(), false, Note: markKind));
                 }
                 if (opened == Guide && Str(option,"description") is { Length: > 0 } text)
                     detailRows.Add(name + "\n" + HudStyle.GameText(text));
@@ -340,38 +348,56 @@ internal sealed class RunHud {
 
         var data = advice?.Presentation;
         var status = advice?.Status;
-        var choice = advice?.Choice;
-        string hero = status switch {
-            "advice" => data?.Title ?? L("전투 연계", "Combat plan"),
-            "waiting" => L("AI 계산 중…", "Waiting for AI…"),
-            "setup" => L("앱에서 AI 연결 필요", "Connect AI in the app"),
-            "failed" => L("추천 요청 실패", "Recommendation failed"),
-            "ready" => L("전투 연계", "Combat plan"),
-            _ => L("전투", "Combat")
-        };
-        string stepProgress = data?.Plan is { Steps.Length: > 0 } plan ? $"{plan.Next + 1}/{plan.Steps.Length}" : "";
-        string note = status == "advice" ? "" : data?.Summary ?? "";
+        var plan = data?.Plan;
+        var alt = plan?.Alternative is { Steps.Length: > 0 } a ? a : null;
+        if (alt == null) useAlternative = false;
+        bool showingAlt = useAlternative && alt != null;
+        var activeSteps = showingAlt ? alt!.Steps : (plan?.Steps ?? Array.Empty<HudStep>());
+        int activeNext = showingAlt ? 0 : (plan?.Next ?? 0);
+        var activeOutcome = showingAlt ? alt!.Outcome : plan?.Outcome;
+        var activeChoice = showingAlt ? alt!.Steps[0].Key : advice?.Choice;
+        var activeTarget = showingAlt ? alt!.Steps[0].Target : advice?.Target;
+        bool isLocalLethal = !showingAlt && plan?.IsLocalLethal == true;
+
+        string hero = showingAlt
+            ? $"{alt!.Label} · {alt.Steps[0].Label}"
+            : status switch {
+                "advice" => isLocalLethal ? L("★ 확정 킬각", "★ Guaranteed Lethal") : (data?.Title ?? L("전투 연계", "Combat plan")),
+                "waiting" => L("AI 계산 중…", "Waiting for AI…"),
+                "setup" => L("앱에서 AI 연결 필요", "Connect AI in the app"),
+                "failed" => L("추천 요청 실패", "Recommendation failed"),
+                "ready" => L("전투 연계", "Combat plan"),
+                _ => L("전투", "Combat")
+            };
+        string stepProgress = activeSteps.Length > 0 ? $"{activeNext + 1}/{activeSteps.Length}" : "";
+        string note = showingAlt ? alt!.Reason : (status == "advice" ? "" : data?.Summary ?? "");
+        string? altBtnText = alt == null ? null : showingAlt
+            ? L("◂ 기본 플랜 보기", "◂ Main plan")
+            : (ko ? $"대안: {alt.Label}" : $"Alt: {alt.Label}");
+        string? safetyWarning = advice?.CombatGuard ?? plan?.SafetyWarning;
 
         var run = (Fields)frame["run"]!;
         long block = Convert.ToInt64(run.GetValueOrDefault("block"));
         var attacks = Rows(frame, "enemies").Where(e => e.ContainsKey("damage")).ToArray();
         long incoming = attacks.Sum(e => Math.Max(0, Convert.ToInt64(e["damage"])) * Math.Max(1, Convert.ToInt64(e.GetValueOrDefault("hits"))));
-        dock.SyncAdvice(hero, stepProgress, note, data?.Plan, incoming, attacks.Length > 0, block, choice != null, ko);
+        dock.SyncAdvice(hero, stepProgress, note, activeSteps, activeNext, activeOutcome, isLocalLethal, altBtnText, safetyWarning, incoming, attacks.Length > 0, block, activeChoice != null, ko);
 
         dock.Guide.Disabled = requesting;
         dock.Guide.Text = requesting ? L("요청 중…", "Requesting…") : status switch {
             "ready" => L("연계 요청", "Request combat plan"),
             "failed" => L("다시 요청", "Retry"),
+            _ when isLocalLethal && opened != Guide => L("AI 플랜 요청", "Ask AI instead"),
             _ when opened == Guide => L("상세 닫기", "Close details"),
             _ when status == "advice" => L("연계·근거 보기", "Plan & evidence"),
             _ => L("전투 상세", "Combat details")
         };
-        dock.SyncShortcutTooltip(ko, status == "ready", status == "failed", data?.Model ?? "");
+        dock.SyncShortcutTooltip(ko, status == "ready" || isLocalLethal, status == "failed", alt != null, data?.Model ?? "");
 
         var others = Array.Empty<Player>();
         if (RunReader.Current(out var state, out var me) && me.PlayerCombatState is { } pcs) {
             dock.SyncRelics(me.Relics);
             dock.SyncDrawPile(pcs.DrawPile, ko);
+            dock.SyncDiscardPile(pcs.DiscardPile, ko);
             others = state.Players.Where(p => p != me).ToArray();
             if (others.Length > 0) dock.PartyBar.Sync(others, ko);
             else dock.PartyBar.SyncPreview(me, pcs, previewPartyCount, ko);
@@ -385,11 +411,35 @@ internal sealed class RunHud {
         var detailRows = new List<string>();
         var evidence = new List<HudStat>();
         var emptyNodes = new Dictionary<(int, int), Control>();
-        BuildChoices(options, data, emptyNodes, choice, ko, marks, obstacles, detailRows, evidence);
-        if (advice?.Target is { Length: > 0 } target &&
-            Rows(frame, "enemies").Concat(Rows(frame, "allies")).FirstOrDefault(a => Str(a, "id") == target) is { } actor)
+        BuildChoices(options, data, emptyNodes, activeChoice, ko, marks, obstacles, detailRows, evidence);
+        var actors = Rows(frame, "enemies").Concat(Rows(frame, "allies")).ToArray();
+        if (activeTarget is { Length: > 0 } target &&
+            actors.FirstOrDefault(a => Str(a, "id") == target) is { } actor)
             marks.Add(new(HudBindings.Bound(actor), L("목표", "TARGET"), true, Target: true));
-        foreach (var unit in Rows(frame, "enemies").Concat(Rows(frame, "allies")))
+
+        // Preview hovered future step's card/potion -> target arc live in-game!
+        if (dock.HoveredStepIndex is int hi && hi >= 0 && hi < activeSteps.Length && hi != activeNext) {
+            var hStep = activeSteps[hi];
+            var hOpt = options.FirstOrDefault(o => Str(o, "key") == hStep.Key);
+            if (hOpt != null && HudBindings.Bound(hOpt) is { } hNode) {
+                string hKind = Str(hOpt, "kind") == "potion" ? "POTION" : "CARD";
+                marks.Add(new(hNode, hKind, false, Note: "PREVIEW_CARD"));
+            }
+            if (!string.IsNullOrEmpty(hStep.Target) &&
+                actors.FirstOrDefault(a => Str(a, "id") == hStep.Target) is { } hActor &&
+                HudBindings.Bound(hActor) is { } hTargetNode) {
+                marks.Add(new(hTargetNode, "", false, Note: "PREVIEW_TARGET"));
+            }
+        }
+
+        // End-turn safety guard halo when no active card plan is guiding the player
+        if (!string.IsNullOrWhiteSpace(safetyWarning) && activeSteps.Length == 0 &&
+            options.FirstOrDefault(o => Str(o, "key") == "END_TURN") is { } endOpt &&
+            HudBindings.Bound(endOpt) is { } endNode) {
+            marks.Add(new(endNode, "", false, Note: "GUARD"));
+        }
+
+        foreach (var unit in actors)
             if (HudBindings.Bound(unit) is { } bound) obstacles.Add(bound);
 
         string body = "";
@@ -443,6 +493,10 @@ internal sealed class RunHud {
         int i = Array.FindIndex(routes,r => r.Key == (routeKey ?? activeReply?.Choice));
         routeKey = routes[(i+1)%routes.Length].Key;
     }
+    private void ToggleAlternative() {
+        if (activeReply?.Presentation?.Plan?.Alternative is { Steps.Length: > 0 })
+            useAlternative = !useAlternative;
+    }
     private void Input(InputEvent ev) {
         if (!enabled || window == null || !window.HasFocus() || !IsCurrent()
             || ev is not InputEventKey { Pressed:true, Echo:false, AltPressed:true, ShiftPressed:true } key
@@ -455,6 +509,7 @@ internal sealed class RunHud {
                 else if ((combatView?.NextPage() ?? view?.NextPage()) != true) opened = null;
                 break;
             case Key.R when !hidden && CanRequest(): OnGuide(); break;
+            case Key.T when !hidden && screen == "combat": ToggleAlternative(); break;
             case Key.M when screen == "combat":
                 hidden = false;
                 previewPartyCount = (previewPartyCount + 1) % 4;
@@ -464,8 +519,9 @@ internal sealed class RunHud {
         window.SetInputAsHandled();
     }
     private void Toggle(string id) => opened = opened == id ? null : id;
-    private bool CanRequest() => activeReply is { Status: "ready" or "failed", Client: not null } a
-        && a.Client == currentClient && a.Fresh(session,revision.Value);
+    private bool CanRequest() => activeReply is { Client: not null } a
+        && (a.Status is "ready" or "failed" || a.Presentation?.Plan?.IsLocalLethal == true)
+        && a.Client == currentClient && a.Fresh(session, revision.Value);
     private void OnGuide() {
         if (!CanRequest()) { Toggle(Guide); return; }
         requestClient = activeReply!.Client;
@@ -481,7 +537,7 @@ internal sealed class RunHud {
         var oldCombat = combatView;
         window = null; view = null; combatView = null;
         owner = null; activeReply = null;
-        opened = null; hidden = false; enabled = false; lastExternalHide = false; previewPartyCount = 0;
+        opened = null; hidden = false; enabled = false; lastExternalHide = false; useAlternative = false; previewPartyCount = 0;
         requestClient = null; currentClient = null; routeKey = null; revision.Leave();
         try { hider.Restore(); } catch (Exception) { }
         try { if (oldWindow != null && GodotObject.IsInstanceValid(oldWindow)) oldWindow.WindowInput -= Input; } catch (Exception) { }

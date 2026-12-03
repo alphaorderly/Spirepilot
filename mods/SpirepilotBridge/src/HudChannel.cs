@@ -5,7 +5,7 @@ using System.IO;
 using System.Text.Json;
 using System.Threading;
 
-namespace SpiresmithBridge;
+namespace SpirepilotBridge;
 
 // Only presentation fields cross the return channel. File access stays on the snapshot worker.
 internal sealed class HudOption {
@@ -27,14 +27,31 @@ internal sealed class HudRoute {
     public string? Reason { get; set; }
     public int[][] Nodes { get; set; } = Array.Empty<int[]>();
 }
+internal sealed class HudCombatOutcome {
+    public long ExpectedBlock { get; set; }
+    public long ExpectedDamageTaken { get; set; }
+    public int ExpectedKills { get; set; }
+    public long EnergyLeft { get; set; }
+}
+internal sealed class HudAlternativePlan {
+    public string Label { get; set; } = "";
+    public string Reason { get; set; } = "";
+    public HudStep[] Steps { get; set; } = Array.Empty<HudStep>();
+    public HudCombatOutcome? Outcome { get; set; }
+}
 internal sealed class HudPlan {
     public int Next { get; set; }
     public HudStep[] Steps { get; set; } = Array.Empty<HudStep>();
+    public HudCombatOutcome? Outcome { get; set; }
+    public HudAlternativePlan? Alternative { get; set; }
+    public bool IsLocalLethal { get; set; }
+    public string? SafetyWarning { get; set; }
 }
 internal sealed class HudStep {
     public string Key { get; set; } = "";
     public string Target { get; set; } = "";
     public string Label { get; set; } = "";
+    public string Why { get; set; } = "";
 }
 internal sealed class HudPurchase {
     public bool Alternative { get; set; }
@@ -74,6 +91,7 @@ internal sealed class HudReply {
     public string? Status { get; set; }
     public string? Choice { get; set; }
     public string? Target { get; set; }
+    public string? CombatGuard { get; set; }
     internal DateTime Written;
     internal bool Recent {
         get {

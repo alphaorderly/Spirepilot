@@ -5,10 +5,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 const GAME_ID: &str = "2868840";
-const MOD_ID: &str = "SpiresmithBridge";
-const LIBRARY: &[u8] = include_bytes!("../mods/SpiresmithBridge/dist/SpiresmithBridge.dll");
-const MANIFEST: &[u8] = include_bytes!("../mods/SpiresmithBridge/dist/SpiresmithBridge.json");
-const RECEIPT: &str = ".spiresmith-install.json";
+const MOD_ID: &str = "SpirepilotBridge";
+const LEGACY_MOD_ID: &str = "SpiresmithBridge";
+const LIBRARY: &[u8] = include_bytes!("../mods/SpirepilotBridge/dist/SpirepilotBridge.dll");
+const MANIFEST: &[u8] = include_bytes!("../mods/SpirepilotBridge/dist/SpirepilotBridge.json");
+const RECEIPT: &str = ".spirepilot-install.json";
+const LEGACY_RECEIPT: &str = ".spiresmith-install.json";
 
 pub fn home_dir() -> PathBuf {
     env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
@@ -16,10 +18,7 @@ pub fn home_dir() -> PathBuf {
         .unwrap_or_else(env::temp_dir)
 }
 
-pub fn data_dir() -> PathBuf {
-    if let Some(path) = env::var_os("SPIRESMITH_DATA_DIR") {
-        return path.into();
-    }
+fn config_root() -> PathBuf {
     let home = home_dir();
     if cfg!(windows) {
         env::var_os("APPDATA")
@@ -32,7 +31,21 @@ pub fn data_dir() -> PathBuf {
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".config"))
     }
-    .join("spiresmith")
+}
+
+pub fn default_data_dir() -> PathBuf {
+    config_root().join("spirepilot")
+}
+
+pub fn legacy_data_dir() -> PathBuf {
+    config_root().join("spiresmith")
+}
+
+pub fn data_dir() -> PathBuf {
+    if let Some(path) = env::var_os("SPIREPILOT_DATA_DIR").or_else(|| env::var_os("SPIRESMITH_DATA_DIR")) {
+        return path.into();
+    }
+    default_data_dir()
 }
 
 fn manifest_game(manifest: &Path) -> Option<PathBuf> {
@@ -58,11 +71,11 @@ fn vdf_values<'a>(text: &'a str, key: &'a str) -> impl Iterator<Item = String> +
 }
 
 pub fn game_dir() -> Option<PathBuf> {
-    if let Some(root) = env::var_os("SPIRESMITH_GAME_DIR") {
+    if let Some(root) = env::var_os("SPIREPILOT_GAME_DIR").or_else(|| env::var_os("SPIRESMITH_GAME_DIR")) {
         let path = PathBuf::from(root);
         return path.is_dir().then_some(path);
     }
-    if let Some(manifest) = env::var_os("SPIRESMITH_STS2_MANIFEST") {
+    if let Some(manifest) = env::var_os("SPIREPILOT_STS2_MANIFEST").or_else(|| env::var_os("SPIRESMITH_STS2_MANIFEST")) {
         return manifest_game(Path::new(&manifest));
     }
     let mut roots = Vec::new();
@@ -140,8 +153,8 @@ fn digest(data: &[u8]) -> String {
 
 fn shipped() -> [(&'static str, &'static [u8]); 2] {
     [
-        ("SpiresmithBridge.dll", LIBRARY),
-        ("SpiresmithBridge.json", MANIFEST),
+        ("SpirepilotBridge.dll", LIBRARY),
+        ("SpirepilotBridge.json", MANIFEST),
     ]
 }
 
@@ -151,8 +164,8 @@ fn matches_release(dir: &Path) -> bool {
         .all(|(name, bytes)| fs::read(dir.join(name)).is_ok_and(|d| &d[..] == *bytes))
 }
 
-fn owned_install(dir: &Path) -> bool {
-    let Ok(data) = fs::read(dir.join(RECEIPT)) else {
+fn owned_install_with(dir: &Path, receipt_name: &str, expected_files: &[&str]) -> bool {
+    let Ok(data) = fs::read(dir.join(receipt_name)) else {
         return false;
     };
     let Ok(receipt) = serde_json::from_slice::<Value>(&data) else {
@@ -161,20 +174,43 @@ fn owned_install(dir: &Path) -> bool {
     let Ok(entries) = fs::read_dir(dir) else {
         return false;
     };
-    let known = shipped();
     if !entries.into_iter().all(|e| {
         e.is_ok_and(|e| {
             e.file_type().is_ok_and(|t| t.is_file())
-                && (e.file_name() == RECEIPT
-                    || known.iter().any(|(name, _)| e.file_name() == *name))
+                && (e.file_name() == receipt_name
+                    || expected_files.iter().any(|name| e.file_name() == *name))
         })
     }) {
         return false;
     }
-    known.iter().all(|(name, _)| {
+    expected_files.iter().all(|name| {
         fs::read(dir.join(name))
             .is_ok_and(|b| receipt["files"][*name].as_str() == Some(digest(&b).as_str()))
     })
+}
+
+fn owned_install(dir: &Path) -> bool {
+    owned_install_with(dir, RECEIPT, &["SpirepilotBridge.dll", "SpirepilotBridge.json"])
+}
+
+fn owned_legacy_install(dir: &Path) -> bool {
+    owned_install_with(
+        dir,
+        LEGACY_RECEIPT,
+        &["SpiresmithBridge.dll", "SpiresmithBridge.json"],
+    )
+}
+
+fn cleanup_legacy_bridge(base: &Path) {
+    let legacy_mod = base.join("mods").join(LEGACY_MOD_ID);
+    if owned_legacy_install(&legacy_mod) {
+        let _ = fs::remove_dir_all(&legacy_mod);
+    }
+    let legacy_backup = base.join(".spiresmith-bridge-previous");
+    if owned_legacy_install(&legacy_backup) {
+        let _ = fs::remove_dir_all(&legacy_backup);
+    }
+    let _ = fs::remove_file(base.join(".spiresmith-install.lock"));
 }
 
 pub fn install_bridge() -> Result<String, String> {
@@ -189,11 +225,11 @@ fn install_at(base: &Path) -> io::Result<String> {
         .create(true)
         .truncate(false)
         .write(true)
-        .open(base.join(".spiresmith-install.lock"))?;
+        .open(base.join(".spirepilot-install.lock"))?;
     lock.try_lock()
         .map_err(|e| io::Error::other(e.to_string()))?;
     let dest = mods.join(MOD_ID);
-    let backup = base.join(".spiresmith-bridge-previous");
+    let backup = base.join(".spirepilot-bridge-previous");
     if backup.exists() {
         if !owned_install(&backup) {
             return Err(io::Error::other(format!(
@@ -213,6 +249,7 @@ fn install_at(base: &Path) -> io::Result<String> {
         }
     }
     if matches_release(&dest) {
+        cleanup_legacy_bridge(base);
         return Ok(dest.display().to_string());
     }
     if dest.exists() && !owned_install(&dest) {
@@ -222,7 +259,7 @@ fn install_at(base: &Path) -> io::Result<String> {
         )));
     }
     let stage = tempfile::Builder::new()
-        .prefix(".spiresmith-bridge-")
+        .prefix(".spirepilot-bridge-")
         .tempdir_in(base)?;
     let mut files = serde_json::Map::new();
     for (name, bytes) in shipped() {
@@ -245,12 +282,13 @@ fn install_at(base: &Path) -> io::Result<String> {
     if backup.exists() {
         fs::remove_dir_all(&backup)?;
     }
+    cleanup_legacy_bridge(base);
     Ok(dest.display().to_string())
 }
 
 pub fn diagnose() -> Result<String, String> {
     let root = game_dir().ok_or(
-        "Game installation not found. Set SPIRESMITH_GAME_DIR to the installed game directory.",
+        "Game installation not found. Set SPIREPILOT_GAME_DIR to the installed game directory.",
     )?;
     let res = game_resources(&root);
     let release = [
@@ -278,4 +316,49 @@ pub fn diagnose() -> Result<String, String> {
         "sampleCardArt":card,"resources":assets,"modPath":dest,"installedBridgeMatches":matches_release(&dest),
         "bundledBridgeSha256":digest(LIBRARY),"data":data_dir(),"protocol":1});
     serde_json::to_string_pretty(&report).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn install_cleans_up_owned_legacy_bridge() {
+        let base = tempfile::tempdir().unwrap();
+        let legacy = base.path().join("mods").join(LEGACY_MOD_ID);
+        fs::create_dir_all(&legacy).unwrap();
+        let dll = b"old-dll";
+        let manifest = b"{\"id\":\"SpiresmithBridge\"}";
+        fs::write(legacy.join("SpiresmithBridge.dll"), dll).unwrap();
+        fs::write(legacy.join("SpiresmithBridge.json"), manifest).unwrap();
+        fs::write(
+            legacy.join(LEGACY_RECEIPT),
+            json!({
+                "files": {
+                    "SpiresmithBridge.dll": digest(dll),
+                    "SpiresmithBridge.json": digest(manifest),
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        install_at(base.path()).unwrap();
+
+        assert!(base.path().join("mods").join(MOD_ID).join("SpirepilotBridge.dll").is_file());
+        assert!(!legacy.exists());
+    }
+
+    #[test]
+    fn install_preserves_unowned_legacy_bridge() {
+        let base = tempfile::tempdir().unwrap();
+        let legacy = base.path().join("mods").join(LEGACY_MOD_ID);
+        fs::create_dir_all(&legacy).unwrap();
+        fs::write(legacy.join("custom.txt"), b"user-file").unwrap();
+
+        install_at(base.path()).unwrap();
+
+        assert!(base.path().join("mods").join(MOD_ID).join("SpirepilotBridge.dll").is_file());
+        assert!(legacy.join("custom.txt").is_file());
+    }
 }

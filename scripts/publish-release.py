@@ -8,8 +8,8 @@ import subprocess
 import tempfile
 import tomllib
 
-ASSETS = ("Spiresmith-Windows-x64-Setup.exe", "Spiresmith-macOS-arm64.zip")
-NOTES = """Windows에서는 설치용 EXE를 실행하세요. Apple Silicon Mac에서는 ZIP을 풀고 Spiresmith.app을 여세요.
+ASSETS = ("Spirepilot-Windows-x64-Setup.exe", "Spirepilot-macOS-arm64.zip")
+NOTES = """Windows에서는 설치용 EXE를 실행하세요. Apple Silicon Mac에서는 ZIP을 풀고 Spirepilot.app을 여세요.
 
 두 앱 모두 게임 브리지를 내장합니다. 게임을 종료하고 앱의 **설정 → Steam 게임에 브리지 설치 / 갱신**을 선택한 뒤 게임을 다시 시작하세요."""
 
@@ -53,7 +53,7 @@ def main():
             subprocess.run(["gh", "release", "edit", tag, "--repo", repo, "--draft=false"], check=True)
         else:
             subprocess.run(["gh", "release", "create", tag, *paths, "--repo", repo, "--target", sha,
-                            "--title", f"Spiresmith {tag}", "--notes-file", str(notes), "--generate-notes"], check=True)
+                            "--title", f"Spirepilot {tag}", "--notes-file", str(notes), "--generate-notes"], check=True)
 
 
 if __name__ == "__main__":

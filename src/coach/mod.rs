@@ -6,6 +6,7 @@ mod remote;
 mod reward;
 mod settings;
 
+pub(crate) use combat::analyze as analyze_combat;
 pub(crate) use decision::{plain, screen_name};
 pub(crate) use map::entry_label as map_entry_label;
 use decision::{items, s, tr};
@@ -535,6 +536,14 @@ impl Coach {
         {
             let existing = self.dir.clone();
             self.import_legacy(&existing)?;
+        } else if self.dir == crate::game::default_data_dir() {
+            let legacy = crate::game::legacy_data_dir();
+            if [PREFS, "spiresmith-guide.json", "config.json"]
+                .iter()
+                .any(|file| legacy.join(file).is_file())
+            {
+                self.import_legacy(&legacy)?;
+            }
         }
         Ok(())
     }
@@ -542,27 +551,48 @@ impl Coach {
         if self.protected_storage {
             return Err("Existing settings could not be read".into());
         }
-        let saved = settings::json_file(&path.join("spiresmith-guide.json"))?;
-        let config = settings::json_file(&path.join("config.json"))?;
-        if saved.is_none() {
-            let has_settings = config.as_ref().and_then(Value::as_object).is_some_and(|cfg| {
-                path == self.dir
-                    || cfg.keys().any(|key| key == "sts2" || key.starts_with("sts2."))
-            });
-            if !has_settings {
-                return Err("Spiresmith settings were not found".into());
+        let proposed = if path != self.dir {
+            if let Some(v) = settings::json_file(&path.join(PREFS))? {
+                let s: Settings = serde_json::from_value(v).map_err(|e| e.to_string())?;
+                s.validate()?;
+                Some(s)
+            } else {
+                None
             }
-        }
-        let proposed = Settings::from_legacy(
-            &saved.unwrap_or(Value::Null),
-            &config.unwrap_or(Value::Null),
-        )?;
+        } else {
+            None
+        };
+        let proposed = match proposed {
+            Some(s) => s,
+            None => {
+                let saved = settings::json_file(&path.join("spiresmith-guide.json"))?;
+                let config = settings::json_file(&path.join("config.json"))?;
+                if saved.is_none() {
+                    let has_settings = config.as_ref().and_then(Value::as_object).is_some_and(|cfg| {
+                        path == self.dir
+                            || cfg.keys().any(|key| key == "sts2" || key.starts_with("sts2."))
+                    });
+                    if !has_settings {
+                        return Err("Previous Spiresmith / Spirepilot settings were not found".into());
+                    }
+                }
+                Settings::from_legacy(
+                    &saved.unwrap_or(Value::Null),
+                    &config.unwrap_or(Value::Null),
+                )?
+            }
+        };
         if path != self.dir {
             for p in &proposed.profiles {
                 if settings::optional_key(&self.dir, p)?.is_none() {
                     if let Some(secret) = settings::optional_key(path, p)? {
                         settings::write_key(&self.dir, p, &secret)?;
                     }
+                }
+            }
+            if settings::optional_codex_key(&self.dir)?.is_none() {
+                if let Some(secret) = settings::optional_codex_key(path)? {
+                    settings::write_codex_key(&self.dir, &secret)?;
                 }
             }
         }
@@ -617,6 +647,8 @@ impl Coach {
             || self.settings.show_guide != proposed.show_guide
             || self.settings.live_profile != proposed.live_profile
             || self.settings.language != proposed.language
+            || self.settings.combat_auto_mode != proposed.combat_auto_mode
+            || self.settings.combat_auto_continue != proposed.combat_auto_continue
             || old_live != new_live
             || key_changed;
         self.settings = proposed;
@@ -824,6 +856,15 @@ impl Coach {
             Some(combat::Progress::Paused) => {
                 self.tracking = tracking;
             }
+            Some(combat::Progress::DrawInterrupted) => {
+                if self.settings.combat_auto_continue
+                    && self.live_state == LiveState::CombatReady
+                {
+                    self.due = Some(Instant::now() + Duration::from_millis(300));
+                    self.stats_only = false;
+                    self.live_state = LiveState::Waiting;
+                }
+            }
             _ => {}
         }
     }
@@ -890,19 +931,45 @@ impl Coach {
             }
             return;
         }
-        if !self.settings.ai_enabled {
-            self.live_state = LiveState::NeedsSetup;
-            // Public statistics need no AI profile.
-            self.schedule_stats();
-        } else if combat {
-            self.live_state = if self.settings.profile(&self.settings.live_profile)
+        if combat {
+            let en = self.settings.language == "en";
+            let current_ref = self.current.as_ref().unwrap();
+            let tactics = combat::analyze(current_ref, en);
+            if let Some(lethal) = combat::local_lethal_advice(&tactics, en) {
+                self.tracking = combat::Tracking::start(current_ref, &lethal);
+                self.advice = Some(lethal);
+                self.live_state = LiveState::Idle;
+                return;
+            }
+            if !self.settings.ai_enabled {
+                self.live_state = LiveState::NeedsSetup;
+                self.schedule_stats();
+            } else if self
+                .settings
+                .profile(&self.settings.live_profile)
                 .is_ok_and(|p| self.profile_has_key(p))
             {
-                LiveState::CombatReady
+                let auto_fire = match self.settings.combat_auto_mode.as_str() {
+                    "always" => true,
+                    "danger" => combat::is_dangerous_turn(current_ref, &tactics),
+                    _ => false,
+                };
+                if auto_fire {
+                    self.due = Some(Instant::now() + Duration::from_millis(350));
+                    self.stats_only = false;
+                    self.live_state = LiveState::Waiting;
+                } else {
+                    self.live_state = LiveState::CombatReady;
+                    // Encounter statistics show before the player asks for a plan.
+                    self.schedule_stats();
+                }
             } else {
-                LiveState::NeedsSetup
-            };
-            // Encounter statistics show before the player asks for a plan.
+                self.live_state = LiveState::NeedsSetup;
+                self.schedule_stats();
+            }
+        } else if !self.settings.ai_enabled {
+            self.live_state = LiveState::NeedsSetup;
+            // Public statistics need no AI profile.
             self.schedule_stats();
         } else if let Some(cached) = self.current.clone().and_then(|c| self.cached_advice(&c)) {
             self.shop_tracking = self
@@ -922,7 +989,17 @@ impl Coach {
         self.stats_only = true;
     }
     pub fn request_combat(&mut self) {
-        if self.live_state == LiveState::CombatReady {
+        let local_lethal = self
+            .advice
+            .as_ref()
+            .and_then(|a| a.combat_plan.as_ref())
+            .is_some_and(|p| p.is_local_lethal);
+        let has_ai = self.settings.ai_enabled
+            && self
+                .settings
+                .profile(&self.settings.live_profile)
+                .is_ok_and(|p| self.profile_has_key(p));
+        if self.live_state == LiveState::CombatReady || (local_lethal && has_ai) {
             self.due = Some(Instant::now());
             self.stats_only = false;
             self.live_state = LiveState::Waiting;
@@ -1228,6 +1305,42 @@ mod tests {
         drop(coach);
         assert_eq!(Coach::open(dir.path().to_owned()).settings.language, "en");
         assert!(!dir.path().join("native-history-v1.json").exists());
+    }
+
+    #[test]
+    fn legacy_import_migrates_native_spiresmith_settings_and_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = tempfile::tempdir().unwrap();
+        let mut old = Settings::default();
+        old.language = "en".into();
+        old.ai_enabled = true;
+        std::fs::write(
+            legacy.path().join(PREFS),
+            serde_json::to_vec_pretty(&old).unwrap(),
+        )
+        .unwrap();
+        let old_keys = legacy.path().join("spiresmith-keys");
+        std::fs::create_dir_all(&old_keys).unwrap();
+        let live_key_name = old.profile(&old.live_profile).unwrap().key_name().to_owned();
+        std::fs::write(old_keys.join(format!("{live_key_name}.txt")), b"sk-old-profile-key").unwrap();
+        std::fs::write(old_keys.join("spire-codex.txt"), b"sk-codex-old-key").unwrap();
+
+        let mut coach = Coach::open(dir.path().to_owned());
+        coach.import_legacy(legacy.path()).unwrap();
+
+        assert_eq!(coach.settings.language, "en");
+        assert!(coach.settings.ai_enabled);
+        assert_eq!(
+            settings::optional_key(dir.path(), coach.settings.profile(&coach.settings.live_profile).unwrap())
+                .unwrap()
+                .as_deref(),
+            Some("sk-old-profile-key")
+        );
+        assert_eq!(
+            settings::optional_codex_key(dir.path()).unwrap().as_deref(),
+            Some("sk-codex-old-key")
+        );
+        assert!(dir.path().join("spirepilot-keys/spire-codex.txt").is_file());
     }
 
     fn spawn_mock(
@@ -2307,14 +2420,14 @@ mod tests {
             settings::optional_codex_key(dir.path()).unwrap().as_deref(),
             Some("sk-codex-first_key_1234")
         );
-        assert!(dir.path().join("spiresmith-keys/spire-codex.txt").is_file());
+        assert!(dir.path().join("spirepilot-keys/spire-codex.txt").is_file());
         settings::write_codex_key(dir.path(), "sk-codex-second_key_5678").unwrap();
         assert_eq!(
             settings::optional_codex_key(dir.path()).unwrap().as_deref(),
             Some("sk-codex-second_key_5678")
         );
         settings::write_codex_key(dir.path(), "").unwrap();
-        assert!(!dir.path().join("spiresmith-keys/spire-codex.txt").exists());
+        assert!(!dir.path().join("spirepilot-keys/spire-codex.txt").exists());
 
         let base = spawn_mock(|_, target, head, _| {
             if target != "/api/runs/versions" {
@@ -2437,7 +2550,7 @@ mod tests {
         );
 
         coach
-            .save_codex_key_and_test("sk-codex-spiresmith-diagnostic-placeholder-never-use")
+            .save_codex_key_and_test("sk-codex-spirepilot-diagnostic-placeholder-never-use")
             .unwrap();
         assert_eq!(coach.codex_connection, CodexConnection::Checking);
         let event = coach.rx.recv_timeout(Duration::from_secs(10)).unwrap();

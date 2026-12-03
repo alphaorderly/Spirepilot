@@ -4,11 +4,11 @@ using System.Linq;
 using Godot;
 using MegaCrit.Sts2.Core.Nodes;
 
-namespace SpiresmithBridge;
+namespace SpirepilotBridge;
 
 // Unified STS2 deep-teal/ink slim HUD for all non-combat screens (reward, shop, map, event, ancient, rest, upgrade, selection).
 internal sealed class RunHudView : IDisposable {
-    public readonly Control Root = new() { Name = "SpiresmithHud", TopLevel = true, MouseFilter = Control.MouseFilterEnum.Ignore };
+    public readonly Control Root = new() { Name = "SpirepilotHud", TopLevel = true, MouseFilter = Control.MouseFilterEnum.Ignore };
     private readonly Theme theme = HudStyle.Theme();
     private readonly PanelContainer panel = new() { MouseFilter = Control.MouseFilterEnum.Stop };
     private readonly ScrollContainer dockScroll = new() { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };

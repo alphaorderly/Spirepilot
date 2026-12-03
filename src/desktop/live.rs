@@ -75,8 +75,8 @@ pub fn show_waiting(ui: &mut Ui, en: bool) -> bool {
                     ui.label(
                         RichText::new(tr(
                             en,
-                            "Spiresmith 브리지를 설치하고 게임을 실행하면 현재 게임 상태를 볼 수 있습니다.",
-                            "Install the Spiresmith bridge and start the game to view its current state.",
+                            "Spirepilot 브리지를 설치하고 게임을 실행하면 현재 게임 상태를 볼 수 있습니다.",
+                            "Install the Spirepilot bridge and start the game to view its current state.",
                         ))
                         .size(13.5)
                         .color(MUTED),

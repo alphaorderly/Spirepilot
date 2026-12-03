@@ -5,11 +5,17 @@ using MegaCrit.Sts2.Core.Entities.UI;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes.Cards;
 
-namespace SpiresmithBridge;
+namespace SpirepilotBridge;
 
-// Shared enlarged card hover preview used by both the left draw-pile summary and top-right ally hands.
+// Shared enlarged card hover preview used by the left draw-pile tracker, right discard-pile tracker, and top-right ally hands.
 // Reuses one native NCard when possible and falls back to a styled portrait+description panel on error.
 internal sealed class CardHoverPreview : IDisposable {
+    internal enum Placement {
+        Right,
+        Left,
+        Below
+    }
+
     private readonly Control root;
     private readonly Control nativeLayer = new() { MouseFilter = Control.MouseFilterEnum.Ignore, ZIndex = 120, Visible = false };
     private NCard? nativeCard;
@@ -30,7 +36,7 @@ internal sealed class CardHoverPreview : IDisposable {
     private CardModel? currentCard;
     private PileType currentPile;
     private Control? currentAnchor;
-    private bool preferRight = true;
+    private Placement placement = Placement.Right;
     private int fontSize = 14;
 
     public CardHoverPreview(Control hudRoot) {
@@ -77,12 +83,12 @@ internal sealed class CardHoverPreview : IDisposable {
         descLabel.AddThemeFontSizeOverride("font_size", fontSize);
     }
 
-    public void Show(CardModel card, PileType pile, Control anchor, bool rightOfAnchor, bool ko) {
+    public void Show(CardModel card, PileType pile, Control anchor, Placement side, bool ko) {
         if (!GodotObject.IsInstanceValid(root) || !GodotObject.IsInstanceValid(nativeLayer) || !GodotObject.IsInstanceValid(fallback)) return;
         currentCard = card;
         currentPile = pile;
         currentAnchor = anchor;
-        preferRight = rightOfAnchor;
+        placement = side;
 
         if (!nativeFailed && TryShowNative(card, pile)) {
             fallback.Visible = false;
@@ -184,9 +190,13 @@ internal sealed class CardHoverPreview : IDisposable {
             return new Vector2(margin, margin);
         var rect = currentAnchor.GetGlobalRect();
         float x, y;
-        if (preferRight) {
+        if (placement == Placement.Right) {
             x = rect.End.X + gap;
             if (x + previewSize.X > viewport.X - margin) x = rect.Position.X - previewSize.X - gap;
+            y = rect.GetCenter().Y - previewSize.Y * 0.5f;
+        } else if (placement == Placement.Left) {
+            x = rect.Position.X - previewSize.X - gap;
+            if (x < margin) x = rect.End.X + gap;
             y = rect.GetCenter().Y - previewSize.Y * 0.5f;
         } else {
             x = rect.GetCenter().X - previewSize.X * 0.5f;

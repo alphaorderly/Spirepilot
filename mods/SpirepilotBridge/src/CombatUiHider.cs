@@ -6,9 +6,9 @@ using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Combat;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
 
-namespace SpiresmithBridge;
+namespace SpirepilotBridge;
 
-// Non-destructively hides native DrawPile/RelicInventory/MultiplayerContainer and smoothly relocates & scales
+// Non-destructively hides native DrawPile/DiscardPile/RelicInventory/MultiplayerContainer and smoothly relocates & scales
 // the native EnergyCounterContainer (plus any sibling Star/Fool resource UI) into the bottom-left dock slot.
 // Restores every modified node's visibility, mouse filter, and transform when leaving combat or hiding HUD.
 internal sealed class CombatUiHider : IDisposable {
@@ -35,6 +35,7 @@ internal sealed class CombatUiHider : IDisposable {
         var hideTargets = new List<CanvasItem>();
         if (NCombatRoom.Instance?.Ui is { } ui && GodotObject.IsInstanceValid(ui)) {
             if (ui.DrawPile is { } draw) hideTargets.Add(draw);
+            if (ui.DiscardPile is { } discard) hideTargets.Add(discard);
             RelocateResources(ui, energyCenter, energyScale);
         }
         if (NRun.Instance?.GlobalUi is { } global && GodotObject.IsInstanceValid(global)) {
