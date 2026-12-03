@@ -35,8 +35,14 @@ pub struct BridgeFeed {
     stamp: Option<(SystemTime, u64)>,
     last_poll: Option<Instant>,
     message: String,
-    save: Option<(i64, Option<PathBuf>, Instant)>,
     titles: crate::art::ItemTitles,
+}
+
+pub fn live_snapshot_path() -> PathBuf {
+    std::env::var_os("SPIRESMITH_BRIDGE_FILE").map(PathBuf::from).unwrap_or_else(|| {
+        std::env::var_os("SPIRESMITH_BRIDGE_DIR").map(PathBuf::from)
+            .unwrap_or_else(|| crate::game::home_dir().join(".spiresmith")).join("bridge-v1.json")
+    })
 }
 
 impl BridgeFeed {
@@ -44,9 +50,8 @@ impl BridgeFeed {
         let replay = std::env::var_os("SPIRESMITH_REPLAY_FILE");
         let path = replay
             .clone()
-            .or_else(|| std::env::var_os("SPIRESMITH_BRIDGE_FILE"))
             .map(PathBuf::from)
-            .unwrap_or_else(|| crate::game::home_dir().join(".spiresmith/bridge-v1.json"));
+            .unwrap_or_else(live_snapshot_path);
         Self {
             path,
             replay: replay.is_some(),
@@ -54,7 +59,6 @@ impl BridgeFeed {
             stamp: None,
             last_poll: None,
             message: "Waiting for game".into(),
-            save: None,
             titles: Default::default(),
         }
     }
@@ -100,30 +104,8 @@ impl BridgeFeed {
                 }) {
                     return false;
                 }
-                // Only paths resolved from the game's own local profile can reach the coach.
                 if let Some(run) = frame["run"].as_object_mut() {
                     run.remove("savePath");
-                    if !self.replay {
-                        if let Some(start) = run
-                            .get("startTime")
-                            .and_then(Value::as_i64)
-                            .filter(|s| *s > 0)
-                        {
-                            if self.save.as_ref().is_none_or(|(id, path, checked)| {
-                                *id != start
-                                    || (path.is_none()
-                                        && checked.elapsed() > Duration::from_secs(3))
-                            }) {
-                                self.save = Some((start, crate::game::current_run(start), now));
-                            }
-                            if let Some((_, Some(path), _)) = &self.save {
-                                run.insert(
-                                    "savePath".into(),
-                                    path.to_string_lossy().into_owned().into(),
-                                );
-                            }
-                        }
-                    }
                 }
                 self.titles.fill_missing(&mut frame);
                 self.frame = Some(frame);

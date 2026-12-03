@@ -16,6 +16,7 @@ public sealed class Fields : Dictionary<string, object?> { }
 internal sealed class Publisher : IDisposable {
     private readonly string directory = Environment.GetEnvironmentVariable("SPIRESMITH_BRIDGE_DIR")
         ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".spiresmith");
+    public readonly HudChannel Hud = new();
     private readonly object gate = new();
     private readonly Thread worker;
     private Fields? latest;
@@ -48,6 +49,7 @@ internal sealed class Publisher : IDisposable {
                 if (frame == null && stopping) break;
             }
             if (frame == null) continue;
+            Hud.Poll(directory);
             try {
                 var payload = JsonSerializer.Serialize(frame);
                 long now = Environment.TickCount64;
@@ -86,6 +88,7 @@ public static class Bridge {
     private static string gameVersion = "unknown";
     private static readonly string session = Guid.NewGuid().ToString("N");
     private static ulong nextSample;
+    private static readonly RunHud hud = new();
     private static readonly Dictionary<string, ulong> retryAt = new();
 
     public static void Initialize() {
@@ -103,11 +106,12 @@ public static class Bridge {
         scene = new SceneIndex(tree);
         tree.ProcessFrame += OnFrame;
         tree.Root.TreeExiting += Close;
-        GD.Print("[Spiresmith] Read-only bridge ready (" + gameVersion + ")");
+        GD.Print("[Spiresmith] Run HUD and bridge ready (" + gameVersion + ")");
     }
 
     private static void Close() {
         if (publisher == null) return;
+        hud.Close();
         publisher.Offer(Base(false));
         publisher.Dispose();
         publisher = null;
@@ -116,7 +120,7 @@ public static class Bridge {
     }
 
     private static Fields Base(bool connected) => new() {
-        ["protocol"] = 1, ["gameVersion"] = gameVersion, ["session"] = session, ["pid"] = Environment.ProcessId,
+        ["protocol"] = 1, ["gameVersion"] = gameVersion, ["session"] = session,
         ["connected"] = connected, ["screen"] = "idle", ["run"] = new Fields(),
         ["options"] = Array.Empty<Fields>(), ["enemies"] = Array.Empty<Fields>(), ["map"] = new Fields()
     };
@@ -136,7 +140,10 @@ public static class Bridge {
 
     private static void OnFrame() {
         ulong now = Time.GetTicksMsec();
-        if (now < nextSample || publisher == null || scene == null) return;
+        if (publisher == null || scene == null) return;
+        if (now < nextSample) { if (!Read("hudLayout", hud.RefreshGeometry, now)) hud.Close(); return; }
+        HudBindings.BeginSample();
+        scene.DecisionOwner = null;
         nextSample = now + 125;
         var frame = Base(true);
         var capabilities = new List<string>();
@@ -144,8 +151,13 @@ public static class Bridge {
             if (MegaCrit.Sts2.Core.Localization.LocManager.Instance?.Language is { Length: > 0 } language)
                 frame["language"] = language;
         }, now);
-        if (Read("window", () => frame["window"] = WindowInfo.Get(), now)) capabilities.Add("window");
         Read("readers", () => FeatureRouter.Capture(frame, scene, (name, read) => Read(name, read, now), capabilities), now);
+        if (Read("runHud", () => {
+            if (hud.Update(frame, scene, session, publisher.Hud)) capabilities.Add("runHud");
+        }, now) == false) {
+            hud.Close();
+            frame.Remove("hudOwner"); frame.Remove("hudProtocol"); frame.Remove("hudRevision");
+        }
         frame["capabilities"] = capabilities;
         if (Equals(frame["screen"], "idle")) nextSample = now + 350;
         publisher.Offer(frame);

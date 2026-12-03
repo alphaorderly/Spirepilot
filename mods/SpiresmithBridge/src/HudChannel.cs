@@ -1,0 +1,154 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Text.Json;
+using System.Threading;
+
+namespace SpiresmithBridge;
+
+// Only presentation fields cross the return channel. File access stays on the snapshot worker.
+internal sealed class HudOption {
+    public string Key { get; set; } = "";
+    public string Badge { get; set; } = "";
+    public string? Condition { get; set; }
+    public string Metrics { get; set; } = "";
+    public string Facts { get; set; } = "";
+    // Absent on older v2 desktops, which send the display strings above.
+    public HudStat[]? Stats { get; set; }
+    public string? Tier { get; set; }
+    public string[] TierDetails { get; set; } = Array.Empty<string>();
+    public string? Reason { get; set; }
+}
+internal sealed record HudStat(string Kind, string Label, string Value, double? Percent = null);
+internal sealed class HudRoute {
+    public string Key { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string? Reason { get; set; }
+    public int[][] Nodes { get; set; } = Array.Empty<int[]>();
+}
+internal sealed class HudPlan {
+    public int Next { get; set; }
+    public HudStep[] Steps { get; set; } = Array.Empty<HudStep>();
+}
+internal sealed class HudStep {
+    public string Label { get; set; } = "";
+}
+internal sealed class HudPurchase {
+    public bool Alternative { get; set; }
+    public string[] Keys { get; set; } = Array.Empty<string>();
+    public long Cost { get; set; }
+    public long Remaining { get; set; }
+}
+internal sealed class Presentation {
+    public string Source { get; set; } = "";
+    public HudPurchase[] Purchases { get; set; } = Array.Empty<HudPurchase>();
+    public string Title { get; set; } = "";
+    public string Tab { get; set; } = "";
+    public string Summary { get; set; } = "";
+    public string[] Notes { get; set; } = Array.Empty<string>();
+    public string[] Ledger { get; set; } = Array.Empty<string>();
+    public HudStat[]? Sources { get; set; }
+    public HudOption[] Options { get; set; } = Array.Empty<HudOption>();
+    public HudRoute[] Routes { get; set; } = Array.Empty<HudRoute>();
+    public HudPlan? Plan { get; set; }
+}
+internal sealed class HudReply {
+    public string? Screen { get; set; }
+    public long? Request { get; set; }
+    public Presentation? Presentation { get; set; }
+    public int Protocol { get; set; }
+    public string? Session { get; set; }
+    public long Revision { get; set; }
+    public string? Client { get; set; }
+    public string? Language { get; set; }
+    public string? Position { get; set; }
+    public int FontSize { get; set; } = 14;
+    public bool Overlay { get; set; } = true;
+    public bool Guide { get; set; } = true;
+    public bool Hidden { get; set; }
+    public string? Status { get; set; }
+    public string? Choice { get; set; }
+    public string? Target { get; set; }
+    internal DateTime Written;
+    internal bool Recent {
+        get {
+            var age = DateTime.UtcNow - Written;
+            return age >= TimeSpan.FromSeconds(-1) && age < TimeSpan.FromSeconds(6);
+        }
+    }
+    internal bool Fresh(string session, long revision) => Session == session && Revision == revision && Recent;
+    internal bool Matches(string session, long revision, string screen, HudReply? settings, long? request) =>
+        Protocol == 2 && Fresh(session, revision) && Screen == screen && settings?.Recent == true
+        && !string.IsNullOrEmpty(Client) && Client == settings.Client && Request == request;
+}
+
+internal sealed class HudChannel {
+    private static readonly JsonSerializerOptions json = new() { PropertyNameCaseInsensitive = true };
+    private sealed class Slot {
+        private DateTime stamp;
+        private HudReply? value;
+        public HudReply? Value => Volatile.Read(ref value);
+        public void Read(string path, long limit) {
+            try {
+                var info = new FileInfo(path);
+                if (info.Exists && info.Length > 0 && info.Length <= limit) {
+                    if (info.LastWriteTimeUtc == stamp) return;
+                    using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    var data = JsonSerializer.Deserialize<HudReply>(file, json);
+                    if (data?.Protocol == 2) {
+                        data.Written = info.LastWriteTimeUtc;
+                        Volatile.Write(ref value, data);
+                        stamp = info.LastWriteTimeUtc;
+                        return;
+                    }
+                }
+            } catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { }
+            stamp = default;
+            Volatile.Write(ref value, null);
+        }
+    }
+    private readonly Slot settings = new(), reply = new();
+    public HudReply? Settings => settings.Value;
+    public HudReply? Reply => reply.Value;
+    public void Poll(string directory) {
+        settings.Read(Path.Combine(directory, "hud-settings-v2.json"), 8192);
+        reply.Read(Path.Combine(directory, "hud-v2.json"), 1024 * 1024);
+    }
+}
+
+// Keep a recommendation through card animations. Invalidate it immediately on a changed combat decision.
+internal sealed class HudRevision {
+    private int? previous;
+    public long Value { get; private set; }
+
+    public void Leave() => previous = null;
+    public void Observe(Fields frame) {
+        var hash = new HashCode();
+        foreach (var key in new[] { "screen", "screenId", "subscreen", "prompt", "description", "eventId", "inCombat", "run", "combatTurn", "options", "enemies", "allies", "map" })
+            Add(ref hash, frame.GetValueOrDefault(key));
+        if (frame["screen"] is "selection" or "upgrade" or "reward" or "shop")
+            foreach (var option in RunHud.Rows(frame,"options"))
+                hash.Add(HudBindings.Bound(option)?.GetInstanceId());
+        int current = hash.ToHashCode();
+        if (previous != current) Value++;
+        previous = current;
+    }
+
+    private static void Add(ref HashCode hash, object? data) {
+        switch (data) {
+            case Fields fields:
+                foreach (var (key, value) in fields) {
+                    if (key is "savePath" or "profile" or "seed") continue;
+                    hash.Add(key);
+                    Add(ref hash, value);
+                }
+                break;
+            case IEnumerable sequence when data is not string:
+                foreach (var value in sequence) Add(ref hash, value);
+                hash.Add(-1);
+                break;
+            default: hash.Add(data); break;
+        }
+    }
+}

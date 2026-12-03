@@ -217,6 +217,7 @@ const ITEM_FIELDS: &[&str] = &[
     "rarity",
     "currentDescription",
     "upgradedDescription",
+    "upgradedCost",
     "energy",
     "maxEnergy",
     "counter",
@@ -255,6 +256,9 @@ pub fn semantic(frame: &Value) -> Value {
             "playerId",
         ],
     );
+    if frame["hudProtocol"] == 2 {
+        out["hudRevision"] = frame["hudRevision"].clone();
+    }
     let r = &frame["run"];
     let mut run = only(
         r,
@@ -340,7 +344,7 @@ pub fn semantic(frame: &Value) -> Value {
 pub fn remote_input(input: &Value) -> Value {
     let mut safe = input.clone();
     if let Some(m) = safe.as_object_mut() {
-        for k in ["session", "runStartTime", "screenId", "playerId", "combatTurn"] {
+        for k in ["session", "runStartTime", "screenId", "playerId", "combatTurn", "hudRevision"] {
             m.remove(k);
         }
     }
@@ -366,4 +370,21 @@ pub fn remote_input(input: &Value) -> Value {
         })
         .collect();
     safe
+}
+
+#[cfg(test)]
+mod hud_tests {
+    use super::*;
+
+    #[test]
+    fn a_reopened_reward_invalidates_advice_but_moving_its_cards_does_not() {
+        let mut frame = json!({"protocol":1,"session":"s","screen":"reward","hudProtocol":2,
+            "hudRevision":12,"run":{},"options":[{"key":"a","x":0.4}]});
+        let key = semantic(&frame);
+        frame["options"][0]["x"] = json!(0.6);
+        assert_eq!(key, semantic(&frame));
+        frame["hudRevision"] = json!(13);
+        assert_ne!(key, semantic(&frame));
+        assert!(remote_input(&key).get("hudRevision").is_none());
+    }
 }

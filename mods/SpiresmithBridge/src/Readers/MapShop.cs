@@ -32,13 +32,20 @@ internal static class ShopReader {
                 if (row.TryGetValue("cost", out var energyCost)) row["energyCost"] = energyCost;
                 if (cardEntry.IsOnSale) row["onSale"] = true;
             }
+            HudBindings.Artwork(row, () => entry switch {
+                MerchantCardEntry card => card.CreationResult?.Card?.Portrait,
+                MerchantRelicEntry relic => relic.Model?.Icon,
+                MerchantPotionEntry potion => potion.Model?.Image,
+                _ => null
+            });
             row["enabled"] = entry.EnoughGold && slot.Hitbox?.IsEnabled == true && (entry is not MerchantPotionEntry || player.HasOpenPotionSlots);
             row["cost"] = entry.Cost;
             row["key"] = "shop:" + options.Count + ":" + row["id"];
-            WindowInfo.Anchor(row, slot.Hitbox ?? (Control)slot);
+            HudBindings.Anchor(row, slot.Hitbox ?? (Control)slot);
             options.Add(row);
         }
         options.Add(new Fields { ["id"]="LEAVE", ["key"]="LEAVE", ["name"]="Leave shop", ["description"]="", ["kind"]="leave", ["enabled"]=true });
+        scene.DecisionOwner = inventory;
         frame["screen"] = "shop";
         frame["options"] = options;
     }
@@ -58,19 +65,18 @@ internal static class MapReader {
                 ["available"] = control.State == MapPointState.Travelable && mapScreen.IsTravelEnabled && !mapScreen.IsTraveling,
                 ["visited"] = control.State == MapPointState.Traveled,
                 ["children"] = point.Children.Select(p => new[]{p.coord.col,p.coord.row}).ToArray() };
-            WindowInfo.Anchor(row, control);
+            HudBindings.Anchor(row, control);
             nodes.Add(row);
             if (!Equals(row["available"], true)) continue;
             string id = coord.col + "," + coord.row;
             var option = new Fields { ["id"]=id, ["key"]=id, ["kind"]="map", ["mapKind"]=row["kind"], ["name"]=row["kind"],
                 ["description"]="", ["enabled"]=true, ["col"]=coord.col, ["row"]=coord.row };
-            foreach (string axis in new[] {"x", "y", "width", "height"})
-                if (row.TryGetValue(axis, out var value)) option[axis] = value;
             options.Add(option);
         }
         var boots = player.Relics.OfType<WingedBoots>().FirstOrDefault();
         var graph = new Fields { ["nodes"]=nodes, ["boots"]=Math.Max(0, boots?.DisplayAmount ?? 0) };
         if (state.CurrentMapCoord is { } current) graph["current"] = new Fields { ["col"]=current.col, ["row"]=current.row };
+        scene.DecisionOwner = mapScreen;
         frame["screen"] = "map";
         frame["map"] = graph;
         frame["options"] = options;

@@ -44,9 +44,7 @@ impl GuideTerms {
     pub fn new(options: &[Value], deck: &[Value], relics: &[Value]) -> Self {
         Self {
             offered: names(
-                options
-                    .iter()
-                    .filter(|o| s(o, "kind") == "card" && o["enabled"] != false),
+                options.iter().filter(|o| o["enabled"] != false).flat_map(super::card_tier::cards),
             ),
             held: names(deck.iter().chain(relics)),
         }

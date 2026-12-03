@@ -1,6 +1,6 @@
+mod card_tier;
 mod combat;
 mod decision;
-mod history;
 mod map;
 mod remote;
 mod reward;
@@ -9,13 +9,11 @@ mod settings;
 pub(crate) use decision::{plain, screen_name};
 pub(crate) use map::entry_label as map_entry_label;
 use decision::{items, s, tr};
-pub use history::HistoryRow;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 pub use settings::{Profile, Settings};
+pub(crate) use settings::atomic_write;
 use std::{
-    collections::HashMap,
-    hash::{DefaultHasher, Hasher},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -23,12 +21,10 @@ use std::{
         Arc, Mutex,
     },
     thread,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
 const PREFS: &str = "native-settings-v1.json";
-const HISTORY: &str = "native-history-v1.json";
-const HISTORY_LIMIT: usize = 24;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Route {
@@ -67,6 +63,8 @@ pub struct OptionInsight {
     pub lift_sample: Option<i64>,
     #[serde(default)]
     pub tier: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub card_tiers: Vec<card_tier::CardTier>,
     #[serde(default)]
     pub scope: String,
     #[serde(default)]
@@ -77,6 +75,23 @@ pub struct OptionInsight {
     pub better_when: Option<String>,
     #[serde(default)]
     pub target_id: Option<String>,
+}
+impl OptionInsight {
+    pub fn tier_label(&self, en: bool) -> Option<String> {
+        if self.card_tiers.is_empty() {
+            return self
+                .tier
+                .as_ref()
+                .map(|grade| format!("{} {grade}", tr(en, "티어", "Tier")));
+        }
+        Some(
+            self.card_tiers
+                .iter()
+                .map(|c| c.label(en))
+                .collect::<Vec<_>>()
+                .join(" / "),
+        )
+    }
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CodexMeta {
@@ -100,37 +115,19 @@ pub struct CodexMeta {
     #[serde(default)]
     pub encounter_risks: Vec<String>,
 }
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct EntityHistoryStat {
-    pub entity_type: String,
-    pub entity_id: String,
-    pub name: String,
-    pub win_rate: Option<f64>,
-    pub pick_rate: Option<f64>,
-    pub elo: Option<f64>,
-    pub sample: Option<i64>,
-    pub trend: Vec<(String, f64)>,
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Purchase {
+    pub alternative: bool,
+    pub keys: Vec<String>,
+    pub cost: i64,
+    pub remaining: i64,
 }
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct SimilarWinRun {
-    pub id: String,
-    pub label: String,
-    pub summary: String,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct ReviewStats {
-    pub entries: Vec<EntityHistoryStat>,
-    pub similar_runs: Vec<SimilarWinRun>,
-    pub note: String,
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Advice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub combat_plan: Option<combat::CombatPlan>,
-    pub id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub purchases: Vec<Purchase>,
     pub title: String,
     pub detail: String,
     pub source: String,
@@ -168,44 +165,6 @@ impl Advice {
         }
     }
 }
-fn signature(v: &Value) -> String {
-    let mut h = DefaultHasher::new();
-    h.write(v.to_string().as_bytes());
-    format!("{:016x}", h.finish())
-}
-fn row_id(input: &Value) -> String {
-    let run = &input["run"];
-    let identity = run
-        .get("startTime")
-        .filter(|v| !v.is_null())
-        .or_else(|| run.get("runStartTime"))
-        .unwrap_or(&input["session"]);
-    let options: Vec<_> = items(input, "options")
-        .iter()
-        .map(|o| {
-            json!([
-                o["id"],
-                o["key"],
-                o["upgrades"],
-                o["upgrade"],
-                o["upgradeLevel"],
-                o["enchantment"]
-            ])
-        })
-        .collect();
-    signature(&json!([
-        identity,
-        run["floor"],
-        run["act"],
-        input["screen"],
-        input["eventId"],
-        input["screenId"],
-        input["turn"],
-        run["turn"],
-        options
-    ]))
-}
-
 #[derive(Debug, PartialEq)]
 pub enum LiveState {
     Idle,
@@ -215,70 +174,25 @@ pub enum LiveState {
     Failed(String),
 }
 
+#[derive(Debug, PartialEq)]
+pub enum CodexConnection {
+    Idle,
+    Checking,
+    Finished(Result<String, String>),
+}
+
 struct LiveJob {
     rev: u64,
     input: Value,
-    id: String,
     profile: (Profile, String),
     codex_key: Option<String>,
     en: bool,
 }
 enum Event {
     Live(u64, Result<Advice, String>),
-    Review(String, u64, Result<Advice, String>),
-    HistoryStats(String, u64, Result<ReviewStats, String>),
     Models(u64, Result<Vec<String>, String>),
     Test(u64, Result<(), String>),
     CodexTest(u64, Result<String, String>),
-    Save(Option<Value>),
-    Storage(String),
-}
-enum HistoryTask {
-    Write(Vec<HistoryRow>),
-    Flush(mpsc::SyncSender<Result<(), String>>),
-}
-struct HistoryWriter(Sender<HistoryTask>);
-impl HistoryWriter {
-    fn open(path: PathBuf, tx: Sender<Event>) -> Self {
-        let (send, rx) = mpsc::channel::<HistoryTask>();
-        thread::spawn(move || {
-            let mut last = Ok(());
-            while let Ok(task) = rx.recv() {
-                let mut pending = None;
-                let mut batch = vec![task];
-                batch.extend(rx.try_iter());
-                for action in batch {
-                    match action {
-                        HistoryTask::Write(rows) => pending = Some(rows),
-                        HistoryTask::Flush(ack) => {
-                            if let Some(rows) = pending.take() {
-                                last = store_history(&path, &rows);
-                            }
-                            let _ = ack.send(last.clone());
-                        }
-                    }
-                }
-                if let Some(rows) = pending {
-                    last = store_history(&path, &rows);
-                    if let Err(e) = &last {
-                        let _ = tx.send(Event::Storage(e.clone()));
-                    }
-                }
-            }
-        });
-        Self(send)
-    }
-    fn flush(&self) -> Result<(), String> {
-        let (tx, rx) = mpsc::sync_channel(1);
-        self.0
-            .send(HistoryTask::Flush(tx))
-            .map_err(|_| "History writer stopped".to_string())?;
-        rx.recv()
-            .map_err(|_| "History writer stopped".to_string())?
-    }
-}
-fn store_history(path: &Path, rows: &[HistoryRow]) -> Result<(), String> {
-    settings::atomic_write(path, &serde_json::to_vec(rows).map_err(|e| e.to_string())?)
 }
 struct LiveQueue {
     latest: Arc<Mutex<Option<LiveJob>>>,
@@ -333,7 +247,7 @@ fn worker(
             }
             let (profile, secret) = &job.profile;
             let answer = remote::advise(
-                http, profile, secret, &job.input, &data, &job.id, job.en, false, &current,
+                http, profile, secret, &job.input, &data, job.en, &current,
             );
             let _ = tx.send(Event::Live(job.rev, answer));
         }
@@ -346,13 +260,11 @@ pub struct Coach {
     pub advice: Option<Advice>,
     pub live_state: LiveState,
     tracking: Option<combat::Tracking>,
-    pub history: Vec<HistoryRow>,
-    pub review_stats: HashMap<String, ReviewStats>,
     pub status: String,
+    pub codex_connection: CodexConnection,
     pub models: Vec<String>,
     dir: PathBuf,
     current: Option<Value>,
-    current_id: String,
     rev: Arc<AtomicU64>,
     queue: LiveQueue,
     tx: Sender<Event>,
@@ -360,25 +272,15 @@ pub struct Coach {
     due: Option<Instant>,
     live_pending: bool,
     offline: bool,
-    reviews: HashMap<String, u64>,
-    stats_jobs: HashMap<String, u64>,
     extra_jobs: usize,
-    utility_version: u64,
     models_version: u64,
     test_version: u64,
-    save_path: Option<PathBuf>,
-    writer: HistoryWriter,
-    save_time: Option<(SystemTime, u64)>,
-    next_save_check: Instant,
-    save_pending: bool,
-    last_run: Option<i64>,
-    finished_check: Option<(i64, Instant, u8)>,
+    codex_test_version: u64,
     protected_storage: bool,
 }
 impl Drop for Coach {
     fn drop(&mut self) {
         self.rev.fetch_add(1, Ordering::Release);
-        let _ = self.writer.flush();
     }
 }
 impl Coach {
@@ -388,19 +290,16 @@ impl Coach {
         let queue = worker(rev.clone(), tx.clone(), || {
             (remote::Codex::default(), remote::client())
         });
-        let writer = HistoryWriter::open(dir.join(HISTORY), tx.clone());
         let mut obj = Self {
             settings: Settings::default(),
             advice: None,
             live_state: LiveState::Idle,
             tracking: None,
-            history: vec![],
-            review_stats: HashMap::new(),
             status: String::new(),
+            codex_connection: CodexConnection::Idle,
             models: vec![],
             dir,
             current: None,
-            current_id: String::new(),
             rev,
             queue,
             tx,
@@ -408,19 +307,10 @@ impl Coach {
             due: None,
             live_pending: false,
             offline: false,
-            reviews: HashMap::new(),
-            stats_jobs: HashMap::new(),
             extra_jobs: 0,
-            utility_version: 0,
             models_version: 0,
             test_version: 0,
-            save_path: None,
-            writer,
-            save_time: None,
-            next_save_check: Instant::now(),
-            save_pending: false,
-            last_run: None,
-            finished_check: None,
+            codex_test_version: 0,
             protected_storage: false,
         };
         if let Err(err) = obj.load() {
@@ -431,63 +321,38 @@ impl Coach {
     }
     fn load(&mut self) -> Result<(), String> {
         let prefs = settings::json_file(&self.dir.join(PREFS))?;
-        let archive = settings::json_file(&self.dir.join(HISTORY))?;
-        if let Some(v) = archive.as_ref() {
-            self.history = serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
-        }
         if let Some(v) = prefs {
             let settings: Settings = serde_json::from_value(v).map_err(|e| e.to_string())?;
             settings.validate()?;
             self.settings = settings;
-        } else if [
-            "spiresmith-guide.json",
-            "spiresmith-rewards.json",
-            "config.json",
-        ]
-        .iter()
-        .any(|file| self.dir.join(file).is_file())
+        } else if ["spiresmith-guide.json", "config.json"]
+            .iter()
+            .any(|file| self.dir.join(file).is_file())
         {
             let existing = self.dir.clone();
             self.import_legacy(&existing)?;
         }
         Ok(())
     }
-    fn persist_history(&mut self) {
-        if self.protected_storage {
-            return;
-        }
-        if self
-            .writer
-            .0
-            .send(HistoryTask::Write(self.history.clone()))
-            .is_err()
-        {
-            self.status = "History writer stopped".into();
-        }
-    }
     pub fn import_legacy(&mut self, path: &Path) -> Result<(), String> {
         if self.protected_storage {
-            return Err("Existing settings or history could not be read".into());
+            return Err("Existing settings could not be read".into());
         }
         let saved = settings::json_file(&path.join("spiresmith-guide.json"))?;
-        let rows = settings::json_file(&path.join("spiresmith-rewards.json"))?;
-        if saved.is_none()
-            && rows.is_none()
-            && (path != self.dir || !path.join("config.json").is_file())
-        {
-            return Err("Spiresmith settings or history were not found".into());
-        }
-        let config = settings::json_file(&path.join("config.json"))?.unwrap_or(Value::Null);
-        let proposed = Settings::from_legacy(&saved.unwrap_or_else(|| json!({})), &config)?;
-        let mut history = self.history.clone();
-        if let Some(rows) = rows {
-            for row in history::from_legacy(&rows) {
-                if history.iter().all(|old| old.id != row.id) {
-                    history.push(row);
-                }
+        let config = settings::json_file(&path.join("config.json"))?;
+        if saved.is_none() {
+            let has_settings = config.as_ref().and_then(Value::as_object).is_some_and(|cfg| {
+                path == self.dir
+                    || cfg.keys().any(|key| key == "sts2" || key.starts_with("sts2."))
+            });
+            if !has_settings {
+                return Err("Spiresmith settings were not found".into());
             }
-            history.truncate(HISTORY_LIMIT);
         }
+        let proposed = Settings::from_legacy(
+            &saved.unwrap_or(Value::Null),
+            &config.unwrap_or(Value::Null),
+        )?;
         if path != self.dir {
             for p in &proposed.profiles {
                 if settings::optional_key(&self.dir, p)?.is_none() {
@@ -498,13 +363,10 @@ impl Coach {
             }
         }
         // Publishing prefs last also acts as a migration marker. Re-running a partial import is safe.
-        self.writer.flush()?;
-        store_history(&self.dir.join(HISTORY), &history)?;
         settings::atomic_write(
             &self.dir.join(PREFS),
             &serde_json::to_vec_pretty(&proposed).map_err(|e| e.to_string())?,
         )?;
-        self.history = history;
         self.settings = proposed;
         self.refresh();
         Ok(())
@@ -516,7 +378,7 @@ impl Coach {
         key: Option<&str>,
     ) -> Result<(), String> {
         if self.protected_storage {
-            return Err("Existing settings or history could not be read".into());
+            return Err("Existing settings could not be read".into());
         }
         proposed.validate()?;
         let bytes = serde_json::to_vec_pretty(&proposed).map_err(|e| e.to_string())?;
@@ -545,7 +407,6 @@ impl Coach {
             return Err(err);
         }
         self.settings = proposed;
-        self.reviews.clear();
         self.refresh();
         Ok(())
     }
@@ -557,38 +418,82 @@ impl Coach {
         self.refresh();
         Ok(())
     }
-    pub fn codex_has_key(&self) -> bool {
-        settings::optional_codex_key(&self.dir).is_ok_and(|k| k.is_some())
+    pub fn codex_has_key(&self) -> Result<bool, String> {
+        settings::optional_codex_key(&self.dir).map(|key| key.is_some())
     }
-    pub fn set_codex_key(&mut self, key: &str) -> Result<(), String> {
+    fn validate_codex_key(&self, key: &str) -> Result<(), String> {
+        if key.strip_prefix("sk-codex-").is_some_and(|token| {
+            !token.is_empty()
+                && token
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        }) && settings::valid_key_format(key)
+        {
+            Ok(())
+        } else {
+            Err(tr(
+                self.settings.language == "en",
+                "Spire Codex 프로필에서 발급받은 sk-codex- 키 전체를 입력하세요.",
+                "Enter the full sk-codex- key issued on your Spire Codex profile.",
+            )
+            .into())
+        }
+    }
+    pub fn save_codex_key_and_test(&mut self, key: &str) -> Result<(), String> {
+        let key = key.trim();
+        self.validate_codex_key(key)?;
         settings::write_codex_key(&self.dir, key)?;
         self.refresh();
+        self.test_codex_connection("");
         Ok(())
     }
     pub fn remove_codex_key(&mut self) -> Result<(), String> {
         settings::write_codex_key(&self.dir, "")?;
+        self.clear_codex_test();
         self.refresh();
         Ok(())
     }
-    pub fn test_codex_connection(&mut self, entered: &str) -> Result<(), String> {
-        if self.offline {
-            return Err("Network is disabled in replay".into());
-        }
-        let key = if entered.trim().is_empty() {
-            settings::optional_codex_key(&self.dir)?
-        } else {
-            Some(entered.trim().to_owned())
+    pub fn clear_codex_test(&mut self) {
+        self.codex_test_version += 1;
+        self.codex_connection = CodexConnection::Idle;
+    }
+    fn codex_request_key(&self, entered: &str) -> Result<Option<String>, String> {
+        let key = match entered.trim() {
+            "" => settings::optional_codex_key(&self.dir)?,
+            draft => Some(draft.to_owned()),
         };
+        if let Some(value) = &key {
+            self.validate_codex_key(value)?;
+        }
+        Ok(key)
+    }
+    pub fn test_codex_connection(&mut self, entered: &str) {
+        self.clear_codex_test();
         let en = self.settings.language == "en";
+        if self.offline {
+            self.codex_connection = CodexConnection::Finished(Err(tr(
+                en,
+                "오프라인 모드에서는 연결을 확인할 수 없습니다.",
+                "Connection testing is unavailable in offline mode.",
+            )
+            .into()));
+            return;
+        }
+        let key = match self.codex_request_key(entered) {
+            Ok(key) => key,
+            Err(err) => {
+                self.codex_connection = CodexConnection::Finished(Err(err));
+                return;
+            }
+        };
         let tx = self.tx.clone();
-        self.test_version += 1;
-        let version = self.test_version;
+        let version = self.codex_test_version;
+        self.codex_connection = CodexConnection::Checking;
         self.extra_jobs += 1;
         thread::spawn(move || {
             let r = remote::client().and_then(|h| remote::test_codex(&h, key.as_deref(), en));
             let _ = tx.send(Event::CodexTest(version, r));
         });
-        Ok(())
     }
     pub fn set_offline(&mut self, offline: bool) {
         if self.offline != offline {
@@ -597,20 +502,13 @@ impl Coach {
         }
     }
     pub fn clear(&mut self) {
-        self.queue_finished();
         self.current = None;
         self.advice = None;
         self.live_state = LiveState::Idle;
         self.tracking = None;
-        self.current_id.clear();
         self.rev.fetch_add(1, Ordering::Release);
         self.due = None;
         self.live_pending = false;
-    }
-    fn queue_finished(&mut self) {
-        if let Some(start) = self.last_run.take() {
-            self.finished_check = Some((start, Instant::now(), 0));
-        }
     }
     fn refresh(&mut self) {
         self.models.clear();
@@ -628,21 +526,6 @@ impl Coach {
             self.clear();
             return;
         }
-        if let Some(path) = frame["run"]["savePath"].as_str().filter(|s| !s.is_empty()) {
-            let file = PathBuf::from(path);
-            if self.save_path.as_ref() != Some(&file) {
-                self.save_path = Some(file);
-                self.save_time = None;
-            }
-        }
-        if let Some(start) = frame["run"]["startTime"].as_i64().filter(|n| *n > 0) {
-            if self.last_run.is_some_and(|last| last != start) {
-                self.queue_finished();
-            }
-            self.last_run = Some(start);
-        } else if s(frame, "screen") == "idle" {
-            self.queue_finished();
-        }
         let current = decision::semantic(frame);
         if self.current.as_ref() == Some(&current) {
             return;
@@ -651,12 +534,10 @@ impl Coach {
         let progress = tracking.as_mut().map(|t| t.observe(&current));
         self.activate(current);
         match progress {
-            Some(combat::Progress::Show(mut advice)) => {
-                advice.id = self.current_id.clone();
+            Some(combat::Progress::Show(advice)) => {
                 self.live_state = LiveState::Idle;
                 self.advice = Some(advice);
                 self.tracking = tracking;
-                self.remember();
             }
             Some(combat::Progress::Resolving) => self.tracking = tracking,
             _ => {}
@@ -667,7 +548,6 @@ impl Coach {
         self.rev.fetch_add(1, Ordering::Release);
         self.due = None;
         self.live_pending = false;
-        self.current_id = row_id(&current);
         self.advice = None;
         self.live_state = LiveState::Idle;
         let screen = s(&current, "screen");
@@ -696,59 +576,29 @@ impl Coach {
             || turn.is_null()
             || (turn["ready"] == true && turn["playerTurn"] == true);
         self.current = Some(current);
-        if is_decision && actionable {
-            self.remember();
-            if self.settings.show_guide && !self.offline && can_choose && !in_combat_menu {
-                if !self.settings.ai_enabled {
-                    self.live_state = LiveState::NeedsSetup;
-                } else if combat {
-                    self.live_state = if self.settings.profile(&self.settings.live_profile)
-                        .is_ok_and(|p| self.profile_has_key(p))
-                    {
-                        LiveState::CombatReady
-                    } else {
-                        LiveState::NeedsSetup
-                    };
-                } else {
-                    self.due = Some(Instant::now() + Duration::from_millis(350));
-                    self.live_state = LiveState::Waiting;
-                }
-            }
+        if !is_decision
+            || !actionable
+            || !self.settings.show_guide
+            || self.offline
+            || !can_choose
+            || in_combat_menu
+        {
+            return;
         }
-    }
-    fn remember(&mut self) {
-        let Some(input) = &self.current else { return };
-        let id = self.current_id.clone();
-        let floor = decision::number(&input["run"], "floor").unwrap_or(0);
-        let screen = screen_name(s(input, "screen"), self.settings.language == "en");
-        let title = format!("{floor}F · {screen}");
-        if let Some(prior) = self.history.iter_mut().find(|h| h.id == id) {
-            if prior.input != *input {
-                prior.review = None;
-                self.reviews.remove(&id);
-                self.stats_jobs.remove(&id);
-                self.review_stats.remove(&id);
-            } else if self.advice.is_none() || prior.advice == self.advice {
-                return;
-            }
-            prior.advice = self.advice.clone();
-            prior.input = input.clone();
-            prior.title = title;
+        if !self.settings.ai_enabled {
+            self.live_state = LiveState::NeedsSetup;
+        } else if combat {
+            self.live_state = if self.settings.profile(&self.settings.live_profile)
+                .is_ok_and(|p| self.profile_has_key(p))
+            {
+                LiveState::CombatReady
+            } else {
+                LiveState::NeedsSetup
+            };
         } else {
-            self.history.insert(
-                0,
-                HistoryRow {
-                    id,
-                    title,
-                    advice: self.advice.clone(),
-                    review: None,
-                    actual: None,
-                    input: input.clone(),
-                },
-            );
-            self.history.truncate(HISTORY_LIMIT);
+            self.due = Some(Instant::now() + Duration::from_millis(350));
+            self.live_state = LiveState::Waiting;
         }
-        self.persist_history();
     }
     pub fn request_combat(&mut self) {
         if self.live_state == LiveState::CombatReady {
@@ -765,7 +615,7 @@ impl Coach {
         }
     }
     pub fn busy(&self) -> bool {
-        self.due.is_some() || self.live_pending || self.extra_jobs > 0 || self.save_pending
+        self.due.is_some() || self.live_pending || self.extra_jobs > 0
     }
     pub fn poll(&mut self) {
         while let Ok(event) = self.rx.try_recv() {
@@ -782,9 +632,8 @@ impl Coach {
                     self.live_pending = self.queue.submit(LiveJob {
                         rev: self.rev.load(Ordering::Acquire),
                         input: input.clone(),
-                        id: self.current_id.clone(),
                         profile,
-                        codex_key: settings::optional_codex_key(&self.dir).ok().flatten(),
+                        codex_key: self.codex_request_key("").ok().flatten(),
                         en: self.settings.language == "en",
                     });
                     if !self.live_pending {
@@ -794,66 +643,10 @@ impl Coach {
                 Err(_) => self.live_state = LiveState::NeedsSetup,
             }
         }
-        if !self.save_pending && now >= self.next_save_check {
-            self.next_save_check = now + Duration::from_secs(1);
-            self.check_save(now);
-        }
-    }
-    fn check_save(&mut self, now: Instant) {
-        let mut current = None;
-        if let Some(path) = &self.save_path {
-            let valid = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| matches!(n, "current_run.save" | "current_run_mp.save"));
-            if valid {
-                if let Ok(meta) = path.metadata() {
-                    if meta.is_file() && meta.len() <= 16_777_216 {
-                        let stamp = meta.modified().ok().map(|m| (m, meta.len()));
-                        if stamp != self.save_time {
-                            current = Some(path.clone());
-                            self.save_time = stamp;
-                        }
-                    }
-                }
-            }
-        }
-        let finished = self
-            .finished_check
-            .and_then(|(start, due, _)| (now >= due).then_some(start));
-        if let Some((start, _, attempt)) = self.finished_check {
-            if finished.is_some() {
-                self.finished_check =
-                    (attempt < 2).then_some((start, now + Duration::from_secs(4), attempt + 1));
-            }
-        }
-        if current.is_none() && finished.is_none() {
-            return;
-        }
-        let tx = self.tx.clone();
-        self.save_pending = true;
-        thread::spawn(move || {
-            let files = current
-                .into_iter()
-                .chain(finished.and_then(crate::game::finished_run));
-            let mut found = false;
-            for path in files {
-                if path.metadata().is_ok_and(|m| m.len() <= 16_777_216) {
-                    if let Ok(Some(v)) = settings::json_file(&path) {
-                        found = true;
-                        let _ = tx.send(Event::Save(Some(v)));
-                    }
-                }
-            }
-            if !found {
-                let _ = tx.send(Event::Save(None));
-            }
-        });
     }
     fn handle(&mut self, event: Event) {
         let current_rev = self.rev.load(Ordering::Acquire);
         match event {
-            Event::Storage(error) => self.status = error,
             Event::Live(r, result) if r == current_rev => {
                 self.live_pending = false;
                 match result {
@@ -861,41 +654,11 @@ impl Coach {
                         self.live_state = LiveState::Idle;
                         self.tracking = self.current.as_ref().and_then(|frame| combat::Tracking::start(frame, &a));
                         self.advice = Some(a);
-                        self.remember();
                     }
                     Err(e) => {
                         self.advice = None;
                         self.live_state = LiveState::Failed(e);
                     }
-                }
-            }
-            Event::Review(id, rev, result) => {
-                self.extra_jobs = self.extra_jobs.saturating_sub(1);
-                if self.reviews.get(&id) != Some(&rev) {
-                    return;
-                }
-                self.reviews.remove(&id);
-                match result {
-                    Ok(advice) => {
-                        if let Some(r) = self.history.iter_mut().find(|r| r.id == id) {
-                            r.review = Some(advice);
-                            self.persist_history();
-                        }
-                    }
-                    Err(e) => self.status = e,
-                }
-            }
-            Event::HistoryStats(id, rev, result) => {
-                self.extra_jobs = self.extra_jobs.saturating_sub(1);
-                if self.stats_jobs.get(&id) != Some(&rev) {
-                    return;
-                }
-                self.stats_jobs.remove(&id);
-                match result {
-                    Ok(stats) => {
-                        self.review_stats.insert(id, stats);
-                    }
-                    Err(e) => self.status = e,
                 }
             }
             Event::Models(version, result) => {
@@ -924,28 +687,8 @@ impl Coach {
             }
             Event::CodexTest(version, result) => {
                 self.extra_jobs = self.extra_jobs.saturating_sub(1);
-                if self.test_version == version {
-                    self.status = match result {
-                        Ok(msg) => msg,
-                        Err(err) => err,
-                    };
-                }
-            }
-            Event::Save(data) => {
-                self.save_pending = false;
-                if let Some(save) = data {
-                    let mut changed = false;
-                    for row in &mut self.history {
-                        if row.actual.is_none() {
-                            if let Some(p) = history::saved_choice(&row.input, &save) {
-                                row.actual = Some(p);
-                                changed = true;
-                            }
-                        }
-                    }
-                    if changed {
-                        self.persist_history();
-                    }
+                if self.codex_test_version == version {
+                    self.codex_connection = CodexConnection::Finished(result);
                 }
             }
             _ => {}
@@ -999,159 +742,64 @@ impl Coach {
         });
         Ok(())
     }
-    pub fn history_stats_loading(&self, id: &str) -> bool {
-        self.stats_jobs.contains_key(id)
-    }
-    pub fn request_history_stats(&mut self, id: &str) -> Result<(), String> {
-        if self.offline {
-            return Err(tr(
-                self.settings.language == "en",
-                "오프라인/리플레이 모드에서는 커뮤니티 통계를 조회할 수 없습니다.",
-                "Community stats are disabled in offline/replay mode.",
-            )
-            .into());
-        }
-        let row = self
-            .history
-            .iter()
-            .find(|h| h.id == id)
-            .ok_or("History entry not found")?
-            .clone();
-        if self.stats_jobs.contains_key(id) {
-            return Ok(());
-        }
-        self.utility_version += 1;
-        let rev = self.utility_version;
-        self.stats_jobs.insert(id.to_owned(), rev);
-        let en = self.settings.language == "en";
-        let codex_key = settings::optional_codex_key(&self.dir).ok().flatten();
-        let tx = self.tx.clone();
-        let id_owned = id.to_owned();
-        self.extra_jobs += 1;
-        thread::spawn(move || {
-            let r = remote::client().map(|http| {
-                let deadline = Instant::now() + Duration::from_secs(10);
-                let mut codex = remote::Codex::default();
-                codex.set_api_key(codex_key);
-                codex.review_stats(
-                    &http,
-                    &row.input,
-                    row.advice.as_ref().and_then(|a| a.choice.as_deref()),
-                    row.actual.as_deref(),
-                    en,
-                    || Instant::now() < deadline,
-                )
-            });
-            let _ = tx.send(Event::HistoryStats(id_owned, rev, r));
-        });
-        Ok(())
-    }
-    pub fn request_review(&mut self, id: &str) -> Result<(), String> {
-        if !self.settings.ai_enabled {
-            return Err(tr(
-                self.settings.language == "en",
-                "복기하려면 AI 추천을 켜세요.",
-                "Enable AI recommendations to request a review.",
-            )
-            .into());
-        }
-        let (p, secret) = self.credentials(&self.settings.review_profile)?;
-        let row = self
-            .history
-            .iter()
-            .find(|h| h.id == id)
-            .ok_or("History entry not found")?
-            .clone();
-        if self.reviews.contains_key(id) {
-            return Ok(());
-        }
-        self.utility_version += 1;
-        let rev = self.utility_version;
-        self.reviews.insert(id.to_owned(), rev);
-        let en = self.settings.language == "en";
-        let codex_key = settings::optional_codex_key(&self.dir).ok().flatten();
-        let tx = self.tx.clone();
-        self.extra_jobs += 1;
-        thread::spawn(move || {
-            let r = remote::client().and_then(|http| {
-                let deadline = Instant::now() + Duration::from_secs(12);
-                let mut codex = remote::Codex::default();
-                codex.set_api_key(codex_key);
-                let data = codex.data(&http, &row.input, true, en, || Instant::now() < deadline);
-                remote::advise(
-                    &http,
-                    &p,
-                    &secret,
-                    &row.input,
-                    &data,
-                    &row.id,
-                    en,
-                    true,
-                    &|| true,
-                )
-            });
-            let _ = tx.send(Event::Review(row.id, rev, r));
-        });
-        Ok(())
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::sync::atomic::AtomicBool;
 
     #[test]
-    fn disabled_ai_records_the_scene_without_advice_or_a_live_job() {
+    fn live_scene_with_ai_disabled_does_not_create_a_history_file() {
         let dir = tempfile::tempdir().unwrap();
         let mut coach = Coach::open(dir.path().to_owned());
-        let mut frame = reward_frame("v0.111.1");
-        frame["run"]["floor"] = json!(1);
-        frame["run"]["startTime"] = json!(1234);
-        coach.update(&frame);
-        assert!(coach.advice.is_none());
-        assert!(coach.due.is_none());
+        coach.update(&reward_frame("v0.111.1"));
         coach.poll();
-        assert!(!coach.live_pending);
-        let choices: Vec<_> = items(&frame, "options")
-            .iter()
-            .filter(|o| o["kind"] == "card")
-            .map(|o| json!({"card": o["id"], "was_picked": o["id"] == "BODY_SLAM"}))
-            .collect();
-        coach.handle(Event::Save(Some(json!({
-            "start_time":1234,"players":[{}],"map_point_history":[[{"player_stats":[{"card_choices":choices}]}]]
-        }))));
+        assert_eq!(coach.live_state, LiveState::NeedsSetup);
+        assert!(coach.advice.is_none());
+        assert!(!coach.busy());
         drop(coach);
-        let restored = Coach::open(dir.path().to_owned());
-        assert_eq!(restored.history.len(), 1);
-        let row = &restored.history[0];
-        assert!(row.advice.is_none());
-        assert_eq!(row.actual.as_deref(), Some("몸통 박치기"));
+        assert!(!dir.path().join("native-history-v1.json").exists());
     }
 
     #[test]
-    fn an_existing_recommendation_is_only_restored_in_history() {
+    fn obsolete_review_data_does_not_block_existing_settings() {
         let dir = tempfile::tempdir().unwrap();
-        let frame = reward_frame("v0.111.1");
-        let input = decision::semantic(&frame);
-        let id = row_id(&input);
-        let archived = json!([{
-            "id": id, "title":"Card reward", "input":input, "review":null, "actual":"넘기기",
-            "advice":{"id":id,"title":"Card reward","detail":"Archived advice","source":"로컬 비교",
-                "options":[["넘기기","Archived reason"]],"choice":"reward:3:SKIP"}
-        }]);
-        std::fs::write(dir.path().join(HISTORY), archived.to_string()).unwrap();
+        let mut saved = serde_json::to_value(Settings::default()).unwrap();
+        saved["language"] = json!("en");
+        saved["review_profile"] = json!("retired");
+        std::fs::write(dir.path().join(PREFS), saved.to_string()).unwrap();
+        let archive = dir.path().join("native-history-v1.json");
+        std::fs::write(&archive, b"old unreadable archive").unwrap();
+
         let mut coach = Coach::open(dir.path().to_owned());
-        coach.update(&frame);
-        assert!(coach.advice.is_none());
-        assert_eq!(coach.history.len(), 1);
-        assert_eq!(
-            coach.history[0].advice.as_ref().unwrap().source,
-            "로컬 비교"
-        );
-        assert_eq!(coach.history[0].actual.as_deref(), Some("넘기기"));
+        assert_eq!(coach.settings.language, "en");
+        coach
+            .apply_settings(coach.settings.clone(), "default", None)
+            .unwrap();
+        drop(coach);
+        assert_eq!(std::fs::read(archive).unwrap(), b"old unreadable archive");
+    }
+
+    #[test]
+    fn legacy_import_recovers_settings_independently_of_decision_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = tempfile::tempdir().unwrap();
+        std::fs::write(
+            legacy.path().join("config.json"),
+            br#"{"sts2.coachLanguage":"en"}"#,
+        )
+        .unwrap();
+        std::fs::write(legacy.path().join("spiresmith-rewards.json"), b"incomplete").unwrap();
+        let mut coach = Coach::open(dir.path().to_owned());
+        coach.import_legacy(legacy.path()).unwrap();
+        assert_eq!(coach.settings.language, "en");
+        drop(coach);
+        assert_eq!(Coach::open(dir.path().to_owned()).settings.language, "en");
+        assert!(!dir.path().join("native-history-v1.json").exists());
     }
 
     fn spawn_mock(
@@ -1278,9 +926,7 @@ mod tests {
                 "mock",
                 &frame,
                 &Value::Null,
-                "test",
                 true,
-                false,
                 &|| true,
             )
             .unwrap();
@@ -1334,8 +980,6 @@ mod tests {
             "mock",
             &decision::semantic(&frame),
             &Value::Null,
-            "test",
-            false,
             false,
             &|| true,
         )
@@ -1437,7 +1081,6 @@ mod tests {
         coach.update(&f);
         finish_live(&mut coach);
         assert!(coach.advice.is_none());
-        assert!(coach.history.iter().any(|row| row.input["screen"] == "selection"));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
@@ -1503,7 +1146,6 @@ mod tests {
         let accepted = coach.advice.clone().unwrap();
         assert_eq!(accepted.choice.as_deref(), Some("strike"));
         assert!(stats_calls.load(Ordering::SeqCst) > 0);
-        assert_eq!(coach.history[0].advice.as_ref(), Some(&accepted));
         let old_rev = coach.rev.load(Ordering::Acquire);
         frame["turn"] = json!(2);
         coach.update(&frame);
@@ -1518,7 +1160,6 @@ mod tests {
         finish_live(&mut coach);
         assert!(matches!(&coach.live_state, LiveState::Failed(e) if e == "HTTP 401"));
         assert!(coach.advice.is_none());
-        assert!(coach.history[0].advice.is_none());
         let old_rev = coach.rev.load(Ordering::Acquire);
         let mut disabled = coach.settings.clone();
         disabled.ai_enabled = false;
@@ -1564,9 +1205,7 @@ mod tests {
                 "mock",
                 frame,
                 &Value::Null,
-                "test",
                 true,
-                false,
                 &|| true,
             );
             assert_eq!(result.unwrap_err(), expected);
@@ -1584,9 +1223,7 @@ mod tests {
                 "mock",
                 &combat,
                 &Value::Null,
-                "test",
                 true,
-                false,
                 &|| true
             )
             .unwrap_err(),
@@ -1750,6 +1387,7 @@ mod tests {
         assert_eq!(guide["date"], "2026-04-02");
         assert_eq!(guide["excerpts"][0], "Pair [[Ashen Strike]] with [[Dark Embrace]].");
         let card = &stats["reward:1:ASHEN_STRIKE"];
+        assert_eq!(stats["cardTiers"]["reward:1:ASHEN_STRIKE"][0]["grade"], "A");
         assert_eq!(card["winPct"], 36.2);
         assert_eq!(card["coachScore"], 14.5);
         assert!(items(card, "drivers")
@@ -1762,8 +1400,6 @@ mod tests {
             "mock",
             &frame,
             &stats,
-            "test",
-            false,
             false,
             &|| true,
         )
@@ -1776,6 +1412,7 @@ mod tests {
             .find(|i| i.key == "reward:1:ASHEN_STRIKE")
             .unwrap();
         assert_eq!((ash.lift, ash.pick_or_buy_rate), (Some(2.3), Some(18.0)));
+        assert_eq!(ash.tier_label(false).as_deref(), Some("티어 A"));
         assert_eq!(
             (ash.sample, ash.taken, ash.rate_act, ash.lift_sample),
             (Some(6200), Some(1120), Some(1), Some(1100))
@@ -1789,9 +1426,110 @@ mod tests {
             (skip.sample, skip.taken, skip.rate_act, skip.lift),
             (Some(5000), Some(1100), Some(1), None)
         );
+        assert!(skip.tier_label(false).is_none());
         assert_eq!(stats["_meta"]["widened"], false);
         assert_eq!(stats["_meta"]["appliedScope"], "solo:v0.111.1");
         assert!(s(&stats["_meta"], "archetype").contains("소멸 아이언클래드"));
+    }
+
+    #[test]
+    fn card_tiers_follow_cards_across_screens_and_keep_purchase_and_patch_samples_separate() {
+        let reads = Arc::new(AtomicU64::new(0));
+        let patch_reads = reads.clone();
+        let base = spawn_mock(move |_, path, _, body| {
+            if path.starts_with("/api/runs/metrics/cards?") {
+                assert!(path.contains("character=IRONCLAD"));
+                let exact = path.contains("2p%3Av1.2.3");
+                let scope = if exact { "2p:v1.2.3" } else { "2p" };
+                return (200, "", json!({"character":"IRONCLAD","bracket":scope,"rows":[
+                    {"id":"GOOD","offered":100,"tier":"A"},
+                    {"id":"GOOD","upgraded":true,"offered":2,"tier":"F"},
+                    {"id":"STABLE","offered":if exact {99} else {200},"tier":if exact {"F"} else {"B"}},
+                    {"id":"CHANGED","offered":if exact {24} else {300},"tier":"S"}
+                ]}).to_string());
+            }
+            if path.starts_with("/api/changelogs/1.2.3") {
+                patch_reads.fetch_add(1, Ordering::SeqCst);
+                return (200, "", json!({"game_version":"1.2.3","categories":[
+                    {"id":"cards","added":[],"removed":[],"changed":[{"id":"CHANGED","changes":[{"field":"cost"}]}]}
+                ]}).to_string());
+            }
+            if path.starts_with("/api/runs/metrics/shops") {
+                return (200, "", json!({"rows":[{"entity_type":"cards","id":"STABLE","seen":416,"bought":48,"buy_rate":11.5}]}).to_string());
+            }
+            if path == "/api/model" {
+                let request: Value = serde_json::from_str(body).unwrap();
+                let data: Value =
+                    serde_json::from_str(s(&request["messages"][0], "content")).unwrap();
+                let refs: Vec<_> = items(&data["game"], "options")
+                    .iter()
+                    .map(decision::key)
+                    .collect();
+                assert!(data["publicData"]["cardTiers"].is_object());
+                assert!(s(&request, "system").contains("lower-tier card"));
+                let reply = if data["game"]["screen"] == "reward" {
+                    reward_reply("uncertain", "", &refs)
+                } else {
+                    model_reply("uncertain", "", &refs)
+                };
+                return (200, "", anthropic_response(&reply));
+            }
+            (404, "", "{}".into())
+        });
+        let mut http = remote::client().unwrap();
+        http.mock_provider = Some((format!("{base}/model"), Duration::from_secs(2)));
+        let mut codex = remote::Codex::with_base_url(base);
+        let cards = json!([{"id":"GOOD","kind":"card","upgrade":1,"name":"Good+"},
+            {"id":"STABLE","kind":"card","name":"Stable"},{"id":"CHANGED","kind":"card","name":"Changed"}]);
+        for screen in ["reward", "shop", "selection", "upgrade", "event", "ancient"] {
+            let nested = matches!(screen, "event" | "ancient" | "reward");
+            let mut options = if nested {
+                json!([{"id":"offer","kind":if screen == "reward" {"bundle"} else {"event"},"cards":cards}])
+            } else {
+                cards.clone()
+            };
+            if screen == "shop" {
+                options[0]["cost"] = json!(75);
+                options[1]["cost"] = json!(30);
+            }
+            let frame = decision::semantic(&json!({"gameVersion":"v1.2.3","screen":screen,
+                "run":{"character":"IRONCLAD","playerCount":2,"gold":50},"options":options}));
+            let stats = codex.data(&http, &frame, false, true, || true);
+            let advice = remote::advise(
+                &http,
+                &Profile::default(),
+                "mock",
+                &frame,
+                &stats,
+                true,
+                &|| true,
+            )
+            .unwrap();
+            assert!(advice.choice.is_none());
+            let tiers: Vec<_> = advice.insights.iter().flat_map(|i| &i.card_tiers).collect();
+            assert_eq!(tiers.len(), 3);
+            let by_id = |id: &str| *tiers.iter().find(|t| t.id == id).unwrap();
+            assert_eq!(by_id("GOOD").grade.as_deref(), Some("A"));
+            assert!(by_id("GOOD").base_card);
+            assert_eq!(by_id("STABLE").grade.as_deref(), Some("B"));
+            assert_eq!(by_id("STABLE").name.is_some(), nested);
+            assert!(by_id("STABLE")
+                .detail(true)
+                .contains("Across patches · 2p · 200 offers"));
+            assert_eq!(by_id("CHANGED").grade, None);
+            assert!(by_id("CHANGED")
+                .detail(false)
+                .contains("패치 변경 후 표본 부족"));
+            if screen == "shop" {
+                let shelf = advice.insights.iter().find(|i| i.id == "STABLE").unwrap();
+                assert_eq!(
+                    (shelf.pick_or_buy_rate, shelf.sample),
+                    (Some(11.5), Some(416))
+                );
+                assert!(!advice.options.iter().any(|(n, _)| n == "Good+"));
+            }
+        }
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -1806,6 +1544,7 @@ mod tests {
                     "",
                     json!({
                         "bracket": "solo",
+                        "character": "IRONCLAD",
                         "data_through": "2026-12-02",
                         "rows": [
                             {"id":"BODY_SLAM","upgraded":false,"score":69,"tier":"B","win_rate":30.2,"pick_rate":10.9,"offered":50000,"picks":5000},
@@ -1826,6 +1565,8 @@ mod tests {
         assert_eq!(stats["_meta"]["widened"], true);
         assert_eq!(stats["_meta"]["requestedScope"], "solo:v0.999.0");
         assert_eq!(stats["_meta"]["appliedScope"], "solo");
+        assert!(stats["cardTiers"]["reward:1:ASHEN_STRIKE"][0]["grade"].is_null());
+        assert_eq!(stats["cardTiers"]["reward:1:ASHEN_STRIKE"][0]["basis"], "patchUnverified");
     }
 
     #[test]
@@ -1882,8 +1623,6 @@ mod tests {
             "mock",
             &frame,
             &stats,
-            "test",
-            false,
             false,
             &|| true,
         )
@@ -2066,122 +1805,154 @@ mod tests {
     fn codex_key_lifecycle_and_connection_test_distinguish_errors() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(settings::optional_codex_key(dir.path()).unwrap(), None);
-        settings::write_codex_key(dir.path(), "scx_first_key_1234").unwrap();
+        settings::write_codex_key(dir.path(), "sk-codex-first_key_1234").unwrap();
         assert_eq!(
             settings::optional_codex_key(dir.path()).unwrap().as_deref(),
-            Some("scx_first_key_1234")
+            Some("sk-codex-first_key_1234")
         );
-        assert!(dir
-            .path()
-            .join("spiresmith-keys/spire-codex.txt")
-            .is_file());
-        settings::write_codex_key(dir.path(), "scx_second_key_5678").unwrap();
+        assert!(dir.path().join("spiresmith-keys/spire-codex.txt").is_file());
+        settings::write_codex_key(dir.path(), "sk-codex-second_key_5678").unwrap();
         assert_eq!(
             settings::optional_codex_key(dir.path()).unwrap().as_deref(),
-            Some("scx_second_key_5678")
+            Some("sk-codex-second_key_5678")
         );
         settings::write_codex_key(dir.path(), "").unwrap();
-        assert!(!dir
-            .path()
-            .join("spiresmith-keys/spire-codex.txt")
-            .exists());
+        assert!(!dir.path().join("spiresmith-keys/spire-codex.txt").exists());
 
         let base = spawn_mock(|_, target, head, _| {
-            if target == "/health" {
-                return (200, "", "{\"ok\":true}".into());
+            if target != "/api/runs/versions" {
+                return (403, "", "Forbidden".into());
             }
-            if head.to_ascii_lowercase().contains("x-api-key: scx_bad_key") {
+            if head
+                .to_ascii_lowercase()
+                .contains("x-api-key: sk-codex-bad_key")
+            {
                 return (401, "", "{\"detail\":\"invalid key\"}".into());
             }
-            if head.to_ascii_lowercase().contains("x-api-key: scx_rl_key") {
-                return (429, "Retry-After: 12\r\n", "{\"detail\":\"rate limited\"}".into());
+            if head
+                .to_ascii_lowercase()
+                .contains("x-api-key: sk-codex-rl_key")
+            {
+                return (
+                    429,
+                    "Retry-After: 12\r\n",
+                    "{\"detail\":\"rate limited\"}".into(),
+                );
             }
-            (200, "X-RateLimit-Remaining: 59\r\n", "{\"versions\":[\"v0.111.1\"]}".into())
+            if head
+                .to_ascii_lowercase()
+                .contains("x-api-key: sk-codex-wrong_body")
+            {
+                return (200, "", "{\"error\":\"unavailable\"}".into());
+            }
+            let headers = if head
+                .to_ascii_lowercase()
+                .contains("x-api-key: sk-codex-unknown_key")
+            {
+                "X-RateLimit-Remaining: 59\r\n"
+            } else {
+                ""
+            };
+            (200, headers, "{\"versions\":[\"v0.111.1\"]}".into())
         });
         let http = remote::client().unwrap();
         let ok_pub = remote::test_codex_at(&http, &base, None, false).unwrap();
         assert!(ok_pub.contains("공개 API"));
-        let ok_key = remote::test_codex_at(&http, &base, Some("scx_good_key"), false).unwrap();
+        let ok_key =
+            remote::test_codex_at(&http, &base, Some("sk-codex-unknown_key"), false).unwrap();
         assert!(ok_key.contains("59"));
-        let bad_key = remote::test_codex_at(&http, &base, Some("scx_bad_key"), false).unwrap_err();
+        assert!(ok_key.contains("키 유효성 미확인"));
+        let no_quota =
+            remote::test_codex_at(&http, &base, Some("sk-codex-no_quota"), true).unwrap();
+        assert!(no_quota.contains("key validity unconfirmed"));
+        assert!(remote::test_codex_at(&http, &base, Some("sk-codex-wrong_body"), false).is_err());
+        let bad_key =
+            remote::test_codex_at(&http, &base, Some("sk-codex-bad_key"), false).unwrap_err();
         assert!(bad_key.contains("거부"));
-        let rl_key = remote::test_codex_at(&http, &base, Some("scx_rl_key"), false).unwrap_err();
+        let rl_key =
+            remote::test_codex_at(&http, &base, Some("sk-codex-rl_key"), false).unwrap_err();
         assert!(rl_key.contains("12s"));
     }
 
     #[test]
-    fn review_stats_fetches_entity_history_and_similar_runs_with_key_header() {
-        let saw_key = Arc::new(AtomicBool::new(false));
-        let saw_history = Arc::new(AtomicBool::new(false));
-        let k_flag = saw_key.clone();
-        let h_flag = saw_history.clone();
+    fn codex_draft_save_and_delete_keep_results_with_the_tested_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut coach = Coach::open(dir.path().to_owned());
+        coach.set_offline(true);
+        coach
+            .save_codex_key_and_test(" sk-codex-saved-test ")
+            .unwrap();
+        assert!(matches!(
+            coach.codex_connection,
+            CodexConnection::Finished(Err(_))
+        ));
+        assert!(coach.save_codex_key_and_test("other-provider-key").is_err());
+        assert_eq!(
+            coach.codex_request_key("  ").unwrap().as_deref(),
+            Some("sk-codex-saved-test")
+        );
+        assert_eq!(
+            coach
+                .codex_request_key(" sk-codex-draft-test ")
+                .unwrap()
+                .as_deref(),
+            Some("sk-codex-draft-test")
+        );
+        assert!(coach.codex_request_key("sk-codex-").is_err());
+        assert!(coach.codex_request_key("sk-codex-invalid key").is_err());
 
-        let base = spawn_mock(move |_, target, head, _| {
-            if head.to_ascii_lowercase().contains("x-api-key: scx_review_key") {
-                k_flag.store(true, Ordering::SeqCst);
-            }
-            if target.starts_with("/api/runs/stats/cards/ARMAMENTS/history") {
-                h_flag.store(true, Ordering::SeqCst);
-                return (
-                    200,
-                    "",
-                    json!({
-                        "history": [
-                            {"date": "11-01", "elo": 1490.0},
-                            {"date": "11-15", "elo": 1525.0},
-                            {"date": "12-01", "elo": 1545.0}
-                        ]
-                    })
-                    .to_string(),
-                );
-            }
-            if target.starts_with("/api/runs/stats/cards/ARMAMENTS") {
-                return (
-                    200,
-                    "",
-                    json!({"win_rate": 28.4, "pick_rate": 41.2, "elo": 1545.0, "picks": 1840})
-                        .to_string(),
-                );
-            }
-            if target.starts_with("/api/runs/list") {
-                return (
-                    200,
-                    "",
-                    json!({
-                        "runs": [
-                            {"run_hash": "win01", "ascension": 10, "archetype": "Strength", "deck": ["ARMAMENTS", "POMMEL_STRIKE"]}
-                        ]
-                    })
-                    .to_string(),
-                );
-            }
-            (404, "", "{}".into())
-        });
+        let version = coach.codex_test_version;
+        coach.codex_connection = CodexConnection::Checking;
+        coach.status = "AI profile result".into();
+        coach.handle(Event::CodexTest(version, Ok("Current result".into())));
+        assert_eq!(
+            coach.codex_connection,
+            CodexConnection::Finished(Ok("Current result".into()))
+        );
+        assert_eq!(coach.status, "AI profile result");
 
-        let http = remote::client().unwrap();
-        let mut codex = remote::Codex::with_base_url(base);
-        codex.set_api_key(Some("scx_review_key".into()));
+        coach.remove_codex_key().unwrap();
+        coach.handle(Event::CodexTest(version, Err("Obsolete result".into())));
+        assert_eq!(coach.codex_connection, CodexConnection::Idle);
+        assert_eq!(coach.codex_request_key("").unwrap(), None);
+        coach.set_offline(false);
+        coach.test_codex_connection("other-provider-key");
+        assert!(matches!(
+            coach.codex_connection,
+            CodexConnection::Finished(Err(_))
+        ));
+        assert!(!coach.busy());
+    }
 
-        let input = decision::semantic(&json!({
-            "screen": "reward",
-            "run": {"character": "IRONCLAD", "act": 1, "floor": 4},
-            "options": [
-                {"id": "ARMAMENTS", "modelId": "ARMAMENTS", "kind": "card", "name": "전투장비", "enabled": true, "key": "reward:0:ARMAMENTS"},
-                {"id": "SKIP", "kind": "skip", "name": "넘기기", "enabled": true, "key": "reward:1:SKIP"}
-            ]
-        }));
-        let advice = Advice {
-            id: "r1".into(),
-            choice: Some("reward:0:ARMAMENTS".into()),
-            ..Default::default()
-        };
-        let stats = codex.review_stats(&http, &input, advice.choice.as_deref(), Some("전투장비"), false, || true);
-        assert!(saw_key.load(Ordering::SeqCst));
-        assert!(saw_history.load(Ordering::SeqCst));
-        assert_eq!(stats.entries.len(), 1);
-        assert_eq!(stats.entries[0].trend.len(), 3);
-        assert_eq!(stats.entries[0].elo, Some(1545.0));
-        assert_eq!(stats.similar_runs.len(), 1);
-        assert!(stats.similar_runs[0].label.contains("Strength"));
+    #[test]
+    #[ignore = "contacts the live Spire Codex public API"]
+    fn live_codex_connection_with_public_and_saved_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut coach = Coach::open(dir.path().to_owned());
+        coach.settings.language = "en".into();
+        coach.test_codex_connection("");
+        let event = coach.rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        coach.handle(event);
+        assert!(
+            matches!(&coach.codex_connection, CodexConnection::Finished(Ok(m)) if m.contains("public API connected")),
+            "{:?}",
+            coach.codex_connection
+        );
+
+        coach
+            .save_codex_key_and_test("sk-codex-spiresmith-diagnostic-placeholder-never-use")
+            .unwrap();
+        assert_eq!(coach.codex_connection, CodexConnection::Checking);
+        let event = coach.rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        coach.handle(event);
+        match coach.codex_connection {
+            CodexConnection::Finished(Ok(ref msg)) => {
+                assert!(msg.contains("key validity unconfirmed"))
+            }
+            CodexConnection::Finished(Err(ref msg)) => {
+                assert!(msg.contains("denied access"), "{msg}")
+            }
+            ref state => panic!("Expected a completed request, got {state:?}"),
+        }
     }
 }

@@ -10,8 +10,6 @@ use super::{
     },
 };
 use crate::coach::{plain, Advice, OptionInsight};
-#[cfg(test)]
-use crate::coach::HistoryRow;
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, Color32, Layout, Margin, Rect, RichText, Sense,
     Stroke, TextureHandle, Ui,
@@ -26,7 +24,7 @@ fn name(option: &Value) -> &str {
         .unwrap_or("—")
 }
 
-fn is_skip(option: &Value) -> bool {
+pub(super) fn is_skip(option: &Value) -> bool {
     option["kind"]
         .as_str()
         .is_some_and(|k| k.eq_ignore_ascii_case("skip"))
@@ -44,18 +42,6 @@ fn card_cost(option: &Value) -> Option<String> {
             .filter(|&n| n >= 0)
             .map(|n| n.to_string())
     }
-}
-
-fn actual_index(options: &[Value], actual: &str) -> Option<usize> {
-    let mut matches = options.iter().enumerate().filter(|(_, o)| {
-        name(o) == actual
-            || option_key(o) == actual
-            || o["id"] == actual
-            || o["modelId"] == actual
-            || (o["kind"] == "skip" && actual.eq_ignore_ascii_case("skip"))
-    });
-    let (index, _) = matches.next()?;
-    matches.next().is_none().then_some(index)
 }
 
 fn portrait(ui: &mut Ui, texture: Option<&TextureHandle>, tone: FrameTone, size: egui::Vec2) {
@@ -91,7 +77,6 @@ struct Offer<'a> {
     insight: Option<&'a OptionInsight>,
     all_insights: &'a [OptionInsight],
     recommended: bool,
-    actual: bool,
     texture: Option<TextureHandle>,
 }
 
@@ -317,8 +302,8 @@ impl Offer<'_> {
                         if !counts.is_empty() {
                             meta_parts.push(counts);
                         }
-                        if let Some(tier) = &ins.tier {
-                            meta_parts.push(format!("{} {tier}", tr(en, "등급", "Tier")));
+                        for tier in &ins.card_tiers {
+                            ui_bar_note(ui, GOLD, &tier.detail(en), MUTED);
                         }
                         if !ins.scope.is_empty() {
                             meta_parts.push(ins.scope.clone());
@@ -412,15 +397,8 @@ impl Offer<'_> {
                                 if let Some(cost) = card_cost(self.option) {
                                     ui_cost_emblem(ui, &cost);
                                 }
-                                if self.actual {
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "◆ {}",
-                                            tr(en, "실제 선택", "Actual choice")
-                                        ))
-                                        .font(bold_font(12.5))
-                                        .color(POSITIVE),
-                                    );
+                                if let Some(label) = self.insight.and_then(|i| i.tier_label(en)) {
+                                    ui.label(RichText::new(label).font(bold_font(13.0)).color(INK));
                                 }
                                 if self.option["enabled"] == false {
                                     ui.label(
@@ -459,7 +437,6 @@ pub fn show(
     ui: &mut Ui,
     state: &Value,
     advice: Option<&Advice>,
-    actual: Option<&str>,
     art: &mut ArtCache,
     en: bool,
     force_all_details: bool,
@@ -527,23 +504,12 @@ pub fn show(
         ));
     }
 
-    let actual_pick = actual.and_then(|value| actual_index(options, value));
-    if let Some(value) = actual.filter(|_| actual_pick.is_none()) {
-        ui.label(
-            RichText::new(format!(
-                "◆ {} · {value}",
-                tr(en, "실제 선택", "Actual choice")
-            ))
-            .font(bold_font(13.5))
-            .color(POSITIVE),
-        );
-    }
     ui.add_space(6.0);
 
     let empty_insights: &[OptionInsight] = &[];
     let all_insights = advice.map(|a| a.insights.as_slice()).unwrap_or(empty_insights);
 
-    for (index, option) in options.iter().enumerate() {
+    for option in options {
         let key = option_key(option).to_owned();
         let insight = all_insights.iter().find(|i| i.key == key);
         let reason = advice
@@ -556,7 +522,6 @@ pub fn show(
             insight,
             all_insights,
             recommended: choice == Some(key.as_str()),
-            actual: actual_pick == Some(index),
             texture: art_key(&state["run"], option).and_then(|k| art.get(&k)),
         };
         let is_expanded = force_all_details || expanded_offer.as_deref() == Some(offer.key.as_str());
@@ -581,46 +546,6 @@ pub fn show(
         }
     }
     options.len()
-}
-
-#[cfg(test)]
-pub fn history(ui: &mut Ui, row: &HistoryRow, art: &mut ArtCache, en: bool) {
-    ui.push_id(&row.id, |ui| {
-        ui.label(
-            RichText::new(tr(en, "당시 추천", "At the time"))
-                .font(bold_font(15.0))
-                .color(MUTED),
-        );
-        let mut ignored = None;
-        show(
-            ui,
-            &row.input,
-            row.advice.as_ref(),
-            row.actual.as_deref(),
-            art,
-            en,
-            true,
-            &mut ignored,
-        );
-        if let Some(result) = &row.review {
-            re_ui::SectionCollapsingHeader::new(tr(en, "복기 결과", "Review result")).show(
-                ui,
-                |ui| {
-                    let mut ignored = None;
-                    show(
-                        ui,
-                        &row.input,
-                        Some(result),
-                        row.actual.as_deref(),
-                        art,
-                        en,
-                        true,
-                        &mut ignored,
-                    );
-                },
-            );
-        }
-    });
 }
 
 #[cfg(test)]
@@ -663,7 +588,7 @@ mod tests {
     fn advice() -> Advice {
         Advice {
             combat_plan: None,
-            id: "reward".into(),
+            purchases: vec![],
             title: "카드 보상".into(),
             source: "Spire Codex · Pick Coach".into(),
             detail: "비교 근거".into(),
@@ -718,13 +643,18 @@ mod tests {
         let frame = replay();
         let mut advice = advice();
         advice.insights[0].better_when = Some("긴 전투에서 반복해서 쓸 때".into());
+        advice.insights[0].card_tiers = serde_json::from_value(serde_json::json!([{
+            "id":"tier-card", "grade":"B", "basis":"acrossPatches", "scope":"solo", "offered":240, "baseCard":false
+        }])).unwrap();
         for width in [960., 460.] {
             let text = render(width, |ui, art| {
                 let mut expanded = Some("reward:2:DEADLY_POISON".to_owned());
-                show(ui, &frame, Some(&advice), None, art, false, false, &mut expanded);
+                show(ui, &frame, Some(&advice), art, false, false, &mut expanded);
             });
             assert!(text.contains_key("뚜렷한 우위가 없습니다"));
             assert!(text.contains_key("긴 전투에서 반복해서 쓸 때"));
+            assert!(text.contains_key("티어 B"));
+            assert!(text.keys().any(|t| t.contains("여러 패치 합산") && t.contains("제시 240회")));
             assert!(text.keys().any(|k| k.contains("세 번째 카드의 근거")));
             let [a, b, c, skip] = ["전략가", "탄성 플라스크", "맹독", "넘기기"].map(|s| text[s]);
             // Stacked horizontal STS2 panels preserve game order top-to-bottom at all widths
@@ -732,48 +662,6 @@ mod tests {
             // Expanded stats drawer renders metrics & synergy bar for the selected candidate
             assert!(text.contains_key("58.40%"));
             assert!(text.keys().any(|k| k.contains("촉매")));
-        }
-    }
-
-    #[test]
-    fn historical_reward_distinguishes_the_recommendation_and_the_actual_skip() {
-        let frame = replay();
-        let mut advice = advice();
-        advice.choice = Some(option_key(&frame["options"][2]).to_owned());
-        let row = HistoryRow {
-            id: "old".into(),
-            title: "3F".into(),
-            advice: Some(advice),
-            input: frame,
-            actual: Some("Skip".into()),
-            review: None,
-        };
-        let text = render(960., |ui, art| history(ui, &row, art, false));
-        assert!(text.contains_key("당시 추천") && text.contains_key("추천 · 맹독"));
-        assert!(text.contains_key("★ 추천"));
-        assert!(text.keys().any(|k| k.contains("실제 선택")));
-    }
-
-    #[test]
-    fn review_keeps_both_the_original_and_revised_explanations() {
-        let mut review = advice();
-        review.detail = "Revisited with a review profile".into();
-        let row = HistoryRow {
-            id: "reviewed".into(),
-            title: "3F".into(),
-            advice: Some(advice()),
-            input: replay(),
-            actual: None,
-            review: Some(review),
-        };
-        let text = render(720., |ui, art| history(ui, &row, art, true));
-        for label in [
-            "At the time",
-            "비교 근거",
-            "Review result",
-            "Revisited with a review profile",
-        ] {
-            assert!(text.contains_key(label), "missing {label}");
         }
     }
 }

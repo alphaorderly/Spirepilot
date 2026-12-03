@@ -1,0 +1,226 @@
+use crate::coach::{Advice, LiveState, Settings};
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub(super) fn integrated(frame: &Value) -> bool {
+    frame["hudOwner"] == "mod" && frame["hudProtocol"] == 2 && frame["hudRevision"].is_u64()
+}
+
+pub(super) struct Client {
+    id: String,
+    last_request: Option<(String, u64)>,
+}
+
+impl Client {
+    pub fn new() -> Self {
+        let start = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        Self {
+            id: format!("{}-{}", std::process::id(), start.as_nanos()),
+            last_request: None,
+        }
+    }
+
+    pub fn display_settings(&self, settings: &Settings) -> Value {
+        json!({"protocol":2,"client":self.id,"language":settings.language,
+            "overlay":settings.show_overlay,"guide":settings.show_guide,
+            "position":settings.normalized_position(),"fontSize":settings.font_size.round() as u32})
+    }
+
+    pub fn requested(&mut self, frame: &Value) -> bool {
+        let request = &frame["hudRequest"];
+        if !integrated(frame)
+            || request["client"].as_str() != Some(&self.id)
+            || request["revision"] != frame["hudRevision"]
+        {
+            return false;
+        }
+        let (Some(session), Some(number)) = (frame["session"].as_str(), request["number"].as_u64())
+        else {
+            return false;
+        };
+        if self
+            .last_request
+            .as_ref()
+            .is_some_and(|(s, n)| s == session && *n >= number)
+        {
+            return false;
+        }
+        self.last_request = Some((session.to_owned(), number));
+        true
+    }
+
+    pub fn reply(
+        &self,
+        frame: &Value,
+        settings: &Settings,
+        live: &LiveState,
+        advice: Option<&Advice>,
+        hidden: bool,
+    ) -> Value {
+        let status = match live {
+            LiveState::Idle if advice.is_some() => "advice",
+            LiveState::Idle => "idle",
+            LiveState::CombatReady => "ready",
+            LiveState::Waiting => "waiting",
+            LiveState::NeedsSetup => "setup",
+            LiveState::Failed(_) => "failed",
+        };
+        json!({
+            "protocol": 2, "client": self.id, "session": frame["session"],
+            "screen": frame["screen"], "revision": frame["hudRevision"], "request": frame["hudRequest"]["number"],
+            "status": status, "hidden": hidden,
+            "choice": advice.and_then(|a| a.choice.as_deref()), "target": advice.and_then(Advice::combat_target),
+            "presentation": advice.map(|a| super::hud_presentation::presentation(frame, a, settings.language == "en"))
+        })
+    }
+}
+
+// Called by the existing bridge watcher. A heartbeat expires transient recommendations after the app exits.
+pub(super) struct Writer {
+    path: PathBuf,
+    last: Option<Value>,
+    next_write: Instant,
+}
+impl Writer {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            last: None,
+            next_write: Instant::now(),
+        }
+    }
+    pub fn poll(&mut self, message: Option<&Value>) -> Result<bool, String> {
+        let Some(value) = message else {
+            self.last = None;
+            return Ok(false);
+        };
+        let now = Instant::now();
+        if self.last.as_ref() == Some(value) && now < self.next_write {
+            return Ok(false);
+        }
+        crate::coach::atomic_write(
+            &self.path,
+            &serde_json::to_vec(value).map_err(|e| e.to_string())?,
+        )?;
+        self.last = Some(value.clone());
+        self.next_write = now + Duration::from_secs(2);
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn combat_requests_belong_to_one_client_and_are_consumed_once() {
+        let mut client = Client::new();
+        let mut frame = json!({"screen":"combat","session":"run","hudRevision":3,
+            "hudOwner":"mod", "hudProtocol":2, "hudRequest":{"client":"old-client","number":1,"revision":2}});
+        assert!(!client.requested(&frame));
+        frame["hudRequest"]["client"] = json!(client.id);
+        assert!(!client.requested(&frame));
+        frame["hudRequest"]["revision"] = json!(3);
+        assert!(client.requested(&frame));
+        frame["seq"] = json!(99);
+        assert!(!client.requested(&frame));
+        frame["session"] = json!("new run");
+        assert!(client.requested(&frame));
+        frame["hudProtocol"] = json!(1);
+        assert!(!integrated(&frame));
+    }
+
+    #[test]
+    fn only_an_attached_renderer_owns_the_scene_and_its_input() {
+        for screen in [
+            "combat",
+            "reward",
+            "shop",
+            "map",
+            "event",
+            "ancient",
+            "rest",
+            "selection",
+            "upgrade",
+        ] {
+            let mut frame = json!({"screen":screen, "capabilities":[screen, "combatHud"], "hudRevision":7});
+            assert!(!integrated(&frame));
+            frame["hudProtocol"] = json!(2);
+            assert!(!integrated(&frame));
+            frame["hudOwner"] = json!("mod");
+            assert!(integrated(&frame));
+        }
+    }
+
+    #[test]
+    fn abstention_keeps_conditions_and_population_units_without_a_selected_badge() {
+        let frame = json!({"screen":"ancient","session":"s","hudProtocol":2,"hudOwner":"mod",
+            "hudRevision":4,"options":[{"key":"pearl","name":"Pearl","enabled":true}]});
+        let advice = Advice {
+            insights: vec![crate::coach::OptionInsight {
+                key: "pearl".into(),
+                free_relic_offer: true,
+                pick_or_buy_rate: Some(50.0),
+                sample: Some(4),
+                taken: Some(2),
+                lift: Some(0.0),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let wire = Client::new().reply(
+            &frame,
+            &Settings::default(),
+            &LiveState::Idle,
+            Some(&advice),
+            false,
+        );
+        let candidate = &wire["presentation"]["options"][0];
+        assert!(wire["choice"].is_null());
+        assert_eq!(candidate["selected"], false);
+        assert!(candidate["badge"]
+            .as_str()
+            .unwrap()
+            .contains("무료 유물 선택률 50% (2/4)"));
+        assert!(candidate["facts"]
+            .as_str()
+            .unwrap()
+            .contains("무료 유물 제시 4회"));
+        assert_eq!(wire["screen"], "ancient");
+    }
+
+    #[test]
+    fn published_plan_identifies_the_current_card_target_and_combat_view() {
+        let frame = json!({"screen":"combat","session":"s","hudOwner":"mod","hudProtocol":2,"hudRevision":8});
+        let advice: Advice = serde_json::from_value(json!({
+            "title":"Plan", "detail":"Gain block.", "source":"AI", "options":[], "choice":"b",
+            "combat_plan":{"next":1,"steps":[{"key":"a","target":"","label":"Block"},
+                {"key":"b","target":"enemy:2","label":"Strike → Enemy"}]}
+        }))
+        .unwrap();
+        let msg = Client::new().reply(
+            &frame,
+            &Settings::default(),
+            &LiveState::Idle,
+            Some(&advice),
+            false,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hud-v2.json");
+        Writer::new(path.clone()).poll(Some(&msg)).unwrap();
+        let wire: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(wire["revision"], 8);
+        assert_eq!(wire["session"], "s");
+        assert_eq!(wire["choice"], "b");
+        assert_eq!(wire["target"], "enemy:2");
+        assert_eq!(wire["protocol"], 2);
+        assert_eq!(wire["presentation"]["title"], "Strike → Enemy");
+        assert!(wire["presentation"]["notes"][1]
+            .as_str()
+            .unwrap()
+            .contains("▸ 2."));
+    }
+}

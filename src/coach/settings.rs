@@ -207,7 +207,6 @@ pub struct Settings {
     pub ai_enabled: bool,
     pub profiles: Vec<Profile>,
     pub live_profile: String,
-    pub review_profile: String,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -220,7 +219,6 @@ impl Default for Settings {
             ai_enabled: false,
             profiles: vec![Profile::default()],
             live_profile: "default".into(),
-            review_profile: "default".into(),
         }
     }
 }
@@ -252,7 +250,6 @@ impl Settings {
             }
         }
         self.profile(&self.live_profile)?;
-        self.profile(&self.review_profile)?;
         if !matches!(self.language.as_str(), "en" | "ko")
             || !matches!(
                 self.position.as_str(),
@@ -306,7 +303,6 @@ impl Settings {
                 .or_else(|| saved["enabled"].as_bool())
                 .unwrap_or(false),
             live_profile: saved["liveId"].as_str().unwrap_or(&fallback).into(),
-            review_profile: saved["reviewId"].as_str().unwrap_or(&fallback).into(),
             profiles,
         };
         s.validate()?;
@@ -346,6 +342,9 @@ fn optional_named_key(dir: &Path, name: &str) -> Result<Option<String>, String> 
         Err(e) => Err(e.to_string()),
     }
 }
+pub(super) fn valid_key_format(key: &str) -> bool {
+    (8..=1024).contains(&key.len()) && key.bytes().all(|c| (33..=126).contains(&c))
+}
 fn write_named_key(dir: &Path, name: &str, key: &str) -> Result<(), String> {
     if !safe_id(name) {
         return Err("Invalid credential reference".into());
@@ -360,7 +359,7 @@ fn write_named_key(dir: &Path, name: &str, key: &str) -> Result<(), String> {
             Err(e) => Err(e.to_string()),
         };
     }
-    if !(8..=1024).contains(&key.len()) || !key.bytes().all(|c| (33..=126).contains(&c)) {
+    if !valid_key_format(key) {
         return Err("Invalid API key".into());
     }
     #[cfg(unix)]
@@ -373,4 +372,25 @@ fn write_named_key(dir: &Path, name: &str, key: &str) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
     }
     atomic_write(&path, key.as_bytes())
+}
+
+#[cfg(test)]
+mod position_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_position_settings_map_cleanly_to_corners() {
+        let mut s = Settings::default();
+        for (raw, expected) in [
+            ("left", "bottom-left"),
+            ("bottom", "bottom-left"),
+            ("right", "bottom-right"),
+            ("top-left", "top-left"),
+            ("top-right", "top-right"),
+        ] {
+            s.position = raw.into();
+            assert!(s.validate().is_ok());
+            assert_eq!(s.normalized_position(), expected);
+        }
+    }
 }

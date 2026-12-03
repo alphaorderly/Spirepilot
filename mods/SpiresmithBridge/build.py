@@ -69,6 +69,7 @@ def compile_bridge(references, output, compiler):
     args = ["dotnet", str(compiler), "-nologo", "-deterministic+", "-optimize+", "-langversion:latest",
             "-nullable:enable", "-target:library", "-nostdlib+", f"-out:{output}",
             f"-pathmap:{ROOT}=SpiresmithBridge", *[f"-r:{p}" for p in dlls],
+            *[f"-resource:{font},{font.name}" for font in sorted((ROOT.parents[1] / "assets/fonts").glob("*"))],
             *map(str, sorted((ROOT / "src").rglob("*.cs")))]
     result = subprocess.run(args)
     if result.returncode:

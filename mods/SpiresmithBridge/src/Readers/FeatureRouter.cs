@@ -53,7 +53,8 @@ internal static class FeatureRouter {
             var kind = top.GetType().Name switch {
                 "NCardRewardSelectionScreen" or "NChooseACardSelectionScreen" or "NChooseABundleSelectionScreen" or "NRewardsScreen" => "reward",
                 "NDeckUpgradeSelectScreen" => "upgrade",
-                "NDeckCardSelectScreen" or "NSimpleCardSelectScreen" or "NCombatPileCardSelectScreen" => "selection",
+                "NDeckCardSelectScreen" or "NSimpleCardSelectScreen" or "NCombatPileCardSelectScreen"
+                    or "NDeckTransformSelectScreen" or "NDeckEnchantSelectScreen" => "selection",
                 _ => null
             };
             if (kind != null && top.IsVisibleInTree()) {

@@ -58,7 +58,7 @@
 | `GET` | `/api/cards/{card_id}` | Get Card | 도감/참고(보상·전투·상점) | 공개 (키 선택) | 기본(15/60/분) | 미연동 |
 | `GET` | `/api/changelogs` | List Changelogs — Return all changelogs (summary only, no category details). | 도감/웹 사이트 기능(비연동) | 공개 (키 선택) | 기본(15/60/분) | 미연동 |
 | `GET` | `/api/changelogs/recent-additions` | Recent Additions — Return the most recent entity additions, scanning newest changelogs first. | 도감/웹 사이트 기능(비연동) | 공개 (키 선택) | 기본(15/60/분) | 미연동 |
-| `GET` | `/api/changelogs/{tag}` | Get Changelog — Return full changelog for a specific tag (e.g. '1.0.3'). On the beta | 도감/웹 사이트 기능(비연동) | 공개 (키 선택) | 기본(15/60/분) | 미연동 |
+| `GET` | `/api/changelogs/{tag}` | 게임 버전별 카드 추가·삭제·변경 이력 | 카드 티어 | 공개 (키 선택) | 기본(15/60/분) | 여러 패치의 티어를 적용하기 전에 해당 게임 버전 확인 |
 | `GET` | `/api/characters` | Get Characters | 이벤트 / 런 참고 | 공개 (키 선택) | 기본(15/60/분) | 미연동 |
 | `GET` | `/api/characters/{character_id}` | Get Character | 이벤트 / 런 참고 | 공개 (키 선택) | 기본(15/60/분) | 미연동 |
 | `POST` | `/api/charts` | Save Chart — Save a chart spec to the signed-in player's profile. Capped at 100 | 웹 커뮤니티 기능(비연동) | 사용자 JWT/세션 필요 | 기본(15/60/분) | 미연동 |
@@ -156,7 +156,7 @@
 | `GET` | `/api/runs/metrics/campfires` | 휴식 장소 선택지(HEAL/SMITH 등)별 선택률·저체력 비율·승률·Lift | 휴식 | 공개 (키 선택) | 기본(15/60/분) | 미연동 |
 | `GET` | `/api/runs/metrics/events` | 이벤트 선택지별 선택률·승률·Lift 테이블 | 이벤트 | 공개 (키 선택) | 기본(15/60/분) | 연동 중 (이벤트 선택률·표본) |
 | `GET` | `/api/runs/metrics/shops` | 상점 진열 품목별 구매율·승률·Lift 테이블 | 상점 | 공개 (키 선택) | 기본(15/60/분) | 연동 중 (상점 구매율·표본) |
-| `GET` | `/api/runs/metrics/{entity_type}` | 카드·유물·포션 승률·선택률·Codex Score·Elo·Lift 테이블 | 카드 보상 / 상점 / 런 복기 | 공개 (키 선택) | 기본(15/60/분) | 연동 중 (`cards`, `relics`, `potions` — 보상·보유 런 통계) |
+| `GET` | `/api/runs/metrics/{entity_type}` | 카드·유물·포션 승률·선택률·Codex Score·Elo·Lift 테이블 | 카드 보상 / 상점 | 공개 (키 선택) | 기본(15/60/분) | 연동 중 (`cards`, `relics`, `potions` — 보상·보유 런 통계) |
 | `GET` | `/api/runs/pick-coach` | 부분 덱 기반 아키타입·제시 카드 추천 점수 | 카드 보상 | 공개 (키 선택) | 기본(15/60/분) | 미연동 |
 | `GET` | `/api/runs/pulse` | Runs Pulse — Community totals as of the store cursor, plus the hot overlay's | 런 업로드·복기(보조/비연동) | 공개 (키 선택) | 기본(15/60/분) | 미연동 |
 | `POST` | `/api/runs/replay` | Upload Replay By Header — Store a gzipped NDJSON replay without naming the run. The run is f... | 런 업로드·복기(보조/비연동) | 사용자 JWT/세션 필요 | 기본(15/60/분) | 미연동 |

@@ -1,13 +1,13 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Runtime.InteropServices;
 using Godot;
 
 namespace SpiresmithBridge;
 
 // Register only controls used by a reader; sample-time lookups never walk the full game tree.
 internal sealed class SceneIndex : IDisposable {
+    public Control? DecisionOwner { get; set; }
     private readonly SceneTree tree;
     private readonly Dictionary<string, HashSet<Control>> indexed = new();
     private readonly Dictionary<Type, string[]> types = new();
@@ -54,10 +54,12 @@ internal sealed class SceneIndex : IDisposable {
 
     public IEnumerable<T> Visible<T>(string role, Node? ancestor = null) where T : Control {
         if (!indexed.TryGetValue(role, out var controls)) yield break;
-        foreach (var c in controls) {
-            if (c is T item && GodotObject.IsInstanceValid(c) && c.IsInsideTree() && c.IsVisibleInTree() &&
-                (ancestor == null || ancestor.IsAncestorOf(c))) yield return item;
-        }
+        var visible = controls.OfType<T>().Where(c => GodotObject.IsInstanceValid(c) && c.IsInsideTree()
+            && c.IsVisibleInTree() && (ancestor == null || ancestor.IsAncestorOf(c)));
+        // Option keys use the index in the displayed game list, including after a slot is replaced.
+        if (ancestor != null)
+            visible = visible.OrderBy(c => c, Comparer<T>.Create((a,b) => a == b ? 0 : a.IsGreaterThan(b) ? 1 : -1));
+        foreach (var c in visible) yield return c;
     }
 
     public void Dispose() {
@@ -80,55 +82,17 @@ internal sealed class SceneIndex : IDisposable {
     }
 }
 
-internal static class WindowInfo {
-    private static readonly bool headless = DisplayServer.GetName() == "headless";
-    [StructLayout(LayoutKind.Sequential)] private struct RECT { public int Left, Top, Right, Bottom; }
-    [StructLayout(LayoutKind.Sequential)] private struct POINT { public int X, Y; }
-    [DllImport("user32.dll")] private static extern bool GetClientRect(nint hwnd, out RECT rect);
-    [DllImport("user32.dll")] private static extern bool ClientToScreen(nint hwnd, ref POINT point);
-    [DllImport("user32.dll")] private static extern uint GetDpiForWindow(nint hwnd);
-
-    public static Fields Get() {
-        var position = DisplayServer.WindowGetPosition();
-        var size = DisplayServer.WindowGetSize();
-        float scale = DisplayServer.ScreenGetScale(DisplayServer.WindowGetCurrentScreen());
-        if (OperatingSystem.IsWindows()) {
-            nint handle = (nint)DisplayServer.WindowGetNativeHandle(DisplayServer.HandleType.WindowHandle);
-            var origin = new POINT();
-            if (GetClientRect(handle, out var rect) && ClientToScreen(handle, ref origin)) {
-                position = new Vector2I(origin.X, origin.Y);
-                size = new Vector2I(rect.Right - rect.Left, rect.Bottom - rect.Top);
-                scale = GetDpiForWindow(handle) / 96f;
-            }
-        }
-        var geometry = new Fields { ["x"] = position.X, ["y"] = position.Y, ["width"] = size.X, ["height"] = size.Y,
-            ["units"] = "pixels", ["scale"] = scale, ["focused"] = DisplayServer.WindowIsFocused(),
-            ["minimized"] = DisplayServer.WindowGetMode() == DisplayServer.WindowMode.Minimized };
-        if (OperatingSystem.IsMacOS()) CocoaWindow.Bounds(geometry);
-        return geometry;
+internal static class HudBindings {
+    // Ephemeral bindings stay on the game thread. The publisher only sees copied fields.
+    private static readonly Dictionary<Fields, Control> anchors = new();
+    private static readonly Dictionary<Fields, Func<Texture2D?>> portraits = new();
+    internal static void BeginSample() { anchors.Clear(); portraits.Clear(); }
+    internal static void Artwork(Fields row, Func<Texture2D?> fetch) => portraits[row] = fetch;
+    internal static Texture2D? Portrait(Fields row) {
+        // Modded cards and transitioning holders may have no loadable art.
+        try { return portraits.GetValueOrDefault(row)?.Invoke(); }
+        catch (Exception) { return null; }
     }
-
-    public static void Anchor(Fields row, Control c) {
-        var window = c.GetWindow();
-        if (headless || window == null || window.Size.X <= 0 || window.Size.Y <= 0) return;
-        var viewport = c.GetViewport();
-        var transform = c.GetGlobalTransformWithCanvas();
-        while (viewport is SubViewport sub && sub.GetParent() is SubViewportContainer host) {
-            if (sub.Size.X <= 0 || sub.Size.Y <= 0) return;
-            var factor = host.Stretch ? host.Size / (Vector2)sub.Size : Vector2.One;
-            transform = host.GetGlobalTransformWithCanvas() * Transform2D.Identity.Scaled(factor) * sub.GetFinalTransform() * transform;
-            viewport = host.GetViewport();
-        }
-        if (viewport != window) return;
-        // The game lays out controls on its logical canvas. The window's final transform includes
-        // stretch and letterboxing in client pixels, independent of monitor placement on the desktop.
-        transform = window.GetFinalTransform() * transform;
-        var center = transform * (c.Size * 0.5f);
-        row["x"] = Math.Round(center.X / window.Size.X, 5);
-        row["y"] = Math.Round(center.Y / window.Size.Y, 5);
-        var axisX = transform.X * c.Size.X;
-        var axisY = transform.Y * c.Size.Y;
-        row["width"] = Math.Round((Math.Abs(axisX.X) + Math.Abs(axisY.X)) / window.Size.X, 5);
-        row["height"] = Math.Round((Math.Abs(axisX.Y) + Math.Abs(axisY.Y)) / window.Size.Y, 5);
-    }
+    internal static Control? Bound(Fields row) => anchors.GetValueOrDefault(row);
+    internal static void Anchor(Fields row, Control control) => anchors[row] = control;
 }

@@ -38,7 +38,7 @@ def main():
             binary = binary / "Contents/MacOS/Spiresmith"
         report = folder / "view.json"
         env = {**os.environ, "SPIRESMITH_DATA_DIR": str(folder / "settings"),
-               "SPIRESMITH_SMOKE": "1", "SPIRESMITH_SMOKE_REPORT": str(report)}
+               "SPIRESMITH_BRIDGE_DIR": str(folder), "SPIRESMITH_SMOKE": "1", "SPIRESMITH_SMOKE_REPORT": str(report)}
         if sys.platform == "win32":
             startup = subprocess.STARTUPINFO()
             startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
@@ -73,15 +73,14 @@ def main():
                 "potions": [],
             },
             "options": [
-                {"id": "BODY_SLAM", "modelId": "BODY_SLAM", "kind": "card", "name": "몸통 박치기", "description": "방어도만큼의 피해를 줍니다.", "cardType": "Attack", "rarity": "Common", "enabled": True, "cost": 1, "x": 0.32639, "y": 0.57037, "width": 0.11904, "height": 0.31259, "key": "reward:0:BODY_SLAM"},
-                {"id": "SPITE", "modelId": "SPITE", "kind": "card", "name": "악의", "description": "피해를 5 줍니다.", "cardType": "Attack", "rarity": "Uncommon", "enabled": True, "cost": 0, "x": 0.5, "y": 0.57037, "width": 0.11904, "height": 0.31259, "key": "reward:1:SPITE"},
-                {"id": "IRON_WAVE", "modelId": "IRON_WAVE", "kind": "card", "name": "철의 파동", "description": "방어도를 5 얻습니다. 피해를 5 줍니다.", "cardType": "Attack", "rarity": "Common", "enabled": True, "cost": 1, "x": 0.67361, "y": 0.57037, "width": 0.11904, "height": 0.31259, "key": "reward:2:IRON_WAVE"},
-                {"id": "SKIP", "kind": "skip", "name": "넘기기", "description": "넘기기", "enabled": True, "x": 0.5, "y": 0.85231, "width": 0.1369, "height": 0.06759, "key": "reward:3:SKIP"},
+                {"id": "BODY_SLAM", "modelId": "BODY_SLAM", "kind": "card", "name": "몸통 박치기", "description": "방어도만큼의 피해를 줍니다.", "cardType": "Attack", "rarity": "Common", "enabled": True, "cost": 1, "key": "reward:0:BODY_SLAM"},
+                {"id": "SPITE", "modelId": "SPITE", "kind": "card", "name": "악의", "description": "피해를 5 줍니다.", "cardType": "Attack", "rarity": "Uncommon", "enabled": True, "cost": 0, "key": "reward:1:SPITE"},
+                {"id": "IRON_WAVE", "modelId": "IRON_WAVE", "kind": "card", "name": "철의 파동", "description": "방어도를 5 얻습니다. 피해를 5 줍니다.", "cardType": "Attack", "rarity": "Common", "enabled": True, "cost": 1, "key": "reward:2:IRON_WAVE"},
+                {"id": "SKIP", "kind": "skip", "name": "넘기기", "description": "넘기기", "enabled": True, "key": "reward:3:SKIP"},
             ],
             "enemies": [],
             "map": {},
             "language": "kor",
-            "window": {"x": 80, "y": 80, "width": 1280, "height": 720, "units": "pixels", "scale": 1.0, "focused": True, "minimized": False},
             "seq": 1,
         }), encoding="utf-8")
         launched = subprocess.run([binary, "--replay", snapshot],
@@ -89,9 +88,11 @@ def main():
         if launched.returncode:
             raise SystemExit(f"App exited {launched.returncode}: {launched.stderr.decode(errors='replace')}")
         result = json.loads(report.read_text(encoding="utf-8"))
-        if (result["screen"] != "reward" or result["overlayFrames"] != 0 or result["renderedOptions"] != 4
+        if (result["screen"] != "reward" or result["renderedOptions"] != 4
                 or result["recommendation"] is not None or not result["koreanFont"]):
             raise SystemExit(f"Offline reward screen failed: {result}")
+        if any(folder.glob("hud-*.json")):
+            raise SystemExit("Offline replay wrote to the game HUD")
         print(json.dumps(result, ensure_ascii=True))
 
 

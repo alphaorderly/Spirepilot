@@ -20,8 +20,14 @@ python mods/SpiresmithBridge/build.py "/path/to/Slay the Spire 2"
 | `src/Readers/MapShop.cs` | 지도 좌표와 연결, 현재 갈 수 있는 지점, 상점 재고와 가격 |
 | `src/Readers/Choices.cs` | 카드 보상·넘기기, 선택·강화, 이벤트·고대 존재, 휴식 |
 | `src/Readers/FeatureRouter.cs` | 화면 우선순위, 기능 단위 예외 격리 |
-| `src/SceneIndex.cs` | 씬 컨트롤 인덱스, 표시된 컨트롤의 위치와 크기 |
+| `src/SceneIndex.cs` | 씬 컨트롤 인덱스, HUD에서 사용할 컨트롤과 그림 연결 |
 | `src/Bridge.cs` | 모드 진입점, 스냅샷 발행과 연결 상태 |
+
+## 게임 내 런 HUD
+
+브리지 1.4.0은 9개 결정 화면의 현재 게임 컨트롤에 HUD를 붙입니다. `RunHud.cs`가 화면 수명, 입력과 추천 유효성을 관리하고, `RunHudView.cs`와 `HudMarks.cs`가 패널·카드 배지·대상·지도 경로를 표시합니다. 전투의 뽑을 카드와 동료 손패는 로컬에서 읽습니다. 캐릭터별 에너지 카운터는 게임이 원래 위치에서 그립니다. 두 굵기의 경기천년바탕과 라이선스는 DLL에 포함합니다.
+
+앱이 `hud-settings-v2.json`에 표시 설정과 클라이언트 식별자를 발행합니다. 마지막 언어·위치·크기·표시 설정은 앱 종료 후에도 적용됩니다. 게임이 화면의 표시와 입력을 맡으면 스냅샷에 `hudOwner=mod`, `hudProtocol=2`, `hudRevision`을 보냅니다. 앱은 `hud-v2.json`으로 판단 결과를 반환합니다. 게임은 세션·화면·판단 리비전·클라이언트, 수동 요청 시 요청 번호까지 검사합니다. 응답 하트비트는 2초, 만료는 6초입니다. 스크롤 중에는 게임 컨트롤의 위치를 다시 읽어 표식을 이동합니다.
 
 ## 데스크톱 연결
 
@@ -30,5 +36,3 @@ python mods/SpiresmithBridge/build.py "/path/to/Slay the Spire 2"
 브리지 1.1.0은 손패의 카드 인스턴스마다 고유 키를 부여합니다. `combatTurn`의 `playerTurn`과 `ready`는 플레이어 차례와 입력 가능 상태를 구분합니다. `plays`에는 이번 턴에 로컬 플레이어가 사용을 마친 카드 키와 그 대상 ID가 순서대로 담깁니다. `interruptions`는 드로우, 버리기, 물약, 자동 사용 등 연계를 중단할 사건의 수입니다.
 
 화면 이름은 `idle`, `reward`, `selection`, `upgrade`, `combat`, `map`, `shop`, `rest`, `event`, `ancient`입니다. 화면별 선택지는 `options`에 있으며 `enabled`는 게임에서 입력할 수 있는 상태를 나타냅니다. 지도는 화면 밖 노드를 포함해 `map.nodes[].children`으로 연결을 전달합니다.
-
-컨트롤의 `x`, `y`는 게임 클라이언트 영역 안에서 정규화한 중앙점입니다. `width`, `height`는 회전과 배율을 반영한 경계 사각형의 정규화 크기입니다. 스크롤과 애니메이션 중에는 화면 밖 좌표도 발생합니다. `window`는 데스크톱의 실제 게임 클라이언트 사각형입니다. Windows는 `units=pixels`를, macOS의 AppKit 경로는 `units=points`를 반환합니다. 데스크톱의 원점은 주 모니터 좌측 상단입니다. headless 실행에서는 컨트롤 좌표를 생략합니다.

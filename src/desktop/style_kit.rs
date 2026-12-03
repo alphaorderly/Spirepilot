@@ -1,6 +1,6 @@
 use super::theme::{
     bold_font, tr, DANGER, DANGER_DARK, DIM, GOLD, GOLD_DARK, GOLD_DIM, INK, IRON_INNER, IRON_OUTER,
-    MUTED, POSITIVE, SURFACE, SURFACE_ALT, SURFACE_ELEVATED,
+    MUTED, POSITIVE, SURFACE, SURFACE_ELEVATED,
 };
 use crate::coach::OptionInsight;
 use eframe::egui::{
@@ -37,14 +37,6 @@ impl FrameTone {
             Self::Gold => GOLD,
             Self::Iron => Color32::from_rgb(104, 112, 130),
             Self::Crimson => DANGER,
-        }
-    }
-
-    pub fn plaque_fill(self) -> Color32 {
-        match self {
-            Self::Gold => Color32::from_rgb(38, 32, 22),
-            Self::Iron => SURFACE_ALT,
-            Self::Crimson => DANGER_DARK,
         }
     }
 
@@ -124,20 +116,6 @@ pub fn bevel_panel_shapes(
     shapes
 }
 
-/// Forged STS2 double-bevel panel with chamfered corners and optional corner rivets.
-/// Avoids pure #000000 pixels so Windows LWA_COLORKEY transparency never punches holes.
-pub fn paint_bevel_panel(
-    painter: &Painter,
-    rect: Rect,
-    tone: FrameTone,
-    fill: Color32,
-    rivets: bool,
-) {
-    for shape in bevel_panel_shapes(rect, tone, fill, rivets) {
-        painter.add(shape);
-    }
-}
-
 /// Top-right angled ribbon tab matching the `#1 PICK` style kit treatment.
 pub fn paint_corner_tab(
     painter: &Painter,
@@ -201,85 +179,6 @@ pub fn paint_cost_emblem(painter: &Painter, center: Pos2, radius: f32, text: &st
         bold_font((radius * 1.15).clamp(10.0, 16.0)),
         INK,
     );
-}
-
-/// Measures a hexagonal metal plaque badge without painting it.
-pub fn measure_plaque_badge(
-    painter: &Painter,
-    left_text: &str,
-    right_text: Option<&str>,
-    font_size: f32,
-) -> Vec2 {
-    let font = bold_font(font_size);
-    let left_g = painter.layout_no_wrap(left_text.to_owned(), font.clone(), INK);
-    let right_w = right_text
-        .map(|t| painter.layout_no_wrap(t.to_owned(), font, INK).size().x + 12.0)
-        .unwrap_or(0.0);
-    let h = (left_g.size().y + 8.0).max(22.0);
-    let tip = (h * 0.42).clamp(6.0, 11.0);
-    let w = tip * 2.0 + 14.0 + left_g.size().x + right_w;
-    vec2(w, h)
-}
-
-/// Hexagonal metal plaque badge (`#1 PICK | 58%`, `#2 | 51%`, `SKIP | 49%`).
-pub fn paint_plaque_badge(
-    painter: &Painter,
-    center: Pos2,
-    left_text: &str,
-    right_text: Option<&str>,
-    tone: FrameTone,
-    font_size: f32,
-) -> Rect {
-    let font = bold_font(font_size);
-    let left_color = tone.accent_text();
-    let right_color = match tone {
-        FrameTone::Gold => INK,
-        FrameTone::Iron => MUTED,
-        FrameTone::Crimson => DANGER,
-    };
-    let left_g = painter.layout_no_wrap(left_text.to_owned(), font.clone(), left_color);
-    let right_g = right_text.map(|t| painter.layout_no_wrap(t.to_owned(), font, right_color));
-
-    let h = (left_g.size().y + 8.0).max(20.0);
-    let tip = (h * 0.42).clamp(6.0, 11.0);
-    let divider_gap = if right_g.is_some() { 12.0 } else { 0.0 };
-    let content_w = left_g.size().x
-        + divider_gap
-        + right_g.as_ref().map(|g| g.size().x).unwrap_or(0.0);
-    let w = tip * 2.0 + 14.0 + content_w;
-    let rect = Rect::from_center_size(center, vec2(w, h));
-
-    let pts = vec![
-        pos2(rect.left(), rect.center().y),
-        pos2(rect.left() + tip, rect.top()),
-        pos2(rect.right() - tip, rect.top()),
-        pos2(rect.right(), rect.center().y),
-        pos2(rect.right() - tip, rect.bottom()),
-        pos2(rect.left() + tip, rect.bottom()),
-    ];
-    painter.add(Shape::convex_polygon(
-        pts,
-        tone.plaque_fill(),
-        Stroke::new(1.4_f32, tone.outer_stroke()),
-    ));
-
-    let mut x = rect.center().x - content_w * 0.5;
-    let ly = rect.center().y - left_g.size().y * 0.5;
-    let left_w = left_g.size().x;
-    painter.galley(pos2(x, ly), left_g, left_color);
-    x += left_w;
-
-    if let Some(rg) = right_g {
-        let div_x = x + 6.0;
-        painter.line_segment(
-            [pos2(div_x, rect.top() + 4.5), pos2(div_x, rect.bottom() - 4.5)],
-            Stroke::new(1.0_f32, tone.inner_stroke()),
-        );
-        let ry = rect.center().y - rg.size().y * 0.5;
-        painter.galley(pos2(x + 12.0, ry), rg, right_color);
-    }
-
-    rect
 }
 
 pub fn paint_divider(painter: &Painter, left: f32, right: f32, y: f32, tone: FrameTone) {

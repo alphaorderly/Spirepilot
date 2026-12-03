@@ -23,8 +23,8 @@ internal static class CombatReader {
     private static long nextId;
     private static readonly ConditionalWeakTable<object, InstanceId> ids = new();
     private static long Id(object value) => ids.GetValue(value, _ => new InstanceId()).Value;
-    private static string CardKey(CardModel card) => "hand:" + Id(card) + ":" + card.Id.Entry;
-    private static string Key(Creature creature) => creature.ModelId.Entry + ":" + creature.CombatId;
+    internal static string CardKey(CardModel card) => "hand:" + Id(card) + ":" + card.Id.Entry;
+    internal static string Key(Creature creature) => creature.ModelId.Entry + ":" + creature.CombatId;
     private static bool SelectsTarget(CardModel card) =>
         card.TargetType is TargetType.AnyEnemy or TargetType.AnyPlayer or TargetType.AnyAlly;
 
@@ -57,7 +57,7 @@ internal static class CombatReader {
             } else if (attacks.Count > 1) {
                 row["damage"] = attacks.Sum(i => (int)i["damage"]! * (int)i["hits"]!); row["hits"] = 1;
             }
-            WindowInfo.Anchor(row, view.Hitbox ?? view);
+            HudBindings.Anchor(row, view.Hitbox ?? view);
             threat.Add(row);
         }
         var anchors = scene.Visible<NHandCardHolder>("NCardHolder").Where(h => h.CardModel != null)
@@ -70,6 +70,7 @@ internal static class CombatReader {
         foreach (var card in pcs.Hand.Cards) {
             var choice = RunReader.Card(card, PileType.Hand);
             choice["key"] = CardKey(card);
+            HudBindings.Artwork(choice, () => card.Portrait);
             var candidates = card.TargetType is TargetType.AnyAlly or TargetType.AnyPlayer
                 ? state.PlayerCreatures.AsEnumerable() : state.Enemies.AsEnumerable();
             var targets = candidates.Where(e => e.IsAlive && e.IsHittable && presented.ContainsKey(e) && card.IsValidTarget(e))
@@ -77,7 +78,7 @@ internal static class CombatReader {
             choice["targets"] = targets;
             choice["enabled"] = choice["playable"] = localTurn && card.CanPlay() &&
                 (!SelectsTarget(card) || targets.Length > 0);
-            if (anchors.TryGetValue(card, out var holder) && holder.Hitbox != null) WindowInfo.Anchor(choice, holder.Hitbox);
+            if (anchors.TryGetValue(card, out var holder) && holder.Hitbox != null) HudBindings.Anchor(choice, holder.Hitbox);
             hand.Add(choice);
         }
         run["hand"] = hand;
@@ -86,16 +87,17 @@ internal static class CombatReader {
         if (end != null) {
             var finish = new Fields { ["id"]="END_TURN", ["key"]="END_TURN", ["kind"]="endTurn", ["name"]=SceneIndex.VisibleText(end),
                 ["description"]="", ["enabled"]=localTurn && end.IsEnabled };
-            WindowInfo.Anchor(finish, end);
+            HudBindings.Anchor(finish, end);
             options.Add(finish);
         }
+        scene.DecisionOwner = MegaCrit.Sts2.Core.Nodes.Rooms.NCombatRoom.Instance?.Ui;
         frame["screen"] = "combat";
         frame["options"] = options;
         frame["enemies"] = threat;
         frame["allies"] = state.PlayerCreatures.Where(presented.ContainsKey)
             .Select(c => {
                 var ally = new Fields { ["id"] = Key(c), ["name"] = c.Name, ["hp"] = c.CurrentHp };
-                WindowInfo.Anchor(ally, presented[c].Hitbox ?? presented[c]);
+                HudBindings.Anchor(ally, presented[c].Hitbox ?? presented[c]);
                 return ally;
             }).ToArray();
         var turn = new Fields { ["playerTurn"] = playerTurn, ["ready"] = localTurn };

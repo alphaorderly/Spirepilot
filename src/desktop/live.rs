@@ -16,7 +16,7 @@ use eframe::egui::{
 };
 use serde_json::Value;
 
-fn option_name<'a>(option: &'a Value) -> &'a str {
+pub(super) fn option_name(option: &Value) -> &str {
     option["name"]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -637,6 +637,9 @@ fn show_option_cards(
                                         .color(if is_recommended { GOLD } else { INK }),
                                 );
                                 // Energy cost emblem (combat/upgrade/selection) vs Gold cost (shop)
+                                if let Some(label) = insight.and_then(|i| i.tier_label(en)) {
+                                    ui.label(RichText::new(label).font(bold_font(13.0)).color(INK));
+                                }
                                 if screen == "shop" {
                                     if let Some(cost) = option["cost"].as_i64() {
                                         let gold_col = if enabled { GOLD } else { DANGER };
@@ -730,6 +733,7 @@ fn show_option_cards(
                                     || i.lift.is_some()
                             });
                             let has_drawer_content = has_metrics
+                                || insight.is_some_and(|i| !i.card_tiers.is_empty())
                                 || !plain(option["description"].as_str().unwrap_or("")).is_empty()
                                 || option["upgradedDescription"]
                                     .as_str()
@@ -863,6 +867,9 @@ fn show_option_cards(
                             );
                         }
                         let counts = super::style_kit::choice_sample(ins, screen, en);
+                        for tier in &ins.card_tiers {
+                            ui_bar_note(ui, GOLD, &tier.detail(en), MUTED);
+                        }
                         let evidence = [counts.as_str(), ins.scope.as_str()]
                             .into_iter()
                             .filter(|part| !part.is_empty())
@@ -1113,7 +1120,6 @@ mod tests {
             ]
         });
         let advice = Advice {
-            id: "shop".into(),
             title: "상점".into(),
             source: "Spire Codex · Deck Advisor".into(),
             choice: Some("shop:0:TRUE_GRIT".into()),
@@ -1121,6 +1127,7 @@ mod tests {
                 key: "shop:0:TRUE_GRIT".into(),
                 id: "TRUE_GRIT".into(),
                 name: "진정한 끈기".into(),
+                tier: Some("B".into()),
                 rank: Some(1),
                 win_rate: Some(33.3),
                 pick_or_buy_rate: Some(14.5),
@@ -1152,6 +1159,7 @@ mod tests {
         assert!(texts.iter().any(|t| t == "#1 구매"));
         assert!(texts.iter().any(|t| t == "진정한 끈기"));
         assert!(texts.iter().any(|t| t == "50G"));
+        assert!(texts.iter().any(|t| t == "티어 B"));
         assert!(texts.iter().any(|t| t.contains("화염 장벽")));
     }
 

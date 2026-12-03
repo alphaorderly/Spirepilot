@@ -5,7 +5,7 @@ use super::{
     },
     theme::{bold_font, tr, CAUTION, GOLD, INK, MUTED, POSITIVE, SURFACE_ALT},
 };
-use crate::coach::{Coach, Profile, Settings};
+use crate::coach::{Coach, CodexConnection, Profile, Settings};
 use eframe::egui::{self, ComboBox, Margin, RichText, TextEdit};
 use std::path::Path;
 
@@ -236,7 +236,6 @@ impl Preferences {
                     ("R", "내 차례에 전투 연계 요청", "Request combat plan on your turn"),
                     ("G", "이번 가이드 표시 전환", "Toggle this guide"),
                     ("D", "다음 페이지 / 상세 근거 전환", "Next page / toggle details"),
-                    ("C", "선택 기록 및 복기", "Open decision history"),
                 ] {
                     ui_ledger_row(ui, &format!("{modifiers} {key}"), tr(en, ko, eng), INK);
                 }
@@ -255,8 +254,8 @@ impl Preferences {
                 ui.collapsing(
                     RichText::new(tr(
                         en,
-                        "이전 Spiresmith 데이터 가져오기",
-                        "Import previous Spiresmith data",
+                        "이전 Spiresmith 설정 가져오기",
+                        "Import previous Spiresmith settings",
                     ))
                     .font(bold_font(13.5))
                     .color(INK),
@@ -264,8 +263,8 @@ impl Preferences {
                         ui.label(
                             RichText::new(tr(
                                 en,
-                                "설정과 선택 기록이 든 이전 데이터 폴더",
-                                "Previous data folder containing settings and decisions",
+                                "이전 설정이 들어 있는 폴더",
+                                "Folder containing your previous settings",
                             ))
                             .color(MUTED),
                         );
@@ -285,8 +284,8 @@ impl Preferences {
                                     *self = Self::new(&coach.settings);
                                     self.notice = tr(
                                         en,
-                                        "이전 데이터를 가져왔습니다.",
-                                        "Imported previous data.",
+                                        "이전 설정을 가져왔습니다.",
+                                        "Imported previous settings.",
                                     )
                                     .into();
                                 }
@@ -314,7 +313,8 @@ impl Preferences {
     }
 
     fn settings_codex(&mut self, ui: &mut egui::Ui, coach: &mut Coach, en: bool) {
-        let has_codex = coach.codex_has_key();
+        let saved_key = coach.codex_has_key();
+        let has_codex = matches!(saved_key, Ok(true));
         section_box(
             ui,
             tr(en, "Spire Codex API 키", "Spire Codex API Key"),
@@ -328,73 +328,90 @@ impl Preferences {
                 ui_ledger_row(
                     ui,
                     "STATUS",
-                    if has_codex {
-                        tr(en, "등록됨 · X-API-Key 적용", "Active · X-API-Key enabled")
-                    } else {
-                        tr(en, "미등록 · 공개 API 사용", "Not set · Public API")
+                    match &saved_key {
+                        Ok(true) => tr(en, "이 기기에 키 저장됨", "Key saved on this device"),
+                        Ok(false) => tr(
+                            en,
+                            "저장된 키 없음 · 공개 API 사용",
+                            "No saved key · public API",
+                        ),
+                        Err(_) => tr(en, "저장된 키 읽기 실패", "Could not read saved key"),
                     },
                     if has_codex { POSITIVE } else { CAUTION },
                 );
                 ui_ledger_row(
                     ui,
                     "LIMIT",
-                    if has_codex {
-                        tr(en, "계정 버킷 (기본 분당 60회+)", "Account bucket (60+/min)")
-                    } else {
-                        tr(en, "IP 기준 분당 15회", "15/min per endpoint (IP)")
-                    },
+                    tr(
+                        en,
+                        "키 없이 분당 15회 · 유효한 등록 키로 분당 60회 이상",
+                        "15/min without a key, 60+/min with a valid key (per endpoint)",
+                    ),
                     MUTED,
                 );
                 ui_ledger_row(ui, "STORAGE", "spiresmith-keys/spire-codex.txt", MUTED);
+                ui.hyperlink_to(
+                    tr(
+                        en,
+                        "Spire Codex에서 키 발급·사용 내역 확인",
+                        "Manage keys and view usage on Spire Codex",
+                    ),
+                    "https://spire-codex.com/profile",
+                );
 
                 ui.add_space(4.0);
-                ui.add(
+                let input = ui.add(
                     TextEdit::singleline(&mut self.codex_key)
                         .password(true)
                         .desired_width(f32::INFINITY)
                         .hint_text(tr(
                             en,
-                            "spire-codex.com 프로필에서 발급한 API 키 입력",
-                            "Enter API key from spire-codex.com profile",
+                            "sk-codex-로 시작하는 키 입력",
+                            "Enter a key starting with sk-codex-",
                         )),
                 );
+                if input.changed() {
+                    coach.clear_codex_test();
+                    self.notice.clear();
+                    self.confirm_delete_codex_key = false;
+                }
                 ui.horizontal_wrapped(|ui| {
                     if ui_button(
                         ui,
-                        tr(en, "키 저장 / 교체", "Save / replace key"),
+                        tr(en, "키 저장 및 연결 확인", "Save key and test"),
                         FrameTone::Gold,
                         !self.codex_key.trim().is_empty(),
                     )
                     .clicked()
                     {
-                        match coach.set_codex_key(&self.codex_key) {
+                        match coach.save_codex_key_and_test(&self.codex_key) {
                             Ok(()) => {
                                 self.codex_key.clear();
                                 self.confirm_delete_codex_key = false;
-                                self.notice = tr(
-                                    en,
-                                    "Spire Codex API 키를 저장했습니다.",
-                                    "Spire Codex API key saved.",
-                                )
-                                .into();
+                                self.notice.clear();
                             }
-                            Err(e) => self.notice = e,
+                            Err(e) => {
+                                coach.clear_codex_test();
+                                self.notice = e;
+                            }
                         }
                     }
                     if ui_button(
                         ui,
-                        tr(en, "연결 테스트", "Test connection"),
+                        if !self.codex_key.trim().is_empty() {
+                            tr(en, "저장 전 연결 확인", "Test without saving")
+                        } else if matches!(saved_key, Ok(false)) {
+                            tr(en, "공개 API 연결 확인", "Test public API")
+                        } else {
+                            tr(en, "저장된 키로 연결 확인", "Test with saved key")
+                        },
                         FrameTone::Iron,
-                        true,
+                        coach.codex_connection != CodexConnection::Checking,
                     )
                     .clicked()
                     {
-                        self.notice = coach
-                            .test_codex_connection(&self.codex_key)
-                            .map(|_| {
-                                tr(en, "Spire Codex 연결 확인 중…", "Testing Spire Codex…").into()
-                            })
-                            .unwrap_or_else(|e| e);
+                        self.notice.clear();
+                        coach.test_codex_connection(&self.codex_key);
                     }
                     if has_codex
                         && ui_button(
@@ -411,10 +428,10 @@ impl Preferences {
                     {
                         if self.confirm_delete_codex_key {
                             self.confirm_delete_codex_key = false;
-                            self.codex_key.clear();
                             self.notice = coach
                                 .remove_codex_key()
                                 .map(|_| {
+                                    self.codex_key.clear();
                                     tr(
                                         en,
                                         "Spire Codex API 키를 삭제했습니다. 공개 API로 전환됩니다.",
@@ -428,6 +445,21 @@ impl Preferences {
                         }
                     }
                 });
+                match &coach.codex_connection {
+                    CodexConnection::Idle => {}
+                    CodexConnection::Checking => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(tr(en, "연결 확인 중…", "Testing connection…"));
+                        });
+                    }
+                    CodexConnection::Finished(Ok(message)) => {
+                        ui.colored_label(INK, message);
+                    }
+                    CodexConnection::Finished(Err(message)) => {
+                        ui.colored_label(CAUTION, message);
+                    }
+                }
             },
         );
     }
@@ -435,7 +467,7 @@ impl Preferences {
     pub fn profiles(&mut self, ui: &mut egui::Ui, coach: &mut Coach, en: bool) {
         section_box(
             ui,
-            tr(en, "AI 추천 역할 설정", "AI Recommendation Roles"),
+            tr(en, "AI 추천 설정", "AI Recommendations"),
             FrameTone::Iron,
             |ui| {
                 ui.checkbox(
@@ -443,32 +475,23 @@ impl Preferences {
                     tr(en, "AI 추천 사용", "Enable AI recommendations"),
                 );
                 ui.add_space(4.0);
-                for (live, ko, eng) in [
-                    (true, "플레이 프로필", "Live profile"),
-                    (false, "복기 프로필", "Review profile"),
-                ] {
-                    let target = if live {
-                        &mut self.draft.live_profile
-                    } else {
-                        &mut self.draft.review_profile
-                    };
-                    let list = &self.draft.profiles;
-                    let selected = list
-                        .iter()
-                        .find(|p| &p.id == target)
-                        .map(|p| p.name.as_str())
-                        .unwrap_or("—");
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(tr(en, ko, eng)).color(MUTED));
-                        ComboBox::from_id_salt(("role", live))
-                            .selected_text(selected)
-                            .show_ui(ui, |ui| {
-                                for profile in list {
-                                    ui.selectable_value(target, profile.id.clone(), &profile.name);
-                                }
-                            });
-                    });
-                }
+                let target = &mut self.draft.live_profile;
+                let profiles = &self.draft.profiles;
+                let selected = profiles
+                    .iter()
+                    .find(|p| &p.id == target)
+                    .map(|p| p.name.as_str())
+                    .unwrap_or("—");
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(tr(en, "플레이 프로필", "Live profile")).color(MUTED));
+                    ComboBox::from_id_salt("live-profile")
+                        .selected_text(selected)
+                        .show_ui(ui, |ui| {
+                            for profile in profiles {
+                                ui.selectable_value(target, profile.id.clone(), &profile.name);
+                            }
+                        });
+                });
             },
         );
 
@@ -532,9 +555,6 @@ impl Preferences {
                         let first = self.draft.profiles[0].id.clone();
                         if self.draft.live_profile == selection {
                             self.draft.live_profile = first.clone();
-                        }
-                        if self.draft.review_profile == selection {
-                            self.draft.review_profile = first.clone();
                         }
                         selection = first;
                     }
@@ -769,5 +789,67 @@ impl Preferences {
                 }
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{epaint::Shape, Event, PointerButton, Pos2, Rect};
+    use std::collections::HashMap;
+
+    fn click(pos: Pos2) -> Vec<Event> {
+        let mut events = vec![Event::PointerMoved(pos)];
+        for pressed in [true, false] {
+            events.push(Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+        }
+        events
+    }
+
+    #[test]
+    fn pasted_codex_key_can_be_tested_before_saving() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut coach = Coach::open(dir.path().into());
+        coach.settings.language = "en".into();
+        coach.set_offline(true);
+        let mut prefs = Preferences::new(&coach.settings);
+        let ctx = egui::Context::default();
+        super::super::theme::setup(&ctx);
+        let mut render = |events| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(720., 520.))),
+                events,
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| {
+                egui::CentralPanel::default()
+                    .show(ctx, |ui| prefs.settings_codex(ui, &mut coach, true));
+            })
+            .shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                Shape::Text(t) => Some((t.galley.job.text.clone(), t.pos + t.galley.size() * 0.5)),
+                _ => None,
+            })
+            .collect::<HashMap<_, _>>()
+        };
+        let initial = render(vec![]);
+        render(click(initial["Enter a key starting with sk-codex-"]));
+        let draft = render(vec![Event::Paste("sk-codex-ui-test".into())]);
+        let preview = render(click(draft["Test without saving"]));
+        assert!(preview.contains_key("Connection testing is unavailable in offline mode."));
+        let path = dir.path().join("spiresmith-keys/spire-codex.txt");
+        assert!(!path.exists());
+        render(click(preview["Save key and test"]));
+        let saved = render(vec![]);
+        assert!(saved.contains_key("Key saved on this device"));
+        assert!(saved.contains_key("Test with saved key"));
+        assert!(!saved.contains_key("Testing connection…"));
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "sk-codex-ui-test");
     }
 }

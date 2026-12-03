@@ -7,6 +7,7 @@ using MegaCrit.Sts2.Core.Entities.CardRewardAlternatives;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Entities.RestSite;
+using MegaCrit.Sts2.Core.HoverTips;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes.Cards;
 using MegaCrit.Sts2.Core.Nodes.Cards.Holders;
@@ -34,23 +35,25 @@ internal static class ChoiceReaders {
                 var row = new Fields { ["id"] = "BUNDLE:" + options.Count, ["kind"] = "bundle", ["cards"] = cards,
                     ["name"] = string.Join(" + ", cards.Select(c => c["name"])), ["description"] = string.Join("\n", cards.Select(c => c["description"])),
                     ["enabled"] = bundle.Hitbox?.IsEnabled == true };
-                WindowInfo.Anchor(row, bundle.Hitbox ?? (Control)bundle);
+                HudBindings.Anchor(row, bundle.Hitbox ?? (Control)bundle);
                 options.Add(row);
             }
         } else if (screen.GetType().Name == "NRewardsScreen") {
             foreach (var button in scene.Visible<NRewardButton>("NRewardButton", screen)) {
                 if (button.Reward is not SpecialCardReward reward || SpecialCard?.GetValue(reward) is not CardModel card) continue;
                 var row = RunReader.Card(card, PileType.None);
+                HudBindings.Artwork(row, () => card.Portrait);
                 row["enabled"] = button.IsEnabled;
-                WindowInfo.Anchor(row, button);
+                HudBindings.Anchor(row, button);
                 options.Add(row);
             }
         } else {
             foreach (var holder in scene.Visible<NCardHolder>("NCardHolder", screen)) {
                 if (holder.CardModel == null || holder.Hitbox == null || !holder.Hitbox.IsVisibleInTree()) continue;
                 var row = kind == "upgrade" ? RunReader.UpgradeOption(holder.CardModel) : RunReader.Card(holder.CardModel, PileType.None);
+                HudBindings.Artwork(row, () => holder.CardModel?.Portrait);
                 row["enabled"] = holder.Hitbox.IsEnabled;
-                WindowInfo.Anchor(row, holder.Hitbox);
+                HudBindings.Anchor(row, holder.Hitbox);
                 options.Add(row);
             }
         }
@@ -67,16 +70,20 @@ internal static class ChoiceReaders {
                 bool skip = string.Equals(semantic, "skip", StringComparison.OrdinalIgnoreCase);
                 var row = new Fields { ["id"] = skip ? "SKIP" : semantic ?? "ALTERNATIVE:" + options.Count,
                     ["name"] = label, ["description"] = label, ["kind"] = skip ? "skip" : "alternative", ["enabled"] = button.IsEnabled };
-                WindowInfo.Anchor(row, button);
+                HudBindings.Anchor(row, button);
                 options.Add(row);
             }
         }
         if (options.Count == 0) return;
+        scene.DecisionOwner = screen;
         frame["screen"] = kind;
         frame["subscreen"] = screen.GetType().Name;
         if (kind is "upgrade" or "selection" &&
             screen.GetType().GetField("_infoLabel", BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(screen) is Control prompt &&
             prompt.IsVisibleInTree()) frame["prompt"] = SceneIndex.VisibleText(prompt);
+        if (screen is NDeckEnchantSelectScreen &&
+            screen.GetNodeOrNull<Control>("%EnchantmentDescriptionContainer") is { } enchantment && enchantment.IsVisibleInTree())
+            frame["description"] = SceneIndex.VisibleText(enchantment);
         for (int i = 0; i < options.Count; i++) options[i]["key"] = kind + ":" + i + ":" + options[i]["id"];
         frame["options"] = options;
     }
@@ -94,11 +101,15 @@ internal static class ChoiceReaders {
                 ["description"]=string.IsNullOrEmpty(shown) ? RunReader.Text(option.Description.GetFormattedText) : shown,
                 ["enabled"]=button.IsEnabled && !option.IsLocked, ["proceed"]=option.IsProceed };
             if (option.Relic != null) row["modelId"] = option.Relic.Id.Entry;
+            var previews = option.HoverTips.OfType<CardHoverTip>()
+                .Select(tip => RunReader.Card(tip.Card, PileType.None)).ToArray();
+            if (previews.Length > 0) row["cards"] = previews;
             if (button.Event != null) frame["eventId"] = button.Event.Id.Entry;
-            WindowInfo.Anchor(row, button);
+            HudBindings.Anchor(row, button);
             options.Add(row);
         }
         if (options.Count == 0) return;
+        scene.DecisionOwner = room;
         frame["screen"] = layout is NAncientEventLayout ? "ancient" : "event";
         frame["options"] = options;
     }
@@ -112,10 +123,11 @@ internal static class ChoiceReaders {
                 ["name"]=RunReader.Text(option.Title.GetFormattedText, option.OptionId), ["description"]=RunReader.Text(option.Description.GetFormattedText),
                 ["enabled"]=button.IsEnabled && option.IsEnabled };
             if (option is HealRestSiteOption) row["heal"] = Math.Min(player.Creature.MaxHp - player.Creature.CurrentHp, (int)HealRestSiteOption.GetHealAmount(player));
-            WindowInfo.Anchor(row, button);
+            HudBindings.Anchor(row, button);
             choices.Add(row);
         }
         if (choices.Count == 0) return;
+        scene.DecisionOwner = room;
         frame["screen"] = "rest";
         frame["options"] = choices;
     }
