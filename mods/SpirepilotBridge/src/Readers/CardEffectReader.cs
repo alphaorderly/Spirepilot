@@ -41,6 +41,24 @@ internal static class CardEffectReader {
             if (card.DynamicVars.TryGetValue("Damage", out var v) && v is DamageVar damage) {
                 row["powered"] = damage.Props.IsPoweredAttack();
                 row["damageModel"] = DamageModel(card.Owner.RunState, card.CombatState, dealer, damage, card, enemies);
+            } else {
+                foreach (var dv in card.DynamicVars.Values) {
+                    if (dv is OstyDamageVar ostyDmg) {
+                        var osty = card.Owner?.IsOstyAlive == true ? card.Owner.Osty : null;
+                        row["powered"] = ostyDmg.Props.IsPoweredAttack();
+                        if (osty != null)
+                            row["damageModel"] = DamageModelRaw(card.Owner!.RunState, card.CombatState, osty, _ => ostyDmg.BaseValue, ostyDmg.Props, card, enemies);
+                        break;
+                    }
+                    if (dv is CalculatedDamageVar calcDmg) {
+                        var owner = card.Owner;
+                        var atkDealer = calcDmg.IsFromOsty ? (owner?.IsOstyAlive == true ? owner.Osty : null) : dealer;
+                        row["powered"] = calcDmg.Props.IsPoweredAttack();
+                        if (owner != null && atkDealer != null)
+                            row["damageModel"] = DamageModelRaw(owner.RunState, card.CombatState, atkDealer, e => calcDmg.Calculate(e), calcDmg.Props, card, enemies);
+                        break;
+                    }
+                }
             }
         } catch (Exception) { }
         row["effectsIncomplete"] = true;
@@ -101,12 +119,16 @@ internal static class CardEffectReader {
     /// Each part comes from the same Hook.ModifyDamage the game uses, split by hook type.
     /// </summary>
     public static Fields DamageModel(IRunState runState, ICombatState? combat, Creature dealer, DamageVar damage,
-            CardModel? card, IEnumerable<Creature> enemies) {
+            CardModel? card, IEnumerable<Creature> enemies) =>
+        DamageModelRaw(runState, combat, dealer, _ => damage.BaseValue, damage.Props, card, enemies);
+
+    public static Fields DamageModelRaw(IRunState runState, ICombatState? combat, Creature dealer,
+            Func<Creature, decimal> baseCalc, ValueProp props, CardModel? card, IEnumerable<Creature> enemies) {
         decimal Run(Creature target, decimal amount, ModifyDamageHookType type) =>
-            Hook.ModifyDamage(runState, combat, target, dealer, amount, damage.Props, card, null, type, CardPreviewMode.Normal, out _);
+            Hook.ModifyDamage(runState, combat, target, dealer, amount, props, card, null, type, CardPreviewMode.Normal, out _);
         var model = new Fields();
         foreach (var enemy in enemies) {
-            decimal additive = Run(enemy, damage.BaseValue, ModifyDamageHookType.Additive);
+            decimal additive = Run(enemy, baseCalc(enemy), ModifyDamageHookType.Additive);
             decimal multiplier = Run(enemy, ProbeDamage, ModifyDamageHookType.Multiplicative) / ProbeDamage;
             decimal cap = Run(enemy, decimal.MaxValue / 2, ModifyDamageHookType.Cap);
             model[CombatReader.Key(enemy)] = new object?[] {

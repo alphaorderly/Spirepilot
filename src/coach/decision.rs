@@ -160,13 +160,19 @@ pub fn legal(v: &Value, run: &Value, screen: &str) -> bool {
         if super::combat::needs_target(v) && items(v, "targets").is_empty() {
             return false;
         }
-        if let (Some(energy), Some(cost)) = (number(run, "energy"), number(v, "cost")) {
-            if cost > energy {
-                return false;
+        let pay_with_stars = run["payEnergyWithStars"] == true;
+        let star_cost = number(v, "starCost").unwrap_or(0).max(0);
+        let energy_excess = match (number(run, "energy"), number(v, "cost")) {
+            (Some(energy), Some(cost)) if cost > energy => {
+                if !pay_with_stars {
+                    return false;
+                }
+                cost - energy
             }
-        }
-        if let (Some(stars), Some(star_cost)) = (number(run, "stars"), number(v, "starCost")) {
-            if star_cost > stars {
+            _ => 0,
+        };
+        if let Some(stars) = number(run, "stars") {
+            if star_cost + energy_excess > stars {
                 return false;
             }
         }
@@ -270,6 +276,18 @@ const ITEM_FIELDS: &[&str] = &[
     "usesBoots",
     "quests",
     "votes",
+    "isSecondary",
+    "stunned",
+    "moveId",
+    "ostyAttack",
+    "turnEndInHand",
+    "replay",
+    "passive",
+    "evoke",
+    "alive",
+    "orbs",
+    "osty",
+    "availableArrows",
 ];
 pub fn semantic(frame: &Value) -> Value {
     let mut out = only(
@@ -315,6 +333,15 @@ pub fn semantic(frame: &Value) -> Value {
             "exhaustPile",
             "stars",
             "endTurnBlock",
+            "orbCapacity",
+            "ostySoak",
+            "arrows",
+            "availableArrows",
+            "payEnergyWithStars",
+            "penNibActive",
+            "tungstenRod",
+            "orichalcumBlock",
+            "beatingRemnantLeft",
             "enemyWeakMultiplier",
             "enemyVulnerableMultiplier",
             "potionCapacity",
@@ -336,7 +363,10 @@ pub fn semantic(frame: &Value) -> Value {
             "playerId",
         ],
     );
-    for f in ["deck", "relics", "potions", "hand", "powers", "drawPile"] {
+    if r["osty"].is_object() {
+        run["osty"] = only(&r["osty"], ITEM_FIELDS);
+    }
+    for f in ["deck", "relics", "potions", "hand", "powers", "drawPile", "orbs", "pets"] {
         if let Some(a) = r[f].as_array() {
             run[f] = a
                 .iter()
@@ -358,6 +388,17 @@ pub fn semantic(frame: &Value) -> Value {
             .collect();
     }
     if s(frame, "screen") == "combat" {
+        if frame["dominion"].is_object() {
+            out["dominion"] = only(&frame["dominion"], &["id", "name", "description"]);
+        }
+        if let Some(mods) = frame["combatModifiers"].as_array() {
+            if !mods.is_empty() {
+                out["combatModifiers"] = mods
+                    .iter()
+                    .map(|m| only(m, &["id", "name", "description"]))
+                    .collect();
+            }
+        }
         out["allies"] = items(frame, "allies").iter().map(|v| only(v, ITEM_FIELDS)).collect();
         if frame["combatTurn"].is_object() {
             let turn = &frame["combatTurn"];

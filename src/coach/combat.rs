@@ -389,12 +389,32 @@ fn validate_steps(
             return Err("Plan continues beyond a turn end or draw".into());
         }
         if step.key != "END_TURN" {
-            energy_budget = remaining_resource(energy_budget, number(option, "cost"),
-                option["costX"] == true || option["costsX"] == true, number(option, "energyGain"))
-                .map_err(|_| "Plan exceeds available energy")?;
-            star_budget = remaining_resource(star_budget, number(option, "starCost"),
-                option["starCostX"] == true, number(option, "starGain"))
-                .map_err(|_| "Plan exceeds available stars")?;
+            let pay_with_stars = run["payEnergyWithStars"] == true;
+            let cost_x = option["costX"] == true || option["costsX"] == true;
+            let cost = number(option, "cost").unwrap_or(0).max(0);
+            let mut extra_stars = 0;
+            if pay_with_stars && !cost_x {
+                if let Some(avail) = energy_budget {
+                    if cost > avail {
+                        extra_stars = cost - avail;
+                    }
+                }
+            }
+            energy_budget = remaining_resource(
+                energy_budget,
+                Some((cost - extra_stars).max(0)),
+                cost_x,
+                number(option, "energyGain"),
+            )
+            .map_err(|_| "Plan exceeds available energy")?;
+            let star_cost = number(option, "starCost").unwrap_or(0).max(0) + extra_stars;
+            star_budget = remaining_resource(
+                star_budget,
+                Some(star_cost),
+                option["starCostX"] == true,
+                number(option, "starGain"),
+            )
+            .map_err(|_| "Plan exceeds available stars")?;
         }
         steps.push(CombatStep {
             key: step.key.clone(),
@@ -880,6 +900,8 @@ enum Effect {
     EnemyWeak,
     /// Strength change on enemies (negative: Disarm-style debuffs lower their attacks this turn).
     EnemyStrength(i64),
+    EnemyPoison(i64),
+    EnemyDoom(i64),
     SelfStrength(i64),
     SelfDexterity(i64),
     /// Vigor: bonus damage on the next powered attack card, consumed by it.
@@ -903,6 +925,7 @@ struct SimCard {
     cost: i64,
     star_cost: i64,
     hits: i64,
+    play_count: i64,
     block: i64,
     aoe: bool,
     targeted: bool,
@@ -910,6 +933,8 @@ struct SimCard {
     skill: bool,
     /// Powered attack: Strength, Vulnerable and Weak apply (cards yes, potions no).
     powered: bool,
+    /// Osty attack (Necrobinder): dealt by Osty, so player Strength/Vigor/Pen Nib do not apply.
+    osty_attack: bool,
     valid_targets: Vec<usize>,
     /// One entry per enemy index; empty when the play deals no damage.
     hit_models: Vec<HitModel>,
@@ -937,12 +962,14 @@ impl SimCard {
         self.cost == other.cost
             && self.star_cost == other.star_cost
             && self.hits == other.hits
+            && self.play_count == other.play_count
             && self.block == other.block
             && self.aoe == other.aoe
             && self.targeted == other.targeted
             && self.potion == other.potion
             && self.skill == other.skill
             && self.powered == other.powered
+            && self.osty_attack == other.osty_attack
             && self.valid_targets == other.valid_targets
             && self.hit_models == other.hit_models
             && self.effects == other.effects
@@ -960,12 +987,21 @@ struct SimEnemy {
     name: String,
     hp: i64,
     block: i64,
-    /// Per-hit damage of the current intent (0 when not attacking) and its hit count.
-    intent_hit: i64,
-    hits: i64,
+    /// Per-hit damage and hit count for each attacking intent in the enemy's move.
+    attack_intents: Vec<(i64, i64)>,
     vulnerable: bool,
     weak: bool,
+    secondary: bool,
+    initial_artifact: i64,
+    initial_poison: i64,
+    initial_doom: i64,
     guard: EnemyGuard,
+}
+
+impl SimEnemy {
+    fn total_intent_damage(&self) -> i64 {
+        self.attack_intents.iter().map(|(d, h)| d * h).sum()
+    }
 }
 
 /// How an enemy's powers change what the simulator may promise about killing it.
@@ -977,8 +1013,12 @@ struct EnemyGuard {
     intangible: bool,
     /// Damage dealt back per attack hit (Thorns before the hit, Flame Barrier after); hits the player's block first.
     reflect: i64,
-    /// Most HP this enemy can lose per hit (Hard to Kill, Slippery).
+    /// Most HP this enemy can lose per hit (Hard to Kill).
     hp_loss_cap: Option<i64>,
+    /// Slippery stacks: caps the next N hits to 1 HP loss each, decrementing on damage.
+    slippery_stacks: i64,
+    /// Hardened Shell: cumulative HP loss cap for this entire turn.
+    hardened_shell: Option<i64>,
     /// Strength this enemy gains whenever the player plays a Skill (Enrage).
     enrage: i64,
     /// Block gained after the first attack card that damages it (Curl Up).
@@ -1000,6 +1040,9 @@ struct Sim {
     self_weak: bool,
     self_vulnerable: bool,
     self_frail: bool,
+    no_block: bool,
+    pay_energy_with_stars: bool,
+    pen_nib_active: bool,
     enemy_vulnerable_mult: f64,
     enemy_weak_mult: f64,
     /// Vigor the player already has; it is part of every attack's current damage until consumed.
@@ -1010,6 +1053,14 @@ struct Sim {
     buffer: i64,
     /// Block that arrives at end of turn before enemies act (Plating, Frost orbs).
     end_turn_block: i64,
+    /// Orichalcum block gained at end of turn only when player has 0 block.
+    orichalcum_block: i64,
+    /// Osty HP absorbing unblocked damage for Necrobinder (DieForYou).
+    osty_soak: i64,
+    /// Tungsten Rod HP loss reduction per unblocked hit after Osty.
+    tungsten_rod: i64,
+    /// Beating Remnant remaining HP loss cap this turn.
+    beating_remnant_left: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -1018,10 +1069,26 @@ struct EnemyBoard {
     block: i64,
     vulnerable: bool,
     weak: bool,
+    artifact: i64,
+    poison: i64,
+    doom: i64,
+    slippery_left: i64,
+    hardened_shell_left: Option<i64>,
     /// Strength gained (Enrage) or lost (debuffs) this turn.
     strength_delta: i64,
     curl_up_ready: bool,
     skittish_ready: bool,
+}
+
+impl EnemyBoard {
+    /// Dies immediately or to Poison at the start of the enemy turn before attacking.
+    fn dies_before_attacking(&self) -> bool {
+        self.hp <= 0 || self.poison >= self.hp
+    }
+    /// Dies this round (direct kill, Poison at enemy turn start, or Doom at enemy turn end).
+    fn dies_this_round(&self) -> bool {
+        self.hp <= 0 || self.poison >= self.hp || self.doom >= (self.hp - self.poison)
+    }
 }
 
 /// Mutable turn state; equal boards are merged so different orders reaching the same state are searched once.
@@ -1035,6 +1102,7 @@ struct Board {
     strength: i64,
     dexterity: i64,
     vigor: i64,
+    pen_nib_used: bool,
     weak: bool,
     vulnerable: bool,
     frail: bool,
@@ -1057,6 +1125,7 @@ impl Sim {
             strength: 0,
             dexterity: 0,
             vigor: self.vigor,
+            pen_nib_used: false,
             weak: self.self_weak,
             vulnerable: self.self_vulnerable,
             frail: self.self_frail,
@@ -1069,6 +1138,11 @@ impl Sim {
                     block: e.block,
                     vulnerable: e.vulnerable,
                     weak: e.weak,
+                    artifact: e.initial_artifact,
+                    poison: e.initial_poison,
+                    doom: e.initial_doom,
+                    slippery_left: e.guard.slippery_stacks,
+                    hardened_shell_left: e.guard.hardened_shell,
                     strength_delta: 0,
                     curl_up_ready: e.guard.curl_up > 0,
                     skittish_ready: e.guard.skittish > 0,
@@ -1078,7 +1152,7 @@ impl Sim {
     }
 
     /// Per-hit damage of a play against one enemy on this board: the game's current value, adjusted only
-    /// for what changed this turn (Strength gained, Vulnerable/Weak newly applied).
+    /// for what changed this turn (Strength gained, Vulnerable/Weak newly applied, Vigor/Pen Nib consumed).
     fn hit_damage(&self, board: &Board, card: &SimCard, idx: usize) -> i64 {
         let model = &card.hit_models[idx];
         let enemy = &self.enemies[idx];
@@ -1088,11 +1162,16 @@ impl Sim {
             if board.enemies[idx].vulnerable && !enemy.vulnerable {
                 extra *= self.enemy_vulnerable_mult;
             }
-            if board.weak && !self.self_weak {
-                extra *= SELF_WEAK_MULT;
+            if !card.osty_attack {
+                if board.weak && !self.self_weak {
+                    extra *= SELF_WEAK_MULT;
+                }
+                if !card.potion && self.pen_nib_active && board.pen_nib_used {
+                    extra *= 0.5;
+                }
+                // Vigor gained this turn adds; Vigor already counted in the game's value drops once consumed.
+                strength = board.strength + board.vigor - self.vigor;
             }
-            // Vigor gained this turn adds; Vigor already counted in the game's value drops once consumed.
-            strength = board.strength + board.vigor - self.vigor;
         }
         let mut dmg = if strength == 0 && extra == 1.0 {
             model.now
@@ -1114,190 +1193,283 @@ impl Sim {
     }
 
     /// Damage the player still takes at end of turn on this board, plus HP already lost this turn.
-    /// Enemy hits resolve one by one: end-of-turn block first, then Buffer cancels whole hits.
+    /// Order matches STS2 hooks: Block (+ Orichalcum/end-of-turn block) -> Buffer -> Osty DieForYou -> TungstenRod -> BeatingRemnant.
     fn taken(&self, board: &Board) -> i64 {
-        let mut block = board.block + self.end_turn_block;
+        let orichalcum = if board.block == 0 { self.orichalcum_block } else { 0 };
+        let mut block = board.block + orichalcum + self.end_turn_block;
         let mut buffer = self.buffer;
+        let mut osty = self.osty_soak;
         let mut lost = 0;
         for (per, hits) in self.incoming_hits(board) {
             for _ in 0..hits {
                 let absorbed = block.min(per);
                 block -= absorbed;
-                if per > absorbed {
+                let unblocked = per - absorbed;
+                if unblocked > 0 {
                     if buffer > 0 {
                         buffer -= 1;
                     } else {
-                        lost += per - absorbed;
+                        let soaked = osty.min(unblocked);
+                        osty -= soaked;
+                        let mut dmg = unblocked - soaked;
+                        if dmg > 0 {
+                            dmg = (dmg - self.tungsten_rod).max(0);
+                        }
+                        lost += dmg;
                     }
                 }
             }
         }
+        if let Some(cap) = self.beating_remnant_left {
+            lost = lost.min(cap);
+        }
         lost + board.hp_lost
     }
 
-    /// Per-hit damage and hit count of every living attacker on this board.
+    /// Per-hit damage and hit count of every living attacker on this board that survives Poison until its attack.
     fn incoming_hits(&self, board: &Board) -> Vec<(i64, i64)> {
-        self.enemies
-            .iter()
-            .zip(&board.enemies)
-            .filter(|(e, b)| b.hp > 0 && e.hits > 0)
-            .map(|(e, b)| {
-                // Strength gained this turn passes through the multipliers already in the intent (Weak, Vulnerable).
-                let mut existing = 1.0;
-                if e.weak {
-                    existing *= self.enemy_weak_mult;
+        let mut out = Vec::new();
+        for (e, b) in self.enemies.iter().zip(&board.enemies) {
+            if b.dies_before_attacking() || e.attack_intents.is_empty() {
+                continue;
+            }
+            // Strength gained this turn passes through the multipliers already in the intent (Weak, Vulnerable).
+            let mut existing = 1.0;
+            if e.weak {
+                existing *= self.enemy_weak_mult;
+            }
+            if self.self_vulnerable {
+                existing *= SELF_VULNERABLE_MULT;
+            }
+            for &(intent_hit, hits) in &e.attack_intents {
+                if hits <= 0 || intent_hit <= 0 {
+                    continue;
                 }
-                if self.self_vulnerable {
-                    existing *= SELF_VULNERABLE_MULT;
-                }
-                let mut per = (e.intent_hit as f64 + b.strength_delta as f64 * existing).max(0.0);
+                let mut per = (intent_hit as f64 + b.strength_delta as f64 * existing).max(0.0);
                 if b.weak && !e.weak {
                     per *= self.enemy_weak_mult;
                 }
                 if board.vulnerable && !self.self_vulnerable {
                     per *= SELF_VULNERABLE_MULT;
                 }
-                (per.ceil() as i64, e.hits)
-            })
-            .collect()
+                out.push((per.ceil() as i64, hits));
+            }
+        }
+        out
     }
 
     /// Play one card or potion; None when it is unaffordable or the player dies mid-play.
     fn play(&self, board: &Board, ci: usize, target: Option<usize>) -> Option<Board> {
         let card = &self.cards[ci];
         // An X-cost attack spends all remaining energy and hits once per energy spent.
-        let (cost, hits) = if card.x_hits {
-            (board.energy, board.energy + card.x_bonus)
+        let (energy_spend, star_spend, hits) = if card.x_hits {
+            (board.energy, card.star_cost, board.energy + card.x_bonus)
         } else {
-            (card.cost, card.hits)
+            let excess = (card.cost - board.energy).max(0);
+            if excess > 0 && !self.pay_energy_with_stars {
+                return None;
+            }
+            (card.cost.min(board.energy), card.star_cost + excess, card.hits)
         };
-        if cost > board.energy || card.star_cost > board.stars || hits <= 0 {
+        if energy_spend > board.energy || star_spend > board.stars || hits <= 0 {
             return None;
         }
         let mut next = board.clone();
         next.used |= 1u32 << ci;
-        next.energy -= cost;
-        if card.self_hp_loss > 0 {
-            next.hp_lost += card.self_hp_loss;
-            if next.hp_lost >= self.hp {
-                return None;
-            }
-        }
-        next.stars -= card.star_cost;
+        next.energy -= energy_spend;
+        next.stars -= star_spend;
         next.potions += usize::from(card.potion);
 
-        // Block resolves with the card's current preview plus Dexterity gained this turn.
-        if card.block > 0 {
-            let mut block = card.block;
-            if !card.potion {
-                block += board.dexterity;
-                if board.frail && !self.self_frail {
-                    block = (block.max(0) as f64 * FRAIL_MULT).floor() as i64;
+        for _ in 0..card.play_count.max(1) {
+            if card.self_hp_loss > 0 {
+                let loss = (card.self_hp_loss - self.tungsten_rod).max(0);
+                next.hp_lost += loss;
+                if next.hp_lost >= self.hp {
+                    return None;
                 }
             }
-            next.block += block.max(0);
-        }
 
-        // Damage resolves hit by hit: reflect, then block, then any HP-loss cap.
-        if card.deals_damage() {
-            let targets: Vec<usize> = match target {
-                Some(t) => vec![t],
-                None if card.aoe => (0..self.enemies.len()).collect(),
-                None => Vec::new(),
-            };
-            for t in targets {
-                if next.enemies[t].hp <= 0 {
-                    continue;
+            // Block resolves with the card's current preview plus Dexterity gained this turn.
+            if card.block > 0 && (card.potion || !self.no_block) {
+                let mut block = card.block;
+                if !card.potion {
+                    block += next.dexterity;
+                    if next.frail && !self.self_frail {
+                        block = (block.max(0) as f64 * FRAIL_MULT).floor() as i64;
+                    }
                 }
-                let per_hit = self.hit_damage(&next, card, t);
-                let guard = self.enemies[t].guard;
-                let mut damaged = false;
-                let mut unblocked = false;
-                for _ in 0..hits {
+                next.block += block.max(0);
+            }
+
+            // Damage resolves hit by hit: reflect, then block, then Slippery/HardToKill/HardenedShell caps.
+            if card.deals_damage() {
+                let targets: Vec<usize> = match target {
+                    Some(t) => vec![t],
+                    None if card.aoe => (0..self.enemies.len()).collect(),
+                    None => Vec::new(),
+                };
+                for t in targets {
                     if next.enemies[t].hp <= 0 {
-                        break;
+                        continue;
                     }
-                    if card.powered && guard.reflect > 0 {
-                        let absorbed = next.block.min(guard.reflect);
-                        next.block -= absorbed;
-                        next.hp_lost += guard.reflect - absorbed;
-                        if next.hp_lost >= self.hp {
-                            return None;
+                    let per_hit = self.hit_damage(&next, card, t);
+                    let guard = self.enemies[t].guard;
+                    let mut damaged = false;
+                    let mut unblocked = false;
+                    for _ in 0..hits {
+                        if next.enemies[t].hp <= 0 {
+                            break;
+                        }
+                        if card.powered && !card.osty_attack && guard.reflect > 0 {
+                            let absorbed = next.block.min(guard.reflect);
+                            next.block -= absorbed;
+                            let mut back_hp = guard.reflect - absorbed;
+                            if back_hp > 0 {
+                                back_hp = (back_hp - self.tungsten_rod).max(0);
+                            }
+                            next.hp_lost += back_hp;
+                            if next.hp_lost >= self.hp {
+                                return None;
+                            }
+                        }
+                        let enemy = &mut next.enemies[t];
+                        let absorbed = enemy.block.min(per_hit);
+                        enemy.block -= absorbed;
+                        let mut loss = per_hit - absorbed;
+                        if enemy.slippery_left > 0 && loss > 0 {
+                            loss = loss.min(1);
+                            enemy.slippery_left -= 1;
+                        }
+                        if let Some(cap) = guard.hp_loss_cap {
+                            loss = loss.min(cap);
+                        }
+                        if let Some(rem) = enemy.hardened_shell_left.as_mut() {
+                            if loss > 0 {
+                                loss = loss.min(*rem);
+                                *rem -= loss;
+                            }
+                        }
+                        let was_alive = enemy.hp > 0;
+                        enemy.hp = (enemy.hp - loss).max(0);
+                        damaged |= per_hit > 0;
+                        unblocked |= loss > 0;
+                        // Reflect returns what its block stopped; Explosive goes off on death. Both hit block first.
+                        let mut back = 0;
+                        if card.powered && !card.osty_attack && guard.reflect_blocked {
+                            back += absorbed;
+                        }
+                        if was_alive && next.enemies[t].hp == 0 {
+                            back += guard.explosive;
+                        }
+                        if back > 0 {
+                            let soaked = next.block.min(back);
+                            next.block -= soaked;
+                            let mut back_hp = back - soaked;
+                            if back_hp > 0 {
+                                back_hp = (back_hp - self.tungsten_rod).max(0);
+                            }
+                            next.hp_lost += back_hp;
+                            if next.hp_lost >= self.hp {
+                                return None;
+                            }
                         }
                     }
+                    // Curl Up and Skittish raise block once the card has finished resolving.
                     let enemy = &mut next.enemies[t];
-                    let absorbed = enemy.block.min(per_hit);
-                    enemy.block -= absorbed;
-                    let mut loss = per_hit - absorbed;
-                    if let Some(cap) = guard.hp_loss_cap {
-                        loss = loss.min(cap);
-                    }
-                    let was_alive = enemy.hp > 0;
-                    enemy.hp = (enemy.hp - loss).max(0);
-                    damaged |= per_hit > 0;
-                    unblocked |= loss > 0;
-                    // Reflect returns what its block stopped; Explosive goes off on death. Both hit block first.
-                    let mut back = 0;
-                    if card.powered && guard.reflect_blocked {
-                        back += absorbed;
-                    }
-                    if was_alive && next.enemies[t].hp == 0 {
-                        back += guard.explosive;
-                    }
-                    if back > 0 {
-                        let soaked = next.block.min(back);
-                        next.block -= soaked;
-                        next.hp_lost += back - soaked;
-                        if next.hp_lost >= self.hp {
-                            return None;
+                    if card.powered && !card.potion && enemy.hp > 0 {
+                        if enemy.curl_up_ready && damaged {
+                            enemy.block += guard.curl_up;
+                            enemy.curl_up_ready = false;
+                        }
+                        if enemy.skittish_ready && unblocked {
+                            enemy.block += guard.skittish;
+                            enemy.skittish_ready = false;
                         }
                     }
                 }
-                // Curl Up and Skittish raise block once the card has finished resolving.
-                let enemy = &mut next.enemies[t];
-                if card.powered && !card.potion && enemy.hp > 0 {
-                    if enemy.curl_up_ready && damaged {
-                        enemy.block += guard.curl_up;
-                        enemy.curl_up_ready = false;
-                    }
-                    if enemy.skittish_ready && unblocked {
-                        enemy.block += guard.skittish;
-                        enemy.skittish_ready = false;
-                    }
+            }
+
+            // The first powered non-Osty attack card consumes Vigor and Pen Nib.
+            if card.powered && !card.potion && !card.osty_attack && card.deals_damage() {
+                next.vigor = 0;
+                if self.pen_nib_active {
+                    next.pen_nib_used = true;
                 }
             }
-        }
 
-        // The first powered attack card consumes all Vigor.
-        if card.powered && !card.potion && card.deals_damage() {
-            next.vigor = 0;
-        }
-
-        // Powers land after the damage, matching the OnPlay order of cards like Bash and Uppercut.
-        for &(effect, to) in &card.effects {
-            let enemies: Vec<usize> = match to {
-                ApplyTo::Target => target.into_iter().collect(),
-                ApplyTo::AllEnemies => (0..self.enemies.len()).collect(),
-                ApplyTo::Player => Vec::new(),
-            };
-            match effect {
-                Effect::EnemyVulnerable => enemies.iter().for_each(|&i| next.enemies[i].vulnerable = true),
-                Effect::EnemyWeak => enemies.iter().for_each(|&i| next.enemies[i].weak = true),
-                Effect::EnemyStrength(n) => enemies.iter().for_each(|&i| next.enemies[i].strength_delta += n),
-                Effect::SelfVigor(n) => next.vigor += n,
-                Effect::SelfStrength(n) => next.strength += n,
-                Effect::SelfDexterity(n) => next.dexterity += n,
-                Effect::SelfWeak => next.weak = true,
-                Effect::SelfVulnerable => next.vulnerable = true,
-                Effect::SelfFrail => next.frail = true,
+            // Powers land after the damage, matching the OnPlay order of cards like Bash and Uppercut.
+            for &(effect, to) in &card.effects {
+                let enemies: Vec<usize> = match to {
+                    ApplyTo::Target => target.into_iter().collect(),
+                    ApplyTo::AllEnemies => (0..self.enemies.len()).collect(),
+                    ApplyTo::Player => Vec::new(),
+                };
+                match effect {
+                    Effect::EnemyVulnerable => {
+                        for i in enemies {
+                            if next.enemies[i].hp <= 0 { continue; }
+                            if next.enemies[i].artifact > 0 {
+                                next.enemies[i].artifact -= 1;
+                            } else {
+                                next.enemies[i].vulnerable = true;
+                            }
+                        }
+                    }
+                    Effect::EnemyWeak => {
+                        for i in enemies {
+                            if next.enemies[i].hp <= 0 { continue; }
+                            if next.enemies[i].artifact > 0 {
+                                next.enemies[i].artifact -= 1;
+                            } else {
+                                next.enemies[i].weak = true;
+                            }
+                        }
+                    }
+                    Effect::EnemyStrength(n) => {
+                        for i in enemies {
+                            if next.enemies[i].hp <= 0 { continue; }
+                            if n < 0 && next.enemies[i].artifact > 0 {
+                                next.enemies[i].artifact -= 1;
+                            } else {
+                                next.enemies[i].strength_delta += n;
+                            }
+                        }
+                    }
+                    Effect::EnemyPoison(n) => {
+                        for i in enemies {
+                            if next.enemies[i].hp <= 0 { continue; }
+                            if n > 0 && next.enemies[i].artifact > 0 {
+                                next.enemies[i].artifact -= 1;
+                            } else if n > 0 {
+                                next.enemies[i].poison += n;
+                            }
+                        }
+                    }
+                    Effect::EnemyDoom(n) => {
+                        for i in enemies {
+                            if next.enemies[i].hp <= 0 { continue; }
+                            if n > 0 && next.enemies[i].artifact > 0 {
+                                next.enemies[i].artifact -= 1;
+                            } else if n > 0 {
+                                next.enemies[i].doom += n;
+                            }
+                        }
+                    }
+                    Effect::SelfVigor(n) => next.vigor += n,
+                    Effect::SelfStrength(n) => next.strength += n,
+                    Effect::SelfDexterity(n) => next.dexterity += n,
+                    Effect::SelfWeak => next.weak = true,
+                    Effect::SelfVulnerable => next.vulnerable = true,
+                    Effect::SelfFrail => next.frail = true,
+                }
             }
-        }
-        next.energy += card.energy_gain;
-        next.stars += card.star_gain;
-        if card.skill {
-            for (enemy, sim) in next.enemies.iter_mut().zip(&self.enemies) {
-                if enemy.hp > 0 {
-                    enemy.strength_delta += sim.guard.enrage;
+            next.energy += card.energy_gain;
+            next.stars += card.star_gain;
+            if card.skill {
+                for (enemy, sim) in next.enemies.iter_mut().zip(&self.enemies) {
+                    if enemy.hp > 0 {
+                        enemy.strength_delta += sim.guard.enrage;
+                    }
                 }
             }
         }
@@ -1462,7 +1634,83 @@ fn has_power(powers: &Value, needle: &str) -> bool {
         .is_some_and(|ps| ps.iter().any(|p| power_kind(s(p, "id")) == needle))
 }
 
-/// Classify enemy powers: model the ones with plain numeric effects, distrust kills through the rest.
+/// Player powers that either are modeled in `Sim`, are already baked into card previews, or only fire
+/// outside single-turn card-play resolution (turn start/end, draw, passive) without breaking lethal math.
+fn is_safe_player_power(id: &str) -> bool {
+    matches!(
+        id,
+        "STRENGTH"
+            | "DEXTERITY"
+            | "WEAK"
+            | "VULNERABLE"
+            | "FRAIL"
+            | "BUFFER"
+            | "PLATING"
+            | "VIGOR"
+            | "NO_BLOCK"
+            | "ACCURACY"
+            | "BARRICADE"
+            | "BLUR"
+            | "FOCUS"
+            | "LOOP"
+            | "DEMON_FORM"
+            | "NOXIOUS_FUMES"
+            | "TOOLS_OF_THE_TRADE"
+            | "MACHINE_LEARNING"
+            | "DARK_EMBRACE"
+            | "FEEL_NO_PAIN"
+            | "METALLICIZE"
+            | "THORNS"
+            | "RITUAL"
+            | "DRAW_CARDS_NEXT_TURN"
+            | "NO_DRAW"
+            | "NO_ENERGY_GAIN"
+            | "RETAIN_HAND"
+            | "BIASED_COGNITION"
+            | "WRAITH_FORM"
+            | "DOUBLE_DAMAGE"
+            | "CALCIFY"
+            | "FASTEN"
+            | "STRETCH"
+            | "SHADOW_STEP"
+            | "CLARITY"
+            | "FURNACE"
+            | "ARCHERY"
+            | "COOLANT"
+            | "PREP_TIME"
+            | "RAMPART"
+            | "PALE_BLUE_DOT"
+            | "ENTANGLED"
+            | "HEXED"
+            | "RINGING"
+            | "SMOGGY"
+            | "AMNESIA"
+            | "ENNUI"
+            | "MIND_ROT"
+            | "TYRANNY"
+            | "PYRE"
+            | "DEMESNE"
+            | "FRIENDSHIP"
+            | "WASTE_AWAY"
+            | "VOID_FORM"
+            | "AGGRESSION"
+            | "FERAL"
+            | "HIDDEN_ROOTS"
+            | "NEUROSURGE"
+            | "CONSTRICT"
+            | "ORBIT"
+            | "CORROSIVE_WAVE"
+            | "CONSUMING_SHADOW"
+            | "HAILSTORM"
+            | "THE_BOMB"
+            | "CHAINS_OF_BINDING"
+            | "DIE_FOR_YOU"
+            | "WUPPYS_LOYALTY"
+    )
+}
+
+/// Classify enemy powers: model the ones with plain numeric effects, allow passive/non-lethal-breaking ones,
+/// and distrust kills through revive/split/reactive/unknown powers.
 fn enemy_guard(enemy: &Value) -> EnemyGuard {
     let cap = |guard: &mut EnemyGuard, limit: i64| {
         guard.hp_loss_cap = Some(guard.hp_loss_cap.map_or(limit, |c: i64| c.min(limit)));
@@ -1483,7 +1731,11 @@ fn enemy_guard(enemy: &Value) -> EnemyGuard {
             needs_amount(&mut guard);
             cap(&mut guard, amount);
         } else if id == "SLIPPERY" {
-            cap(&mut guard, 1);
+            needs_amount(&mut guard);
+            guard.slippery_stacks += amount;
+        } else if id == "HARDENED_SHELL" {
+            needs_amount(&mut guard);
+            guard.hardened_shell = Some(guard.hardened_shell.map_or(amount, |c| c.min(amount)));
         } else if id == "ENRAGE" {
             guard.enrage += amount;
         } else if id == "CURL_UP" {
@@ -1504,7 +1756,40 @@ fn enemy_guard(enemy: &Value) -> EnemyGuard {
         } else if id == "EXPLOSIVE" {
             needs_amount(&mut guard);
             guard.explosive += amount;
-        } else if !matches!(id, "STRENGTH" | "WEAK" | "VULNERABLE" | "RITUAL") {
+        } else if !matches!(
+            id,
+            "STRENGTH"
+                | "WEAK"
+                | "VULNERABLE"
+                | "RITUAL"
+                | "POISON"
+                | "DOOM"
+                | "ARTIFACT"
+                | "MINION"
+                | "IMPALED"
+                | "STRANGLE"
+                | "SLOW"
+                | "TRACKING"
+                | "LOCK_ON"
+                | "HEX"
+                | "BARRICADE"
+                | "BLUR"
+                | "BURROWED"
+                | "PLATING"
+                | "METALLICIZE"
+                | "REGEN"
+                | "CONSTRICT"
+                | "DEMON_FORM"
+                | "TERRITORIAL"
+                | "HIGH_VOLTAGE"
+                | "HATCH"
+                | "COUNTDOWN"
+                | "SLOTH"
+                | "NO_BLOCK"
+                | "FRAIL"
+                | "VIGOR"
+                | "FOCUS"
+        ) {
             guard.untrusted = true;
         }
     }
@@ -1598,6 +1883,8 @@ fn effect_of(apply: &Value, targeted: bool, _aoe: bool, self_target: bool) -> Op
         ("DEXTERITY", ApplyTo::Player) => Effect::SelfDexterity(amount),
         ("VIGOR", ApplyTo::Player) => Effect::SelfVigor(amount),
         ("STRENGTH", _) => Effect::EnemyStrength(amount),
+        ("POISON", ApplyTo::Target | ApplyTo::AllEnemies) if amount > 0 => Effect::EnemyPoison(amount),
+        ("DOOM", ApplyTo::Target | ApplyTo::AllEnemies) if amount > 0 => Effect::EnemyDoom(amount),
         ("WEAK", ApplyTo::Player) => Effect::SelfWeak,
         ("VULNERABLE", ApplyTo::Player) => Effect::SelfVulnerable,
         ("FRAIL", ApplyTo::Player) => Effect::SelfFrail,
@@ -1616,7 +1903,11 @@ fn effect_of(apply: &Value, targeted: bool, _aoe: bool, self_target: bool) -> Op
 /// Effects that help the player; conditional ones are dropped instead of assumed.
 fn is_beneficial(effect: Effect) -> bool {
     match effect {
-        Effect::EnemyVulnerable | Effect::EnemyWeak | Effect::SelfVigor(_) => true,
+        Effect::EnemyVulnerable
+        | Effect::EnemyWeak
+        | Effect::EnemyPoison(_)
+        | Effect::EnemyDoom(_)
+        | Effect::SelfVigor(_) => true,
         Effect::EnemyStrength(n) => n < 0,
         Effect::SelfStrength(n) | Effect::SelfDexterity(n) => n > 0,
         Effect::SelfWeak | Effect::SelfVulnerable | Effect::SelfFrail => false,
@@ -1635,17 +1926,34 @@ fn build_sim(frame: &Value, limit: usize) -> Sim {
             continue;
         }
         let guard = enemy_guard(e);
-        let dmg = number(e, "damage").unwrap_or(0).max(0);
-        let hits = number(e, "hits").unwrap_or(1).max(1);
+        let mut attack_intents: Vec<(i64, i64)> = items(e, "intents")
+            .iter()
+            .filter_map(|intent| {
+                let d = number(intent, "damage").unwrap_or(0);
+                let h = number(intent, "hits").unwrap_or(1).max(1);
+                (d > 0).then_some((d, h))
+            })
+            .collect();
+        if attack_intents.is_empty() {
+            let dmg = number(e, "damage").unwrap_or(0).max(0);
+            let hits = number(e, "hits").unwrap_or(1).max(1);
+            if dmg > 0 {
+                attack_intents.push((dmg, hits));
+            }
+        }
+        let secondary = e["isSecondary"] == true || has_power(&e["powers"], "MINION");
         enemies.push(SimEnemy {
             id,
             name: name(e).to_owned(),
             hp,
             block: number(e, "block").unwrap_or(0).max(0),
-            intent_hit: dmg,
-            hits: if dmg > 0 { hits } else { 0 },
+            attack_intents,
             vulnerable: has_power(&e["powers"], "VULNERABLE"),
             weak: has_power(&e["powers"], "WEAK"),
+            secondary,
+            initial_artifact: power_amount(&e["powers"], "ARTIFACT"),
+            initial_poison: power_amount(&e["powers"], "POISON"),
+            initial_doom: power_amount(&e["powers"], "DOOM"),
             guard,
         });
     }
@@ -1722,20 +2030,24 @@ fn build_sim(frame: &Value, limit: usize) -> Sim {
             excluded.push(excluded_name.to_owned());
             continue;
         }
+        let play_count = 1 + number(opt, "replay").unwrap_or(0).max(0);
+        let osty_attack = opt["ostyAttack"] == true;
         cards.push(SimCard {
             key: key(opt).to_owned(),
             label_base: name(opt).to_owned(),
             cost: if x_hits { 0 } else { number(opt, "cost").unwrap_or(0).max(0) },
             star_cost: number(opt, "starCost").unwrap_or(0).max(0),
             hits,
+            play_count,
             block,
             aoe,
             targeted,
             potion: kind == "potion",
             skill: s(opt, "cardType") == "Skill",
             powered: opt["powered"].as_bool().unwrap_or(kind == "card"),
+            osty_attack,
             valid_targets,
-            rank: number(opt, "damage").unwrap_or(0).max(0) * hits + block,
+            rank: (number(opt, "damage").unwrap_or(0).max(0) * hits + block) * play_count,
             hit_models: if has_damage { models } else { Vec::new() },
             effects,
             energy_gain,
@@ -1770,14 +2082,18 @@ fn build_sim(frame: &Value, limit: usize) -> Sim {
     }
 
     Sim {
-        player_known: items(run, "powers").iter().all(|p| matches!(power_kind(s(p, "id")),
-            "STRENGTH" | "DEXTERITY" | "WEAK" | "VULNERABLE" | "FRAIL" | "BUFFER" | "PLATING" | "VIGOR")),
+        player_known: items(run, "powers")
+            .iter()
+            .all(|p| is_safe_player_power(power_kind(s(p, "id")))),
         hp: number(run, "hp").unwrap_or(50).max(1),
         enemies,
         cards: grouped,
         self_weak: has_power(self_powers, "WEAK"),
         self_vulnerable: has_power(self_powers, "VULNERABLE"),
         self_frail: has_power(self_powers, "FRAIL"),
+        no_block: has_power(self_powers, "NO_BLOCK"),
+        pay_energy_with_stars: run["payEnergyWithStars"] == true,
+        pen_nib_active: run["penNibActive"] == true,
         enemy_vulnerable_mult: run["enemyVulnerableMultiplier"].as_f64().unwrap_or(1.5),
         enemy_weak_mult: run["enemyWeakMultiplier"].as_f64().unwrap_or(0.75),
         vigor: self_powers
@@ -1790,6 +2106,10 @@ fn build_sim(frame: &Value, limit: usize) -> Sim {
         excluded,
         buffer: power_amount(self_powers, "BUFFER"),
         end_turn_block: power_amount(self_powers, "PLATING") + number(run, "endTurnBlock").unwrap_or(0).max(0),
+        orichalcum_block: number(run, "orichalcumBlock").unwrap_or(0).max(0),
+        osty_soak: number(run, "ostySoak").unwrap_or(0).max(0),
+        tungsten_rod: number(run, "tungstenRod").unwrap_or(0).max(0),
+        beating_remnant_left: number(run, "beatingRemnantLeft").map(|v| v.max(0)),
     }
 }
 
@@ -1831,25 +2151,38 @@ impl Search<'_> {
         }
         self.nodes += 1;
         self.max_block = self.max_block.max(board.block);
-        self.min_taken = self.min_taken.min(self.sim.taken(board));
+        let total_taken = self.sim.taken(board);
+        self.min_taken = self.min_taken.min(total_taken);
+        let has_primary = self.sim.enemies.iter().any(|e| !e.secondary);
         let mut all_dead = true;
+        let mut all_stopped_before_attack = true;
         for (i, (enemy, start)) in board.enemies.iter().zip(&self.sim.enemies).enumerate() {
             let dealt = (start.hp + start.block) - (enemy.hp + enemy.block).max(0);
             self.max_single = self.max_single.max(dealt);
-            if enemy.hp > 0 {
-                all_dead = false;
-            } else {
+            if enemy.dies_this_round() {
                 self.killed[i] = true;
             }
+            if !has_primary || !start.secondary {
+                if !enemy.dies_this_round() {
+                    all_dead = false;
+                }
+                if !enemy.dies_before_attacking() {
+                    all_stopped_before_attack = false;
+                }
+            }
         }
-        if all_dead {
-            if !self.kill_lines.iter().any(|line| line.dominates(board.potions, board.hp_lost, path.len(), board.energy)) {
-                let candidate = KillLine { potions: board.potions, hp_lost: board.hp_lost,
+        if all_dead && total_taken < self.sim.hp {
+            if !self.kill_lines.iter().any(|line| line.dominates(board.potions, total_taken, path.len(), board.energy)) {
+                let candidate = KillLine { potions: board.potions, hp_lost: total_taken,
                     energy: board.energy, plays: path.clone() };
                 self.kill_lines.retain(|line| !candidate.dominates(line.potions, line.hp_lost, line.plays.len(), line.energy));
                 self.kill_lines.push(candidate);
             }
-            return;
+            // Stop exploring once every primary enemy dies before attacking (HP 0 or Poison);
+            // if any survives until Doom at enemy turn end, keep searching for cheaper block lines.
+            if all_stopped_before_attack {
+                return;
+            }
         }
         if path.len() >= MAX_SIM_STEPS {
             return;
@@ -1966,7 +2299,7 @@ fn analyze_uncached(frame: &Value, en: bool) -> TacticalAnalysis {
     }
 
     let sim = build_sim(frame, MAX_SIM_CARDS);
-    let incoming_damage: i64 = sim.enemies.iter().map(|e| e.intent_hit * e.hits).sum();
+    let incoming_damage: i64 = sim.enemies.iter().map(SimEnemy::total_intent_damage).sum();
     let unblocked_incoming = (incoming_damage - current_block).max(0);
     // With no plays at all: end-of-turn block and Buffer already soften the hit.
     let idle_taken = sim.taken(&sim.start(energy, stars, current_block));
@@ -2143,6 +2476,8 @@ fn step_reason(sim: &Sim, before: &Board, after: &Board, card: &SimCard, target:
         let text = match effect {
             Effect::EnemyVulnerable => tr(en, "취약 부여", "applies Vulnerable"),
             Effect::EnemyWeak => tr(en, "약화 부여", "applies Weak"),
+            Effect::EnemyPoison(_) => tr(en, "독 부여", "applies Poison"),
+            Effect::EnemyDoom(_) => tr(en, "파멸 부여", "applies Doom"),
             Effect::SelfStrength(_) => tr(en, "힘 획득", "gains Strength"),
             Effect::SelfDexterity(_) => tr(en, "민첩 획득", "gains Dexterity"),
             Effect::SelfVigor(_) => tr(en, "활력 획득", "gains Vigor"),
@@ -2280,7 +2615,7 @@ impl Sim {
             estimated: !self.player_known || self.enemies.iter().any(|e| e.guard.untrusted),
             expected_block: board.block,
             expected_damage_taken: self.taken(board),
-            expected_kills: board.enemies.iter().filter(|e| e.hp <= 0).count(),
+            expected_kills: board.enemies.iter().filter(|e| e.dies_this_round()).count(),
             energy_left: board.energy,
         }
     }
@@ -3583,5 +3918,134 @@ pub(super) mod tests {
         // An aimed card keeps its own target, even when it differs from the focus enemy.
         assert_eq!(advice("hand:strike").combat_target(), Some("slug:2"));
         assert_eq!(pick_from_guides(&briefing.card_guides), (Some("hand:defend".into()), None));
+    }
+
+    #[test]
+    fn common_sts2_powers_keep_local_lethal_active_and_pen_nib_is_consumed() {
+        // Demon Form + Focus on player and Impaled on enemy must not turn off local lethal.
+        let mut f = solver_frame(
+            json!([{"id":"e:1","name":"Cultist","hp":12,"block":0,"damage":6,"hits":1,
+                    "powers":[{"id":"IMPALED_POWER","amount":1}]}]),
+            json!([modeled_attack("s:1", 6, &["e:1"], json!({})), modeled_attack("s:2", 6, &["e:1"], json!({}))]),
+        );
+        f["run"]["powers"] = json!([{"id":"DEMON_FORM_POWER","amount":2},{"id":"FOCUS_POWER","amount":2}]);
+        assert_eq!(lethal_keys(&analyze(&f, false)).len(), 2);
+
+        // Pen Nib active: bridge sends 12 (2x) on both strikes; only the first gets 2x (12 + 6 = 18, not 24).
+        let mut nib = solver_frame(
+            one_enemy(19, 6),
+            json!([
+                {"key":"s:1","id":"STRIKE","name":"Strike","kind":"card","cardType":"Attack","cost":1,
+                 "damage":12,"damageByTarget":{"e:1":12},"damageModel":{"e:1":[6.0,2.0,null]},"powered":true,
+                 "hits":1,"target":"AnyEnemy","targets":["e:1"],"playable":true},
+                {"key":"s:2","id":"STRIKE","name":"Strike","kind":"card","cardType":"Attack","cost":1,
+                 "damage":12,"damageByTarget":{"e:1":12},"damageModel":{"e:1":[6.0,2.0,null]},"powered":true,
+                 "hits":1,"target":"AnyEnemy","targets":["e:1"],"playable":true}
+            ]),
+        );
+        nib["run"]["penNibActive"] = json!(true);
+        assert!(analyze(&nib, false).lethal_plan.is_none(), "second strike must not reuse Pen Nib 2x");
+        nib["enemies"][0]["hp"] = json!(18);
+        assert_eq!(lethal_keys(&analyze(&nib, false)).len(), 2);
+    }
+
+    #[test]
+    fn solver_models_poison_doom_minions_osty_artifact_slippery_hardened_shell_and_replay() {
+        // Poison ticks before enemy attacks: 6 dmg + 6 poison kills a 12 HP attacker with 0 HP lost.
+        let poison_card = json!({"key":"p:1","id":"POISON_STAB","name":"Poison Stab","kind":"card","cardType":"Attack",
+            "cost":1,"damage":6,"damageByTarget":{"e:1":6},"damageModel":{"e:1":[6.0,1.0,null]},"powered":true,
+            "hits":1,"target":"AnyEnemy","targets":["e:1"],"playable":true,
+            "applies":[{"power":"POISON_POWER","amount":6,"to":"target"}]});
+        let f = solver_frame(one_enemy(12, 15), json!([poison_card]));
+        let a = analyze(&f, false);
+        assert_eq!(lethal_keys(&a), vec!["p:1"]);
+        assert_eq!(a.lethal_plan.unwrap().outcome.unwrap().expected_damage_taken, 0);
+
+        // Doom kills at end of enemy turn (after attacking), so blocking still reduces HP loss to 0.
+        let doom_card = json!({"key":"d:1","id":"DOOM_CARD","name":"Doom","kind":"card","cardType":"Skill",
+            "cost":1,"target":"AnyEnemy","targets":["e:1"],"playable":true,
+            "applies":[{"power":"DOOM_POWER","amount":10,"to":"target"}]});
+        let defend = json!({"key":"b:1","id":"DEFEND","name":"Defend","kind":"card","cardType":"Skill",
+            "cost":1,"block":10,"target":"Self","targets":[],"playable":true});
+        let f = solver_frame(one_enemy(10, 10), json!([doom_card, defend.clone()]));
+        let a = analyze(&f, false);
+        let plan = a.lethal_plan.expect("Doom + Defend should find a 0-HP-loss clear");
+        assert_eq!(plan.steps.len(), 2);
+        assert_eq!(plan.outcome.unwrap().expected_damage_taken, 0);
+
+        // Secondary minion does not block lethal once the primary enemy dies.
+        let f = solver_frame(
+            json!([
+                {"id":"boss:1","name":"Leader","hp":6,"block":0,"damage":10,"hits":1,"powers":[]},
+                {"id":"min:1","name":"Minion","hp":50,"block":0,"damage":5,"hits":1,"isSecondary":true,"powers":[{"id":"MINION_POWER","amount":1}]}
+            ]),
+            json!([modeled_attack("s:1", 6, &["boss:1", "min:1"], json!({}))]),
+        );
+        assert_eq!(lethal_keys(&analyze(&f, false)), vec!["s:1"]);
+
+        // Osty soak + Tungsten Rod + Orichalcum reduce incoming HP loss in hook order.
+        let mut f = solver_frame(
+            json!([{"id":"e:1","name":"Jaw","hp":40,"block":0,"damage":15,"hits":1,"powers":[]}]),
+            json!([]),
+        );
+        f["run"]["orichalcumBlock"] = json!(6); // 15 - 6 = 9 unblocked
+        f["run"]["ostySoak"] = json!(5);        // 9 - 5 = 4 after Osty
+        f["run"]["tungstenRod"] = json!(1);     // 4 - 1 = 3 player HP lost
+        assert_eq!(analyze(&f, false).min_damage_taken, 3);
+
+        // Artifact blocks Vulnerable, preventing a false Vulnerable lethal.
+        let bash = json!({"key":"bash","id":"BASH","name":"Bash","kind":"card","cardType":"Attack","cost":2,
+            "damage":8,"damageByTarget":{"e:1":8},"damageModel":{"e:1":[8.0,1.0,null]},"powered":true,
+            "hits":1,"target":"AnyEnemy","targets":["e:1"],"playable":true,
+            "applies":[{"power":"VULNERABLE_POWER","amount":2,"to":"target"}]});
+        let f = solver_frame(
+            json!([{"id":"e:1","name":"Sentry","hp":17,"block":0,"damage":9,"hits":1,
+                    "powers":[{"id":"ARTIFACT_POWER","amount":1}]}]),
+            json!([bash, modeled_attack("s:1", 6, &["e:1"], json!({}))]),
+        );
+        assert!(analyze(&f, false).lethal_plan.is_none(), "Artifact blocks Vulnerable so 8 + 6 = 14 < 17");
+
+        // Slippery 1 caps only the first hit to 1; the second hit deals full damage (1 + 10 = 11).
+        let mut two_hit = modeled_attack("s:1", 10, &["e:1"], json!({}));
+        two_hit["hits"] = json!(2);
+        let f = solver_frame(
+            json!([{"id":"e:1","name":"Eel","hp":11,"block":0,"damage":5,"hits":1,
+                    "powers":[{"id":"SLIPPERY_POWER","amount":1}]}]),
+            json!([two_hit]),
+        );
+        assert!(analyze(&f, false).lethal_plan.is_some());
+
+        // Hardened Shell caps cumulative turn HP loss to its amount.
+        let f = solver_frame(
+            json!([{"id":"e:1","name":"Shell","hp":15,"block":0,"damage":5,"hits":1,
+                    "powers":[{"id":"HARDENED_SHELL_POWER","amount":10}]}]),
+            json!([modeled_attack("s:1", 10, &["e:1"], json!({})), modeled_attack("s:2", 10, &["e:1"], json!({}))]),
+        );
+        assert!(analyze(&f, false).lethal_plan.is_none(), "Hardened Shell caps turn HP loss at 10 < 15");
+
+        // Replay multiplies Skill block too (Defend 5 with replay 1 gives 10 block).
+        let mut replayed_defend = defend;
+        replayed_defend["block"] = json!(5);
+        replayed_defend["replay"] = json!(1);
+        let f = solver_frame(one_enemy(40, 10), json!([replayed_defend]));
+        assert_eq!(analyze(&f, false).min_damage_taken, 0);
+
+        // NoBlock prevents card block gain.
+        let mut f = solver_frame(one_enemy(40, 10), json!([
+            {"key":"b:1","id":"DEFEND","name":"Defend","kind":"card","cardType":"Skill","cost":1,"block":8,"target":"Self","targets":[],"playable":true}
+        ]));
+        f["run"]["powers"] = json!([{"id":"NO_BLOCK_POWER","amount":1}]);
+        assert_eq!(analyze(&f, false).min_damage_taken, 10);
+
+        // Regent payEnergyWithStars lets excess energy cost be paid with Stars.
+        let mut f = solver_frame(one_enemy(12, 6), json!([
+            {"key":"big","id":"BIG","name":"Big","kind":"card","cardType":"Attack","cost":3,"starCost":1,
+             "damage":12,"damageByTarget":{"e:1":12},"damageModel":{"e:1":[12.0,1.0,null]},"powered":true,
+             "hits":1,"target":"AnyEnemy","targets":["e:1"],"playable":true}
+        ]));
+        f["run"]["energy"] = json!(1);
+        f["run"]["stars"] = json!(3); // 1 starCost + 2 excess energy = 3 stars
+        f["run"]["payEnergyWithStars"] = json!(true);
+        assert_eq!(lethal_keys(&analyze(&f, false)), vec!["big"]);
     }
 }

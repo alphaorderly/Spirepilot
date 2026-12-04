@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Combat.History.Entries;
@@ -9,15 +10,19 @@ using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Entities.Potions;
+using MegaCrit.Sts2.Core.Entities.Relics;
 using MegaCrit.Sts2.Core.Hooks;
 using MegaCrit.Sts2.Core.Localization.DynamicVars;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Powers;
+using MegaCrit.Sts2.Core.Models.Relics;
 using MegaCrit.Sts2.Core.MonsterMoves.Intents;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Cards.Holders;
 using MegaCrit.Sts2.Core.Nodes.Combat;
 using MegaCrit.Sts2.Core.Nodes.Potions;
 using MegaCrit.Sts2.Core.Runs;
+using MegaCrit.Sts2.Core.ValueProps;
 
 namespace SpirepilotBridge;
 
@@ -26,6 +31,10 @@ internal static class CombatReader {
         public readonly long Value = ++nextId;
     }
     private static long nextId;
+    private static readonly PropertyInfo? BeatingRemnantDmgProp =
+        typeof(BeatingRemnant).GetProperty("DamageReceivedThisTurn", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+    private static readonly PropertyInfo? PenNibActivatingProp =
+        typeof(PenNib).GetProperty("IsActivating", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
     private static readonly ConditionalWeakTable<object, InstanceId> ids = new();
     private static long Id(object value) => ids.GetValue(value, _ => new InstanceId()).Value;
     internal static string CardKey(CardModel card) => "hand:" + Id(card) + ":" + card.Id.Entry;
@@ -42,9 +51,13 @@ internal static class CombatReader {
     /// The UI's PreviewValue is not used because it changes with whichever enemy the player is aiming at.
     /// </summary>
     private static void AddTargetDamage(Fields row, IRunState runState, ICombatState? combat, Creature dealer,
-            DamageVar damage, CardModel? card, IEnumerable<Creature> enemies) {
+            DamageVar damage, CardModel? card, IEnumerable<Creature> enemies) =>
+        AddTargetDamageRaw(row, runState, combat, dealer, _ => damage.BaseValue, damage.Props, card, enemies);
+
+    private static void AddTargetDamageRaw(Fields row, IRunState runState, ICombatState? combat, Creature dealer,
+            Func<Creature?, decimal> baseCalc, ValueProp props, CardModel? card, IEnumerable<Creature> enemies) {
         int Against(Creature? target) => Math.Max(0, (int)Hook.ModifyDamage(runState, combat, target, dealer,
-            damage.BaseValue, damage.Props, card, null, ModifyDamageHookType.All, CardPreviewMode.Normal, out _));
+            baseCalc(target), props, card, null, ModifyDamageHookType.All, CardPreviewMode.Normal, out _));
         try {
             row["damage"] = Against(null);
             var byTarget = new Fields();
@@ -79,6 +92,9 @@ internal static class CombatReader {
                 ["name"] = enemy.Name, ["hp"] = enemy.CurrentHp, ["maxHp"] = enemy.MaxHp, ["block"] = enemy.Block,
                 ["powers"] = RunReader.Powers(enemy), ["hittable"] = enemy.IsHittable, ["intents"] = intents,
                 ["intent"] = string.Join(" + ", intents.Select(i => i["kind"])) };
+            if (enemy.IsSecondaryEnemy) row["isSecondary"] = true;
+            if (enemy.IsStunned) row["stunned"] = true;
+            if (enemy.Monster?.NextMove?.Id is { Length: > 0 } moveId) row["moveId"] = moveId;
             if (MonsterPatternReader.ReadAndCache(enemy, state, playerHp) is { } pattern)
                 row["pattern"] = pattern;
             // For several attack intents, represent their total without inventing a per-hit value.
@@ -110,8 +126,24 @@ internal static class CombatReader {
             choice["targets"] = targets;
             choice["enabled"] = choice["playable"] = localTurn && card.CanPlay() &&
                 (!SelectsTarget(card) || targets.Length > 0);
-            if (card.DynamicVars.TryGetValue("Damage", out var cardVar) && cardVar is DamageVar cardDamage)
+            if (card.DynamicVars.TryGetValue("Damage", out var cardVar) && cardVar is DamageVar cardDamage) {
                 AddTargetDamage(choice, card.Owner.RunState, card.CombatState, dealer, cardDamage, card, liveEnemies);
+            } else {
+                foreach (var dv in card.DynamicVars.Values) {
+                    if (dv is OstyDamageVar ostyDmg) {
+                        var osty = player.IsOstyAlive ? player.Osty : null;
+                        if (osty != null)
+                            AddTargetDamageRaw(choice, card.Owner.RunState, card.CombatState, osty, _ => ostyDmg.BaseValue, ostyDmg.Props, card, liveEnemies);
+                        break;
+                    }
+                    if (dv is CalculatedDamageVar calcDmg) {
+                        var atkDealer = calcDmg.IsFromOsty ? (player.IsOstyAlive ? player.Osty : null) : dealer;
+                        if (atkDealer != null)
+                            AddTargetDamageRaw(choice, card.Owner.RunState, card.CombatState, atkDealer, t => calcDmg.Calculate(t), calcDmg.Props, card, liveEnemies);
+                        break;
+                    }
+                }
+            }
             CardEffectReader.Describe(choice, card, dealer, liveEnemies);
             traced.Add((card, choice));
             if (anchors.TryGetValue(card, out var holder) && holder.Hitbox != null) HudBindings.Anchor(choice, holder.Hitbox);
@@ -119,9 +151,77 @@ internal static class CombatReader {
         }
         run["hand"] = hand;
         CardEffectReader.DebuffMultipliers(run, player, liveEnemies);
-        // Frost orbs grant their passive block before enemies act; the coach adds it to end-of-turn block.
+        // Defect orbs (full queue + capacity for AI, plus Frost end-of-turn block including Loop/Cables passive triggers).
         try {
-            run["endTurnBlock"] = (int)pcs.OrbQueue.Orbs.OfType<MegaCrit.Sts2.Core.Models.Orbs.FrostOrb>().Sum(o => o.PassiveVal);
+            var queue = pcs.OrbQueue;
+            if (queue != null && (queue.Capacity > 0 || queue.Orbs.Count > 0)) {
+                run["orbCapacity"] = queue.Capacity;
+                run["orbs"] = queue.Orbs.Select(o => new Fields {
+                    ["id"] = o.Id.Entry,
+                    ["name"] = RunReader.Text(() => o.Title.GetFormattedText(), o.Id.Entry),
+                    ["passive"] = (int)o.PassiveVal,
+                    ["evoke"] = (int)o.EvokeVal
+                }).ToArray();
+                int frostBlock = 0;
+                foreach (var orb in queue.Orbs) {
+                    if (orb is MegaCrit.Sts2.Core.Models.Orbs.FrostOrb frost) {
+                        int triggers = 1;
+                        try { triggers = Math.Max(0, Hook.ModifyOrbPassiveTriggerCount(state, orb, 1, out _)); } catch (Exception) { }
+                        frostBlock += (int)frost.PassiveVal * triggers;
+                    }
+                }
+                if (frostBlock > 0) run["endTurnBlock"] = frostBlock;
+            }
+        } catch (Exception) { }
+        // Necrobinder Osty & pets (including DieForYou damage soak).
+        try {
+            if (player.Osty is { } osty) {
+                bool alive = player.IsOstyAlive;
+                run["osty"] = new Fields {
+                    ["id"] = Key(osty),
+                    ["name"] = osty.Name,
+                    ["alive"] = alive,
+                    ["hp"] = osty.CurrentHp,
+                    ["maxHp"] = osty.MaxHp,
+                    ["block"] = osty.Block,
+                    ["powers"] = RunReader.Powers(osty)
+                };
+                if (alive && osty.CurrentHp > 0 && osty.Powers.Any(p => p is DieForYouPower))
+                    run["ostySoak"] = osty.CurrentHp;
+            }
+            var otherPets = pcs.Pets.Where(p => p != null && p != player.Osty && p.IsAlive).Select(p => new Fields {
+                ["id"] = Key(p),
+                ["name"] = p.Name,
+                ["hp"] = p.CurrentHp,
+                ["maxHp"] = p.MaxHp,
+                ["block"] = p.Block,
+                ["powers"] = RunReader.Powers(p)
+            }).ToArray();
+            if (otherPets.Length > 0) run["pets"] = otherPets;
+        } catch (Exception) { }
+        // Fool bow arrows.
+        try {
+            if (pcs.Arrows.Count > 0) {
+                run["availableArrows"] = pcs.AvailableArrowCount;
+                run["arrows"] = pcs.Arrows.Select(a => a.Status.ToString()).ToArray();
+            }
+        } catch (Exception) { }
+        // Regent excess energy paid with Stars & key combat relics for exact local simulation.
+        try {
+            if (Hook.ShouldPayExcessEnergyCostWithStars(state, player)) run["payEnergyWithStars"] = true;
+            if (player.GetRelic<PenNib>() is { } penNib) {
+                bool active = penNib.Status == RelicStatus.Active
+                    || (PenNibActivatingProp?.GetValue(penNib) is true);
+                if (active) run["penNibActive"] = true;
+            }
+            if (player.GetRelic<TungstenRod>() is { } tr && tr.DynamicVars.TryGetValue("HpLossReduction", out var trv))
+                run["tungstenRod"] = Math.Max(0, (int)trv.BaseValue);
+            if (player.GetRelic<Orichalcum>() is { } ori && ori.DynamicVars.TryGetValue("Block", out var ob))
+                run["orichalcumBlock"] = Math.Max(0, (int)ob.BaseValue);
+            if (player.GetRelic<BeatingRemnant>() is { } br && br.DynamicVars.TryGetValue("MaxHpLoss", out var ml)) {
+                decimal taken = BeatingRemnantDmgProp?.GetValue(br) is decimal d ? d : 0m;
+                run["beatingRemnantLeft"] = Math.Max(0, (int)(ml.BaseValue - taken));
+            }
         } catch (Exception) { }
         CombatTrace.Observe(state, player, traced);
         var options = new List<Fields>(hand);
@@ -177,6 +277,21 @@ internal static class CombatReader {
         frame["screen"] = "combat";
         frame["options"] = options;
         frame["enemies"] = threat;
+        try {
+            if (state.Dominion is { } dom) {
+                frame["dominion"] = new Fields {
+                    ["id"] = dom.Id.Entry,
+                    ["description"] = HudStyle.GameText(RunReader.Text(() => dom.Description.GetFormattedText(), dom.Id.Entry))
+                };
+            }
+            if (state.Modifiers.Count > 0) {
+                frame["combatModifiers"] = state.Modifiers.Select(m => new Fields {
+                    ["id"] = m.Id.Entry,
+                    ["name"] = RunReader.Text(() => m.Title.GetFormattedText(), m.Id.Entry),
+                    ["description"] = HudStyle.GameText(RunReader.Text(() => m.Description.GetFormattedText(), ""))
+                }).ToArray();
+            }
+        } catch (Exception) { }
         frame["allies"] = state.PlayerCreatures.Where(presented.ContainsKey)
             .Select(c => {
                 var ally = new Fields {
@@ -192,6 +307,23 @@ internal static class CombatReader {
                         ally["maxEnergy"] = apcs.MaxEnergy;
                         if (apcs.Stars > 0) ally["stars"] = apcs.Stars;
                         if (ap != player) {
+                            try {
+                                if (apcs.OrbQueue is { Orbs.Count: > 0 } aq) {
+                                    ally["orbs"] = aq.Orbs.Select(o => new Fields {
+                                        ["id"] = o.Id.Entry,
+                                        ["passive"] = (int)o.PassiveVal,
+                                        ["evoke"] = (int)o.EvokeVal
+                                    }).ToArray();
+                                }
+                                if (ap.Osty is { } aOsty) {
+                                    ally["osty"] = new Fields {
+                                        ["alive"] = ap.IsOstyAlive,
+                                        ["hp"] = aOsty.CurrentHp,
+                                        ["maxHp"] = aOsty.MaxHp
+                                    };
+                                }
+                                if (apcs.Arrows.Count > 0) ally["availableArrows"] = apcs.AvailableArrowCount;
+                            } catch (Exception) { }
                             ally["hand"] = apcs.Hand.Cards.Select(card => {
                                 var hc = new Fields {
                                     ["id"] = card.Id.Entry,
@@ -212,6 +344,8 @@ internal static class CombatReader {
                                     }
                                     if (card.DynamicVars.TryGetValue("Repeat", out var rv) && (int)rv.EnchantedValue > 1)
                                         hc["hits"] = (int)rv.EnchantedValue;
+                                    else if (card.DynamicVars.TryGetValue("HitCount", out var hv) && (int)hv.EnchantedValue > 1)
+                                        hc["hits"] = (int)hv.EnchantedValue;
                                 } catch (Exception) { }
                                 return hc;
                             }).ToArray();

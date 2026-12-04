@@ -8,7 +8,7 @@ use super::settings::Profile;
 use super::Advice;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// One strategy covers a combat until new enemies join it (`phase`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,21 +42,37 @@ pub struct CombatStrategy {
 pub struct StrategyTracker {
     key: Option<StrategyKey>,
     seen_enemies: HashSet<String>,
+    seen_phase_moves: HashSet<(String, String)>,
+    min_hp: HashMap<String, i64>,
     requested: u8,
     pub pending: bool,
     pub strategy: Option<CombatStrategy>,
 }
 
+/// Move state IDs that signify a boss/elite phase transition, revive, or awakening on an existing enemy.
+fn is_phase_shift_move(move_id: &str) -> bool {
+    matches!(
+        move_id,
+        "MULTI_CLAW_MOVE"
+            | "PHASE3_LACERATE_MOVE"
+            | "BEETLE_CHARGE"
+            | "OFF_WITH_YOUR_HEAD_MOVE"
+            | "SLASH_MOVE"
+            | "ROLL_OUT_MOVE"
+    )
+}
+
 impl StrategyTracker {
-    /// Follow combat frames. Returns the key when a combat starts or new enemies join, which is
-    /// when a strategy request is due; `(key, new_combat)`.
+    /// Follow combat frames. Returns the key when a combat starts, new enemies join, or an existing
+    /// enemy undergoes a phase transition/revive, which is when a strategy request is due; `(key, new_combat)`.
     pub fn observe(&mut self, frame: &Value) -> Option<(StrategyKey, bool)> {
         if s(frame, "screen") != "combat" {
             return None;
         }
         let combat_id = frame["combatTurn"]["combatId"].as_u64()?;
         let session = s(frame, "session").to_owned();
-        let enemies: Vec<String> = items(frame, "enemies")
+        let enemy_rows = items(frame, "enemies");
+        let enemies: Vec<String> = enemy_rows
             .iter()
             .map(|e| s(e, "id").to_owned())
             .filter(|id| !id.is_empty())
@@ -66,13 +82,51 @@ impl StrategyTracker {
         if !same {
             self.key = Some(probe.clone());
             self.seen_enemies = enemies.into_iter().collect();
+            self.seen_phase_moves.clear();
+            self.min_hp.clear();
+            for e in enemy_rows {
+                let id = s(e, "id");
+                if id.is_empty() {
+                    continue;
+                }
+                if let Some(hp) = decision::number(e, "hp") {
+                    self.min_hp.insert(id.to_owned(), hp);
+                }
+                let mv = s(e, "moveId");
+                if is_phase_shift_move(mv) {
+                    self.seen_phase_moves.insert((id.to_owned(), mv.to_owned()));
+                }
+            }
             self.requested = 0;
             self.pending = false;
             self.strategy = None;
             return Some((probe, true));
         }
         let joined = enemies.iter().any(|id| !self.seen_enemies.contains(id));
-        if !joined {
+        let mut phase_shifted = false;
+        for e in enemy_rows {
+            let id = s(e, "id");
+            if id.is_empty() {
+                continue;
+            }
+            if let Some(hp) = decision::number(e, "hp") {
+                let max_hp = decision::number(e, "maxHp").unwrap_or(hp).max(1);
+                let prev_min = self.min_hp.entry(id.to_owned()).or_insert(hp);
+                if hp > *prev_min + 15 && *prev_min <= max_hp / 4 {
+                    phase_shifted = true;
+                    *prev_min = hp;
+                } else if hp < *prev_min {
+                    *prev_min = hp;
+                }
+            }
+            let mv = s(e, "moveId");
+            if is_phase_shift_move(mv)
+                && self.seen_phase_moves.insert((id.to_owned(), mv.to_owned()))
+            {
+                phase_shifted = true;
+            }
+        }
+        if !joined && !phase_shifted {
             return None;
         }
         self.seen_enemies.extend(enemies);
@@ -199,7 +253,8 @@ pub fn request(
         threats: 1-3 short warnings about upcoming enemy turns or mechanics. \
         potionPolicy: one short sentence on when potions are worth spending in this fight. \
         hpBudget: HP the player can afford to lose this combat given the run (current HP, act, upcoming rests); -1 if unconstrained. \
-        holdCards: card ids worth saving for a later turn (empty if none). Never invent cards, enemies or effects."
+        holdCards: card ids worth saving for a later turn (empty if none). \
+        Account for game.dominion / combatModifiers (Dread Mode rules), enemies[].isSecondary (minions flee when all primary enemies die), and character mechanics (Defect run.orbs/orbCapacity, Necrobinder run.osty/Doom, Fool run.arrows/Impaled, Regent stars/Forge, Silent Sly). Never invent cards, enemies or effects."
     );
     let mut game = decision::remote_input(input);
     game["options"] = json!([]);
@@ -282,5 +337,25 @@ mod tests {
         assert_eq!(b.priority_target, "cult:1", "dead slug:2 is skipped");
         assert_eq!(b.priority_target_name, "Cultist");
         assert!(b.contingencies[0].contains("cultist"));
+    }
+
+    #[test]
+    fn boss_phase_transitions_and_revives_bump_strategy_phase() {
+        let mut t = StrategyTracker::default();
+        let f1 = frame(json!([{"id":"test:1","hp":100,"maxHp":100,"moveId":"BITE_MOVE"}]));
+        assert_eq!(t.observe(&f1).unwrap().0.phase, 0);
+        // Normal HP drop keeps same phase.
+        let f2 = frame(json!([{"id":"test:1","hp":10,"maxHp":100,"moveId":"BITE_MOVE"}]));
+        assert!(t.observe(&f2).is_none());
+        // Revive (HP jumps back up) bumps phase.
+        let f3 = frame(json!([{"id":"test:1","hp":100,"maxHp":100,"moveId":"MULTI_CLAW_MOVE"}]));
+        let (k, new_combat) = t.observe(&f3).unwrap();
+        assert!(!new_combat);
+        assert_eq!(k.phase, 1);
+        // Repeating the same phase move does not re-trigger.
+        assert!(t.observe(&f3).is_none());
+        // Entering phase 3 bumps phase again.
+        let f4 = frame(json!([{"id":"test:1","hp":80,"maxHp":100,"moveId":"PHASE3_LACERATE_MOVE"}]));
+        assert_eq!(t.observe(&f4).unwrap().0.phase, 2);
     }
 }

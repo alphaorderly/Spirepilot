@@ -13,6 +13,7 @@ using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Entities.Relics;
 using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.HoverTips;
+using MegaCrit.Sts2.Core.Localization.DynamicVars;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
@@ -188,8 +189,13 @@ internal static class RunReader {
             foreach (var kw in card.Keywords) keywords.Add(kw.ToString());
             if (card.ExhaustOnNextPlay) keywords.Add("Exhaust");
             if (card.ShouldRetainThisTurn) keywords.Add("Retain");
+            if (card.IsSlyThisTurn) keywords.Add("Sly");
         } catch (Exception) { }
         if (keywords.Count > 0) row["keywords"] = keywords.OrderBy(k => k, StringComparer.Ordinal).ToArray();
+        try {
+            if (card.HasTurnEndInHandEffect) row["turnEndInHand"] = true;
+        } catch (Exception) { }
+        if (card.TargetType == TargetType.Osty) row["ostyAttack"] = true;
         if (card.Enchantment is { } enchant) {
             row["enchantment"] = enchant.Id.Entry;
             row["enchantmentAmount"] = enchant.Amount;
@@ -208,13 +214,85 @@ internal static class RunReader {
             }
             row[field] = val;
         }
+        try {
+            foreach (var v in card.DynamicVars.Values) {
+                if (v is OstyDamageVar ostyDmg) {
+                    row["ostyAttack"] = true;
+                    if (!row.ContainsKey("damage")) {
+                        int baseVal = (int)ostyDmg.EnchantedValue;
+                        int val = baseVal;
+                        if (pile == PileType.Hand) {
+                            try {
+                                int pv = (int)ostyDmg.PreviewValue;
+                                if (pv >= 0 && (pv != 0 || baseVal == 0)) val = pv;
+                            } catch (Exception) { }
+                        }
+                        row["damage"] = val;
+                    }
+                } else if (v is CalculatedDamageVar calcDmg) {
+                    if (calcDmg.IsFromOsty) row["ostyAttack"] = true;
+                    if (!row.ContainsKey("damage")) {
+                        int val = (int)calcDmg.EnchantedValue;
+                        if (pile == PileType.Hand) {
+                            try {
+                                int pv = (int)calcDmg.PreviewValue;
+                                if (pv > 0) val = pv;
+                                else {
+                                    int cv = (int)calcDmg.Calculate(null);
+                                    if (cv >= 0) val = cv;
+                                }
+                            } catch (Exception) { }
+                        }
+                        if (val >= 0) row["damage"] = val;
+                    }
+                } else if (v is CalculatedBlockVar calcBlk) {
+                    if (!row.ContainsKey("block")) {
+                        int val = (int)calcBlk.EnchantedValue;
+                        if (pile == PileType.Hand) {
+                            try {
+                                int pv = (int)calcBlk.PreviewValue;
+                                if (pv > 0) val = pv;
+                                else {
+                                    int cv = (int)calcBlk.Calculate(null);
+                                    if (cv >= 0) val = cv;
+                                }
+                            } catch (Exception) { }
+                        }
+                        if (val >= 0) row["block"] = val;
+                    }
+                } else if (v is HitCountVar hitVar) {
+                    if (!row.ContainsKey("hits")) {
+                        int val = (int)hitVar.EnchantedValue;
+                        if (pile == PileType.Hand) {
+                            try {
+                                int pv = (int)hitVar.PreviewValue;
+                                if (pv > 0) val = pv;
+                            } catch (Exception) { }
+                        }
+                        if (val > 0) row["hits"] = val;
+                    }
+                } else if (v is CalculatedHitCountVar calcHit) {
+                    if (!row.ContainsKey("hits")) {
+                        int val = (int)calcHit.EnchantedValue;
+                        if (pile == PileType.Hand) {
+                            try {
+                                int pv = (int)calcHit.PreviewValue;
+                                if (pv > 0) val = pv;
+                                else {
+                                    int cv = (int)calcHit.Calculate(null);
+                                    if (cv > 0) val = cv;
+                                }
+                            } catch (Exception) { }
+                        }
+                        if (val > 0) row["hits"] = val;
+                    }
+                }
+            }
+        } catch (Exception) { }
         if (pile == PileType.Hand) {
             try {
-                int replay = Math.Max(0, card.BaseReplayCount + card.ExtraReplayThisTurn);
-                if (replay > 0) {
-                    int existingHits = row.TryGetValue("hits", out var hObj) && hObj is int h && h > 0 ? h : 1;
-                    row["hits"] = existingHits * (1 + replay);
-                }
+                int replay = Math.Max(0, Math.Max(card.BaseReplayCount, card.GetEnchantedReplayCount()) + card.ExtraReplayThisTurn);
+                if (replay > 0) row["replay"] = replay;
             } catch (Exception) { }
         }
         return row;
