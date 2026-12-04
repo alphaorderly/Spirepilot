@@ -7,11 +7,14 @@ using MegaCrit.Sts2.Core.MonsterMoves.Intents;
 
 namespace SpirepilotBridge;
 
-// Top-right tactical enemy intel panel during combat:
-// - Displays each live enemy's official game intent icons, exact buff/debuff/status/block/heal/summon details
-//   (with official power icons, target badges, and rich descriptions), active powers, and next-turn lookahead.
-// - Two-way highlight sync with battlefield enemies (hovering an enemy on screen highlights & expands its card;
-//   hovering a card here highlights the enemy on the battlefield).
+// Top-right tactical enemy intel card during combat:
+// - Hidden by default so the battlefield and right column stay completely unobstructed (especially in 2+ enemy fights).
+// - Appears ONLY while hovering an enemy on the battlefield, displaying that single hovered enemy's:
+//   * Official STS2 intent icons, damage/hits/card counts
+//   * Exact buff/debuff/status/block/heal/summon breakdowns (with official icons, target badges, and rich BBCode text)
+//   * Active powers (icon + name + stack count)
+//   * Next-turn pattern lookahead & cycle (hold Alt for full pattern tree)
+// - Entirely MouseFilter.Ignore so it never steals cursor focus, causes hover flicker, or disturbs Discard/End Turn layout.
 internal sealed class EnemyIntelPanel : IDisposable {
     private sealed class IntentGlyphChip {
         public readonly HBoxContainer Row = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
@@ -28,18 +31,14 @@ internal sealed class EnemyIntelPanel : IDisposable {
     }
 
     private sealed class EffectRow {
-        public readonly PanelContainer Box = new() { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, MouseFilter = Control.MouseFilterEnum.Stop };
+        public readonly PanelContainer Box = new() { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, MouseFilter = Control.MouseFilterEnum.Ignore };
         public readonly ColorRect AccentBar = new() { CustomMinimumSize = new Vector2(3, 0), SizeFlagsVertical = Control.SizeFlags.ExpandFill, MouseFilter = Control.MouseFilterEnum.Ignore };
         public readonly TextureRect Icon = HudIcons.MakeIcon(null, 18);
         public readonly Label Name = HudStyle.OutlinedLabel(true, 2);
         public readonly Label Target = HudStyle.OutlinedLabel(false, 2);
         public readonly RichTextLabel Desc = HudStyle.RichLabel();
 
-        public Texture2D? TipIcon;
-        public string TipTitle = "", TipBadge = "", TipBody = "";
-        public Color TipAccent = HudStyle.Gold;
-
-        public EffectRow(InfoHoverTooltip tooltip) {
+        public EffectRow() {
             var outer = new HBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, MouseFilter = Control.MouseFilterEnum.Ignore };
             outer.AddThemeConstantOverride("separation", 5);
             Box.AddChild(outer);
@@ -69,42 +68,21 @@ internal sealed class EnemyIntelPanel : IDisposable {
             Desc.AddThemeColorOverride("default_color", HudStyle.Ink.Darkened(.08f));
             Desc.AddThemeConstantOverride("line_separation", 1);
             col.AddChild(Desc);
-
-            Box.MouseEntered += () => {
-                if (TipTitle.Length > 0) tooltip.Show(this, TipIcon, TipTitle, TipBadge, TipBody, TipAccent, Box, rightOfDock: false, preferLeft: true);
-            };
-            Box.MouseExited += () => tooltip.Hide(this);
         }
     }
 
-    private sealed class PowerMiniCell {
-        public readonly PanelContainer Box = new() { CustomMinimumSize = new Vector2(20, 20), MouseFilter = Control.MouseFilterEnum.Stop };
-        public readonly TextureRect Icon = new() {
-            ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
-            StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
-            MouseFilter = Control.MouseFilterEnum.Ignore
-        };
-        public readonly Label Amount = HudStyle.OutlinedLabel(true, 3);
-        public Texture2D? TipIcon;
-        public string TipTitle = "", TipBadge = "", TipBody = "";
-        public Color TipAccent = HudStyle.StsRim;
+    private sealed class PowerChip {
+        public readonly PanelContainer Box = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
+        public readonly TextureRect Icon = HudIcons.MakeIcon(null, 15);
+        public readonly Label Label = HudStyle.OutlinedLabel(true, 2);
 
-        public PowerMiniCell(InfoHoverTooltip tooltip) {
-            var wrap = new Control { CustomMinimumSize = new Vector2(16, 16), MouseFilter = Control.MouseFilterEnum.Ignore };
-            Icon.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
-            wrap.AddChild(Icon);
-            Amount.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.BottomRight);
-            Amount.GrowHorizontal = Control.GrowDirection.Begin;
-            Amount.GrowVertical = Control.GrowDirection.Begin;
-            Amount.HorizontalAlignment = HorizontalAlignment.Right;
-            Amount.AddThemeFontSizeOverride("font_size", 10);
-            wrap.AddChild(Amount);
-            Box.AddChild(wrap);
-
-            Box.MouseEntered += () => {
-                if (TipTitle.Length > 0) tooltip.Show(this, TipIcon, TipTitle, TipBadge, TipBody, TipAccent, Box, rightOfDock: false, preferLeft: true);
-            };
-            Box.MouseExited += () => tooltip.Hide(this);
+        public PowerChip() {
+            var row = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+            row.AddThemeConstantOverride("separation", 3);
+            row.AddChild(Icon);
+            Label.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
+            row.AddChild(Label);
+            Box.AddChild(row);
         }
     }
 
@@ -142,7 +120,7 @@ internal sealed class EnemyIntelPanel : IDisposable {
         private readonly HBoxContainer blockBadge = new() { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false };
 
         public MiniHpBar() {
-            CustomMinimumSize = new Vector2(88, 16);
+            CustomMinimumSize = new Vector2(86, 17);
             SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
             MouseFilter = Control.MouseFilterEnum.Ignore;
 
@@ -179,13 +157,10 @@ internal sealed class EnemyIntelPanel : IDisposable {
             var s = Size;
             if (s.X < 10 || s.Y < 6) return;
             float ratio = Math.Clamp(Hp / (float)Math.Max(1, MaxHp), 0f, 1f);
-            // Track background
             DrawRect(new Rect2(Vector2.Zero, s), new Color("#0c141ae6"));
-            // Fill
             if (ratio > 0f) {
                 Color fill = Block > 0 ? new Color("#3c7ea6") : ratio < 0.35f ? new Color("#d94848") : new Color("#b83939");
                 DrawRect(new Rect2(1f, 1f, Math.Max(2f, (s.X - 2f) * ratio), s.Y - 2f), fill);
-                // Top highlight
                 DrawLine(new Vector2(1f, 1.5f), new Vector2(Math.Max(2f, (s.X - 2f) * ratio), 1.5f), fill.Lightened(.25f), 1f);
             }
             Color border = Block > 0 ? HudStyle.Block : HudStyle.StsRim.Darkened(.15f);
@@ -193,476 +168,354 @@ internal sealed class EnemyIntelPanel : IDisposable {
         }
     }
 
-    private sealed class EnemyCard {
-        private static readonly StyleBoxFlat CardNormal = HudStyle.StsCard(new Color("#13212ae8"), HudStyle.StsBorder, 8, 6, 6, 1);
-        private static readonly StyleBoxFlat CardHighlight = HudStyle.StsCard(new Color("#1c2e39f4"), HudStyle.Gold, 8, 6, 6, 2);
-        private static readonly StyleBoxFlat CardDanger = HudStyle.StsCard(new Color("#24191de8"), HudStyle.Danger.Darkened(.1f), 8, 6, 6, 1);
+    private static readonly StyleBoxFlat CardNormal = HudStyle.StsCard(new Color("#101c24f5"), HudStyle.Gold.Darkened(.12f), 10, 8, 8, 2);
+    private static readonly StyleBoxFlat CardDanger = HudStyle.StsCard(new Color("#1f1418f5"), HudStyle.Danger.Lightened(.05f), 10, 8, 8, 2);
 
-        public readonly PanelContainer Box = new() { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, MouseFilter = Control.MouseFilterEnum.Stop };
-        public readonly Label Name = HudStyle.OutlinedLabel(true, 2);
-        public readonly Label KillTag = HudStyle.OutlinedLabel(true, 2);
-        public readonly MiniHpBar HpBar = new();
+    private static readonly StyleBoxFlat EffectBgBuff = HudStyle.Chip(new Color("#112624e0"), new Color("#3c7d63"), 6, 4, 5, 1);
+    private static readonly StyleBoxFlat EffectBgDebuff = HudStyle.Chip(new Color("#261519e0"), new Color("#8c3e44"), 6, 4, 5, 1);
+    private static readonly StyleBoxFlat EffectBgCard = HudStyle.Chip(new Color("#211729e0"), new Color("#7a549c"), 6, 4, 5, 1);
+    private static readonly StyleBoxFlat EffectBgBlock = HudStyle.Chip(new Color("#122430e0"), new Color("#437ca3"), 6, 4, 5, 1);
+    private static readonly StyleBoxFlat EffectBgNeutral = HudStyle.Chip(new Color("#18252de0"), HudStyle.StsRim, 6, 4, 5, 1);
 
-        public readonly HBoxContainer CurrentIntentRow = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
-        public readonly HBoxContainer CurrentGlyphBox = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
-        public readonly List<IntentGlyphChip> CurrentGlyphs = new();
-        public readonly Label CurrentKindLabel = HudStyle.OutlinedLabel(true, 2);
+    private static readonly StyleBoxFlat PowerBuff = HudStyle.Chip(new Color("#102422e8"), HudStyle.Positive.Darkened(.1f), 5, 2, 4, 1);
+    private static readonly StyleBoxFlat PowerDebuff = HudStyle.Chip(new Color("#241418e8"), HudStyle.Danger.Darkened(.08f), 5, 2, 4, 1);
+    private static readonly StyleBoxFlat PowerNeutral = HudStyle.Chip(HudStyle.StsTealDeep, HudStyle.StsRim, 5, 2, 4, 1);
 
-        public readonly VBoxContainer EffectsBox = new() { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, MouseFilter = Control.MouseFilterEnum.Ignore };
-        public readonly List<EffectRow> EffectRows = new();
+    public readonly PanelContainer Root = new() {
+        MouseFilter = Control.MouseFilterEnum.Ignore,
+        ClipContents = true,
+        ZIndex = 20,
+        Visible = false
+    };
 
-        public readonly HFlowContainer PowersRow = new() { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, MouseFilter = Control.MouseFilterEnum.Ignore };
-        public readonly List<PowerMiniCell> PowerCells = new();
+    private readonly VBoxContainer content = new() {
+        SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+        MouseFilter = Control.MouseFilterEnum.Ignore
+    };
+    private readonly TextureRect headerIcon = HudIcons.MakeIcon(HudIcons.Reticle, 15);
+    private readonly Label nameLabel = HudStyle.OutlinedLabel(true, 2);
+    private readonly Label killTag = HudStyle.OutlinedLabel(true, 2);
+    private readonly MiniHpBar hpBar = new();
 
-        public readonly HSeparator NextSep = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
-        public readonly VBoxContainer NextBox = new() { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, MouseFilter = Control.MouseFilterEnum.Ignore };
-        public readonly Label NextHeading = HudStyle.OutlinedLabel(true, 2);
-        public readonly List<NextMoveRow> NextRows = new();
-        public readonly Label CycleLabel = HudStyle.OutlinedLabel(false, 2);
-        public readonly Label ExpandedLabel = HudStyle.Label();
+    private readonly HBoxContainer currentIntentRow = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
+    private readonly HBoxContainer currentGlyphBox = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
+    private readonly List<IntentGlyphChip> currentGlyphs = new();
+    private readonly Label currentKindLabel = HudStyle.OutlinedLabel(true, 2);
 
-        public string EnemyId = "";
-        public Control? Hitbox;
-        public bool CardHovered;
-        public bool PinnedExpanded;
-        private int appliedStyle = -1;
+    private readonly VBoxContainer effectsBox = new() { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, MouseFilter = Control.MouseFilterEnum.Ignore };
+    private readonly List<EffectRow> effectRows = new();
 
-        public EnemyCard(Action<EnemyCard, bool> onHoverChanged, Action<EnemyCard> onToggleExpand) {
-            Box.AddThemeStyleboxOverride("panel", CardNormal);
-            Box.MouseDefaultCursorShape = Control.CursorShape.PointingHand;
+    private readonly HFlowContainer powersRow = new() { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, MouseFilter = Control.MouseFilterEnum.Ignore };
+    private readonly List<PowerChip> powerChips = new();
 
-            var col = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, MouseFilter = Control.MouseFilterEnum.Ignore };
-            col.AddThemeConstantOverride("separation", 4);
-            Box.AddChild(col);
+    private readonly HSeparator nextSep = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
+    private readonly VBoxContainer nextBox = new() { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, MouseFilter = Control.MouseFilterEnum.Ignore };
+    private readonly Label nextHeading = HudStyle.OutlinedLabel(true, 2);
+    private readonly List<NextMoveRow> nextRows = new();
+    private readonly Label cycleLabel = HudStyle.OutlinedLabel(false, 2);
+    private readonly Label expandedLabel = HudStyle.Label();
+    private readonly Label altHintLabel = HudStyle.OutlinedLabel(false, 2);
 
-            // Header: Name + Kill tag + Mini HP bar
-            var head = new HBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, MouseFilter = Control.MouseFilterEnum.Ignore };
-            head.AddThemeConstantOverride("separation", 5);
-            Name.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-            Name.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
-            Name.ClipText = true;
-            Name.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
-            Name.AddThemeColorOverride("font_color", HudStyle.Ink);
-            head.AddChild(Name);
-
-            KillTag.Visible = false;
-            KillTag.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
-            KillTag.AddThemeStyleboxOverride("normal", HudStyle.Chip(HudStyle.Warm, HudStyle.Gold, 4, 0, 4, 1));
-            KillTag.AddThemeColorOverride("font_color", HudStyle.Gold.Lightened(.2f));
-            head.AddChild(KillTag);
-
-            head.AddChild(HpBar);
-            col.AddChild(head);
-
-            // Current turn intent row: Official icons + damage + summary label
-            CurrentIntentRow.AddThemeConstantOverride("separation", 6);
-            CurrentGlyphBox.AddThemeConstantOverride("separation", 6);
-            CurrentIntentRow.AddChild(CurrentGlyphBox);
-
-            CurrentKindLabel.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-            CurrentKindLabel.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
-            CurrentKindLabel.ClipText = true;
-            CurrentKindLabel.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
-            CurrentKindLabel.AddThemeColorOverride("font_color", HudStyle.Gold.Lightened(.1f));
-            CurrentIntentRow.AddChild(CurrentKindLabel);
-            col.AddChild(CurrentIntentRow);
-
-            // Exact Buff / Debuff / Status / Block / Heal / Summon effects of current intent
-            EffectsBox.AddThemeConstantOverride("separation", 3);
-            col.AddChild(EffectsBox);
-
-            // Enemy's currently active powers
-            PowersRow.AddThemeConstantOverride("h_separation", 3);
-            PowersRow.AddThemeConstantOverride("v_separation", 3);
-            col.AddChild(PowersRow);
-
-            // Next turn prediction + cycle + optional expanded tree
-            col.AddChild(NextSep);
-            NextBox.AddThemeConstantOverride("separation", 2);
-            NextHeading.AddThemeColorOverride("font_color", HudStyle.Muted);
-            NextBox.AddChild(NextHeading);
-
-            CycleLabel.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-            CycleLabel.AddThemeColorOverride("font_color", HudStyle.Skill.Lightened(.18f));
-            NextBox.AddChild(CycleLabel);
-
-            ExpandedLabel.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-            ExpandedLabel.AddThemeColorOverride("font_color", HudStyle.Muted);
-            NextBox.AddChild(ExpandedLabel);
-            col.AddChild(NextBox);
-
-            Box.MouseEntered += () => { CardHovered = true; onHoverChanged(this, true); };
-            Box.MouseExited += () => { CardHovered = false; onHoverChanged(this, false); };
-            Box.GuiInput += ev => {
-                if (ev is InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left }) {
-                    PinnedExpanded = !PinnedExpanded;
-                    onToggleExpand(this);
-                    Box.AcceptEvent();
-                }
-            };
-        }
-
-        public void SetStyle(bool highlighted, bool highDanger) {
-            int next = highlighted ? 2 : highDanger ? 1 : 0;
-            if (appliedStyle == next) return;
-            appliedStyle = next;
-            Box.AddThemeStyleboxOverride("panel", next == 2 ? CardHighlight : next == 1 ? CardDanger : CardNormal);
-            Name.AddThemeColorOverride("font_color", next == 2 ? HudStyle.Gold.Lightened(.18f) : HudStyle.Ink);
-        }
-    }
-
-    private static readonly StyleBoxFlat ToggleNormal = HudStyle.Chip(HudStyle.StsTealDeep, HudStyle.StsRim, 4, 1, 4, 1);
-    private static readonly StyleBoxFlat ToggleHover = HudStyle.Chip(new Color("#213844ee"), HudStyle.Gold, 4, 1, 4, 1);
-    private static readonly StyleBoxFlat TogglePressed = HudStyle.Chip(HudStyle.Warm, HudStyle.Gold, 4, 1, 4, 1);
-
-    private static readonly StyleBoxFlat EffectBgBuff = HudStyle.Chip(new Color("#112624d8"), new Color("#3c7d63"), 5, 3, 4, 1);
-    private static readonly StyleBoxFlat EffectBgDebuff = HudStyle.Chip(new Color("#261519d8"), new Color("#8c3e44"), 5, 3, 4, 1);
-    private static readonly StyleBoxFlat EffectBgCard = HudStyle.Chip(new Color("#211729d8"), new Color("#7a549c"), 5, 3, 4, 1);
-    private static readonly StyleBoxFlat EffectBgBlock = HudStyle.Chip(new Color("#122430d8"), new Color("#437ca3"), 5, 3, 4, 1);
-    private static readonly StyleBoxFlat EffectBgNeutral = HudStyle.Chip(new Color("#18252dd8"), HudStyle.StsRim, 5, 3, 4, 1);
-
-    private static readonly StyleBoxFlat PowerBuff = HudStyle.Chip(HudStyle.StsTealDeep, HudStyle.Positive, 2, 2, 4, 1);
-    private static readonly StyleBoxFlat PowerDebuff = HudStyle.Chip(HudStyle.StsTealDeep, HudStyle.Danger, 2, 2, 4, 1);
-    private static readonly StyleBoxFlat PowerNeutral = HudStyle.Chip(HudStyle.StsTealDeep, HudStyle.StsRim, 2, 2, 4, 1);
-
-    private static bool savedCollapsed;
-
-    public readonly VBoxContainer Root = new() { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false };
-    private readonly HBoxContainer headerRow = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
-    private readonly Button toggleBtn = new() { CustomMinimumSize = new Vector2(24, 22), SizeFlagsVertical = Control.SizeFlags.ShrinkCenter, FocusMode = Control.FocusModeEnum.None };
-    private readonly TextureRect headerIcon = HudIcons.MakeIcon(HudIcons.Reticle, 16);
-    private readonly Label headerTitle = HudStyle.OutlinedLabel(true, 2);
-    private readonly Label headerCount = HudStyle.OutlinedLabel(false, 2);
-    private readonly ScrollContainer scroll = new() { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
-    private readonly VBoxContainer list = new() { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, MouseFilter = Control.MouseFilterEnum.Ignore };
-    private readonly List<EnemyCard> cardPool = new();
-
-    private readonly InfoHoverTooltip tooltip;
-    private readonly Action onLayoutChanged;
+    private readonly Dictionary<string, EnemyPatternSnapshot> byId = new(StringComparer.Ordinal);
+    private HashSet<string>? latestKillable;
+    private string? hoveredEnemyId;
+    private bool lastAltHeld;
+    private int appliedStyle = -1;
     private int fontSize = 14;
     private bool lastKo;
-    private string? externalHoverId;
-    private string? internalHoverId;
-    private Control? internalHoverHitbox;
-    private IReadOnlyList<EnemyPatternSnapshot> latestEnemies = Array.Empty<EnemyPatternSnapshot>();
-    private HashSet<string>? latestKillable;
 
-    public bool Collapsed { get; private set; } = savedCollapsed;
+    // Cached placement slot provided by CombatDockView.Place() so 60fps hover changes re-layout immediately.
+    private float slotX, slotTopY, slotWidth = 280f, slotMaxHeight = 420f;
+    private bool hasSlot;
+
     public bool Visible => GodotObject.IsInstanceValid(Root) && Root.Visible;
-    public Control? HoveredEnemyHitbox => internalHoverHitbox != null && GodotObject.IsInstanceValid(internalHoverHitbox) ? internalHoverHitbox : null;
     public Rect2 Rect => Visible ? Root.GetRect() : default;
 
-    public EnemyIntelPanel(Control parent, InfoHoverTooltip infoTooltip, Action onLayoutChange) {
-        tooltip = infoTooltip;
-        onLayoutChanged = onLayoutChange;
-
-        Root.AddThemeConstantOverride("separation", 5);
+    public EnemyIntelPanel(Control parent) {
+        Root.AddThemeStyleboxOverride("panel", CardNormal);
         parent.AddChild(Root);
 
-        headerRow.AddThemeConstantOverride("separation", 5);
-        toggleBtn.AddThemeStyleboxOverride("normal", ToggleNormal);
-        toggleBtn.AddThemeStyleboxOverride("hover", ToggleHover);
-        toggleBtn.AddThemeStyleboxOverride("pressed", TogglePressed);
-        toggleBtn.Pressed += ToggleCollapse;
-        headerRow.AddChild(toggleBtn);
-        headerRow.AddChild(headerIcon);
+        content.AddThemeConstantOverride("separation", 5);
+        Root.AddChild(content);
 
-        headerTitle.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-        headerTitle.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
-        headerTitle.AddThemeColorOverride("font_color", HudStyle.Gold.Lightened(.12f));
-        headerRow.AddChild(headerTitle);
+        // Header: Reticle + Enemy name + KILL tag + Mini HP bar
+        var head = new HBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, MouseFilter = Control.MouseFilterEnum.Ignore };
+        head.AddThemeConstantOverride("separation", 5);
+        head.AddChild(headerIcon);
 
-        headerCount.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
-        headerCount.AddThemeColorOverride("font_color", HudStyle.Muted);
-        headerRow.AddChild(headerCount);
-        Root.AddChild(headerRow);
+        nameLabel.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        nameLabel.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
+        nameLabel.ClipText = true;
+        nameLabel.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+        nameLabel.AddThemeColorOverride("font_color", HudStyle.Gold.Lightened(.16f));
+        head.AddChild(nameLabel);
 
-        list.AddThemeConstantOverride("separation", 6);
-        scroll.AddChild(list);
-        scroll.Visible = !Collapsed;
-        Root.AddChild(scroll);
+        killTag.Visible = false;
+        killTag.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
+        killTag.AddThemeStyleboxOverride("normal", HudStyle.Chip(HudStyle.Warm, HudStyle.Gold, 4, 0, 4, 1));
+        killTag.AddThemeColorOverride("font_color", HudStyle.Gold.Lightened(.2f));
+        head.AddChild(killTag);
 
-        UpdateToggleVisual();
+        head.AddChild(hpBar);
+        content.AddChild(head);
+
+        // Current turn intent row: official STS2 icons + damage/hits + intent summary
+        currentIntentRow.AddThemeConstantOverride("separation", 6);
+        currentGlyphBox.AddThemeConstantOverride("separation", 6);
+        currentIntentRow.AddChild(currentGlyphBox);
+
+        currentKindLabel.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        currentKindLabel.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
+        currentKindLabel.ClipText = true;
+        currentKindLabel.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+        currentKindLabel.AddThemeColorOverride("font_color", HudStyle.Gold.Lightened(.1f));
+        currentIntentRow.AddChild(currentKindLabel);
+        content.AddChild(currentIntentRow);
+
+        // Exact Buff / Debuff / Status / Block / Heal / Summon effects of current intent
+        effectsBox.AddThemeConstantOverride("separation", 4);
+        content.AddChild(effectsBox);
+
+        // Enemy's active powers (icon + name + stack)
+        powersRow.AddThemeConstantOverride("h_separation", 4);
+        powersRow.AddThemeConstantOverride("v_separation", 4);
+        content.AddChild(powersRow);
+
+        // Next turn prediction + cycle + optional Alt expanded tree
+        content.AddChild(nextSep);
+        nextBox.AddThemeConstantOverride("separation", 3);
+        nextHeading.AddThemeColorOverride("font_color", HudStyle.Muted);
+        nextBox.AddChild(nextHeading);
+
+        cycleLabel.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        cycleLabel.AddThemeColorOverride("font_color", HudStyle.Skill.Lightened(.18f));
+        nextBox.AddChild(cycleLabel);
+
+        expandedLabel.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        expandedLabel.AddThemeColorOverride("font_color", HudStyle.Muted);
+        nextBox.AddChild(expandedLabel);
+
+        altHintLabel.AddThemeColorOverride("font_color", HudStyle.Muted.Darkened(.12f));
+        nextBox.AddChild(altHintLabel);
+        content.AddChild(nextBox);
+
         SetFontSize(fontSize);
-    }
-
-    private void ToggleCollapse() {
-        Collapsed = !Collapsed;
-        savedCollapsed = Collapsed;
-        scroll.Visible = !Collapsed;
-        if (Collapsed) {
-            internalHoverId = null;
-            internalHoverHitbox = null;
-        }
-        UpdateToggleVisual();
-        onLayoutChanged();
-    }
-
-    private void UpdateToggleVisual() {
-        HudIcons.SetButtonIcon(toggleBtn, Collapsed ? HudIcons.ChevronRight : HudIcons.ChevronDown, 12);
-        toggleBtn.Text = "";
-        toggleBtn.TooltipText = Collapsed
-            ? (lastKo ? "적 의도 및 효과 패널 펼치기" : "Expand enemy intent panel")
-            : (lastKo ? "적 의도 및 효과 패널 접기" : "Collapse enemy intent panel");
     }
 
     public void SetFontSize(int size) {
         fontSize = Math.Clamp(size, 12, 24);
-        headerTitle.AddThemeFontSizeOverride("font_size", fontSize);
-        headerCount.AddThemeFontSizeOverride("font_size", Math.Max(11, fontSize - 2));
-        foreach (var card in cardPool) ApplyCardFont(card);
-    }
-
-    private void ApplyCardFont(EnemyCard card) {
-        int main = Math.Max(11, fontSize - 1);
-        int sub = Math.Max(10, fontSize - 2);
-        int micro = Math.Max(10, fontSize - 3);
-        card.Name.AddThemeFontSizeOverride("font_size", main);
-        card.KillTag.AddThemeFontSizeOverride("font_size", micro);
-        card.CurrentKindLabel.AddThemeFontSizeOverride("font_size", sub);
-        card.NextHeading.AddThemeFontSizeOverride("font_size", micro);
-        card.CycleLabel.AddThemeFontSizeOverride("font_size", micro);
-        card.ExpandedLabel.AddThemeFontSizeOverride("font_size", micro);
-        foreach (var g in card.CurrentGlyphs) g.Value.AddThemeFontSizeOverride("font_size", main);
-        foreach (var e in card.EffectRows) {
+        int main = Math.Max(12, fontSize);
+        int sub = Math.Max(11, fontSize - 1);
+        int micro = Math.Max(10, fontSize - 2);
+        nameLabel.AddThemeFontSizeOverride("font_size", main);
+        killTag.AddThemeFontSizeOverride("font_size", micro);
+        currentKindLabel.AddThemeFontSizeOverride("font_size", sub);
+        nextHeading.AddThemeFontSizeOverride("font_size", micro);
+        cycleLabel.AddThemeFontSizeOverride("font_size", micro);
+        expandedLabel.AddThemeFontSizeOverride("font_size", micro);
+        altHintLabel.AddThemeFontSizeOverride("font_size", Math.Max(9, micro - 1));
+        foreach (var g in currentGlyphs) g.Value.AddThemeFontSizeOverride("font_size", main);
+        foreach (var e in effectRows) {
             e.Name.AddThemeFontSizeOverride("font_size", sub);
             e.Target.AddThemeFontSizeOverride("font_size", micro);
             e.Desc.AddThemeFontSizeOverride("normal_font_size", micro);
             e.Desc.AddThemeFontSizeOverride("bold_font_size", micro);
         }
-        foreach (var nr in card.NextRows) {
+        foreach (var pc in powerChips) pc.Label.AddThemeFontSizeOverride("font_size", micro);
+        foreach (var nr in nextRows) {
             nr.ProbTag.AddThemeFontSizeOverride("font_size", micro);
             nr.DetailText.AddThemeFontSizeOverride("font_size", micro);
             foreach (var g in nr.Glyphs) g.Value.AddThemeFontSizeOverride("font_size", micro);
         }
     }
 
-    public void SetExternalHoveredEnemy(string? enemyId) {
-        if (externalHoverId == enemyId) return;
-        externalHoverId = enemyId;
-        RefreshCards();
-    }
-
     public void Sync(IReadOnlyList<EnemyPatternSnapshot> enemies, HashSet<string>? killableSet, bool ko) {
         lastKo = ko;
-        latestEnemies = enemies;
         latestKillable = killableSet;
-        Root.Visible = enemies.Count > 0;
-        if (!Root.Visible) {
-            internalHoverId = null;
-            internalHoverHitbox = null;
-            return;
-        }
-        HudStyle.SetText(headerTitle, ko ? "적 의도 · 강화/약화" : "Enemy Intents");
-        HudStyle.SetText(headerCount, ko ? $"{enemies.Count}체" : $"{enemies.Count}");
-        UpdateToggleVisual();
-        RefreshCards();
+        byId.Clear();
+        for (int i = 0; i < enemies.Count; i++) byId[enemies[i].EnemyId] = enemies[i];
+        RefreshCard();
     }
 
-    private void RefreshCards() {
-        if (!Root.Visible) return;
-        bool ko = lastKo;
-        int count = latestEnemies.Count;
-        bool compactByDefault = count >= 3;
+    public void SetHoveredEnemy(string? enemyId) {
         bool altHeld = Godot.Input.IsKeyPressed(Key.Alt);
+        if (hoveredEnemyId != enemyId || lastAltHeld != altHeld) {
+            hoveredEnemyId = enemyId;
+            lastAltHeld = altHeld;
+            RefreshCard();
+        }
+        if (hasSlot && Root.Visible) ApplyBounds();
+    }
 
-        while (cardPool.Count < count) {
-            var card = new EnemyCard(
-                onHoverChanged: (c, hovered) => {
-                    if (hovered) {
-                        internalHoverId = c.EnemyId;
-                        internalHoverHitbox = c.Hitbox;
-                    } else if (internalHoverId == c.EnemyId) {
-                        internalHoverId = null;
-                        internalHoverHitbox = null;
-                    }
-                    RefreshCards();
-                    onLayoutChanged();
-                },
-                onToggleExpand: _ => {
-                    RefreshCards();
-                    onLayoutChanged();
-                }
-            );
-            ApplyCardFont(card);
-            list.AddChild(card.Box);
-            cardPool.Add(card);
+    private void RefreshCard() {
+        if (string.IsNullOrEmpty(hoveredEnemyId) || !byId.TryGetValue(hoveredEnemyId, out var snap)) {
+            Root.Visible = false;
+            return;
+        }
+        Root.Visible = true;
+        bool ko = lastKo;
+        bool altHeld = Godot.Input.IsKeyPressed(Key.Alt);
+        lastAltHeld = altHeld;
+
+        bool killable = latestKillable?.Contains(snap.EnemyId) == true;
+        bool highDanger = (snap.NextGuaranteedAttack && snap.NextMaxDamage >= 16) || snap.NextHeavyDebuff;
+        int nextStyle = highDanger ? 1 : 0;
+        if (appliedStyle != nextStyle) {
+            appliedStyle = nextStyle;
+            Root.AddThemeStyleboxOverride("panel", nextStyle == 1 ? CardDanger : CardNormal);
         }
 
-        for (int i = 0; i < cardPool.Count; i++) {
-            var card = cardPool[i];
-            card.Box.Visible = i < count;
-            if (!card.Box.Visible) {
-                card.EnemyId = "";
-                card.Hitbox = null;
-                continue;
+        HudStyle.SetText(nameLabel, snap.EnemyName);
+        killTag.Visible = killable;
+        if (killable) HudStyle.SetText(killTag, ko ? "처치 가능" : "KILL");
+        hpBar.SetValues(snap.Hp, snap.MaxHp, snap.Block, fontSize);
+
+        // 1) Current turn official intent icons + damage + label
+        var intents = snap.CurrentIntents ?? Array.Empty<EnemyIntentGlyph>();
+        SyncGlyphList(currentGlyphBox, currentGlyphs, intents, iconSize: 22, Math.Max(12, fontSize));
+        var kindLabels = intents.Select(g => {
+            var (k, e) = MonsterPatternReader.IntentLabel(g.Type, g.CardCount);
+            return ko ? k : e;
+        }).Distinct().ToArray();
+        HudStyle.SetText(currentKindLabel, kindLabels.Length > 0 ? string.Join(" + ", kindLabels) : (ko ? snap.CurrentMoveKo : snap.CurrentMoveEn));
+        bool hasAttack = intents.Any(g => g.Type == IntentType.Attack || g.Type == IntentType.DeathBlow);
+        bool hasDebuff = intents.Any(g => g.Type is IntentType.Debuff or IntentType.DebuffStrong or IntentType.CardDebuff or IntentType.StatusCard);
+        currentKindLabel.AddThemeColorOverride("font_color",
+            hasAttack ? HudStyle.Danger.Lightened(.18f) : hasDebuff ? HudStyle.Curse.Lightened(.15f) : HudStyle.Gold.Lightened(.12f));
+
+        // 2) Exact Buff/Debuff/Status/Block/Heal/Summon effects of current intent
+        var effects = snap.CurrentEffects ?? Array.Empty<EnemyMoveEffect>();
+        effectsBox.Visible = effects.Length > 0;
+        while (effectRows.Count < effects.Length) {
+            var er = new EffectRow();
+            int sub = Math.Max(11, fontSize - 1);
+            int micro = Math.Max(10, fontSize - 2);
+            er.Name.AddThemeFontSizeOverride("font_size", sub);
+            er.Target.AddThemeFontSizeOverride("font_size", micro);
+            er.Desc.AddThemeFontSizeOverride("normal_font_size", micro);
+            er.Desc.AddThemeFontSizeOverride("bold_font_size", micro);
+            effectsBox.AddChild(er.Box);
+            effectRows.Add(er);
+        }
+        for (int i = 0; i < effectRows.Count; i++) {
+            var er = effectRows[i];
+            er.Box.Visible = i < effects.Length;
+            if (!er.Box.Visible) continue;
+            var eff = effects[i];
+            var (bg, accent, nameColor) = EffectPalette(eff.Kind);
+            er.Box.AddThemeStyleboxOverride("panel", bg);
+            er.AccentBar.Color = accent;
+            if (er.Icon.Texture != eff.Icon) er.Icon.Texture = eff.Icon;
+            er.Icon.Visible = eff.Icon != null;
+
+            string baseName = ko ? eff.NameKo : eff.NameEn;
+            string amountStr = eff.Amount is int amt && amt != 0
+                ? (eff.Kind == "card" ? $" ×{amt}" : eff.Kind is "block" or "heal" ? $" +{amt}" : $" {amt}")
+                : "";
+            HudStyle.SetText(er.Name, baseName + amountStr);
+            er.Name.AddThemeColorOverride("font_color", nameColor);
+
+            string targetTxt = ko ? eff.TargetKo : eff.TargetEn;
+            er.Target.Visible = targetTxt.Length > 0;
+            if (er.Target.Visible) HudStyle.SetText(er.Target, targetTxt);
+
+            bool showDesc = !string.IsNullOrWhiteSpace(eff.DescriptionRich);
+            er.Desc.Visible = showDesc;
+            if (showDesc)
+                HudStyle.SetRichText(er.Desc, HudStyle.GameRichText(eff.DescriptionRich, Math.Max(11, fontSize - 2)));
+        }
+
+        // 3) Currently active powers on the enemy
+        var powers = snap.ActivePowers ?? Array.Empty<EnemyActivePower>();
+        powersRow.Visible = powers.Length > 0;
+        int shownPowers = Math.Min(powers.Length, 8);
+        while (powerChips.Count < shownPowers) {
+            var pc = new PowerChip();
+            pc.Label.AddThemeFontSizeOverride("font_size", Math.Max(10, fontSize - 2));
+            powersRow.AddChild(pc.Box);
+            powerChips.Add(pc);
+        }
+        for (int i = 0; i < powerChips.Count; i++) {
+            var pc = powerChips[i];
+            pc.Box.Visible = i < shownPowers;
+            if (!pc.Box.Visible) continue;
+            var p = powers[i];
+            if (pc.Icon.Texture != p.Icon) pc.Icon.Texture = p.Icon;
+            pc.Icon.Visible = p.Icon != null;
+            pc.Box.AddThemeStyleboxOverride("panel",
+                p.Type == PowerType.Debuff ? PowerDebuff : p.Type == PowerType.Buff ? PowerBuff : PowerNeutral);
+            string pText = p.Amount != 0 ? $"{p.Title} {p.Amount}" : p.Title;
+            HudStyle.SetText(pc.Label, pText);
+            pc.Label.AddThemeColorOverride("font_color",
+                p.Type == PowerType.Debuff ? HudStyle.Danger.Lightened(.18f)
+                : p.Type == PowerType.Buff ? HudStyle.Positive.Lightened(.12f)
+                : HudStyle.Ink);
+        }
+
+        // 4) Next-turn forecast with official intent icons
+        var nextMoves = snap.Next ?? Array.Empty<EnemyMoveSummary>();
+        var exp = ko ? snap.ExpandedLinesKo : snap.ExpandedLinesEn;
+        bool hasNext = nextMoves.Length > 0;
+        nextSep.Visible = hasNext;
+        nextBox.Visible = hasNext;
+        if (hasNext) {
+            HudStyle.SetText(nextHeading,
+                snap.HistoryGap
+                    ? (ko ? "다음 턴 후보" : "Next candidates")
+                    : nextMoves.Length == 1 && nextMoves[0].ConditionEn == null
+                        ? (ko ? "다음 턴 (확정)" : "Next turn (100%)")
+                        : (ko ? "다음 턴 예상" : "Next turn"));
+
+            int shownNext = Math.Min(nextMoves.Length, 3);
+            while (nextRows.Count < shownNext) {
+                var nr = new NextMoveRow();
+                int micro = Math.Max(10, fontSize - 2);
+                nr.ProbTag.AddThemeFontSizeOverride("font_size", micro);
+                nr.DetailText.AddThemeFontSizeOverride("font_size", micro);
+                nextBox.AddChild(nr.Row);
+                // Keep Cycle, Expanded, and AltHint at the bottom (last 3 children).
+                nextBox.MoveChild(nr.Row, Math.Max(1, nextBox.GetChildCount() - 4));
+                nextRows.Add(nr);
             }
-            var snap = latestEnemies[i];
-            card.EnemyId = snap.EnemyId;
-            card.Hitbox = snap.Hitbox;
+            for (int i = 0; i < nextRows.Count; i++) {
+                var nr = nextRows[i];
+                nr.Row.Visible = i < shownNext;
+                if (!nr.Row.Visible) continue;
+                var nm = nextMoves[i];
+                string tag = nm.ConditionEn != null
+                    ? (ko ? nm.ConditionKo! : nm.ConditionEn!)
+                    : nm.Prob is int prob ? $"{prob}%" : (ko ? "후보" : "?");
+                HudStyle.SetText(nr.ProbTag, tag);
+                nr.ProbTag.AddThemeColorOverride("font_color", nm.Prob >= 75 ? HudStyle.Gold.Lightened(.12f) : HudStyle.Muted);
 
-            bool highlighted = card.CardHovered || externalHoverId == snap.EnemyId;
-            bool showFullDetails = !compactByDefault || highlighted || card.PinnedExpanded || altHeld;
-            bool showExpandedTree = card.PinnedExpanded || (highlighted && altHeld);
-            bool killable = latestKillable?.Contains(snap.EnemyId) == true;
-            bool highDanger = snap.NextGuaranteedAttack && snap.NextMaxDamage >= 16 || snap.NextHeavyDebuff;
+                var nGlyphs = nm.Intents ?? Array.Empty<EnemyIntentGlyph>();
+                SyncGlyphList(nr.IconsBox, nr.Glyphs, nGlyphs, iconSize: 16, Math.Max(10, fontSize - 2));
 
-            card.SetStyle(highlighted, highDanger);
-            HudStyle.SetText(card.Name, snap.EnemyName);
-            card.KillTag.Visible = killable;
-            if (killable) HudStyle.SetText(card.KillTag, ko ? "처치 가능" : "KILL");
-            card.HpBar.SetValues(snap.Hp, snap.MaxHp, snap.Block, fontSize);
-
-            // 1) Current turn official intent icons + damage
-            var intents = snap.CurrentIntents ?? Array.Empty<EnemyIntentGlyph>();
-            SyncGlyphList(card.CurrentGlyphBox, card.CurrentGlyphs, intents, iconSize: 22, Math.Max(11, fontSize - 1));
-            var kindLabels = intents.Select(g => {
-                var (k, e) = MonsterPatternReader.IntentLabel(g.Type, g.CardCount);
-                return ko ? k : e;
-            }).Distinct().ToArray();
-            HudStyle.SetText(card.CurrentKindLabel, kindLabels.Length > 0 ? string.Join(" + ", kindLabels) : (ko ? snap.CurrentMoveKo : snap.CurrentMoveEn));
-            bool hasAttack = intents.Any(g => g.Type == IntentType.Attack || g.Type == IntentType.DeathBlow);
-            bool hasDebuff = intents.Any(g => g.Type is IntentType.Debuff or IntentType.DebuffStrong or IntentType.CardDebuff or IntentType.StatusCard);
-            card.CurrentKindLabel.AddThemeColorOverride("font_color",
-                hasAttack ? HudStyle.Danger.Lightened(.18f) : hasDebuff ? HudStyle.Curse.Lightened(.15f) : HudStyle.Gold.Lightened(.12f));
-
-            // 2) Exact Buff/Debuff/Status/Block/Heal/Summon effects for current intent
-            var effects = snap.CurrentEffects ?? Array.Empty<EnemyMoveEffect>();
-            card.EffectsBox.Visible = effects.Length > 0;
-            while (card.EffectRows.Count < effects.Length) {
-                var er = new EffectRow(tooltip);
-                int sub = Math.Max(10, fontSize - 2);
-                int micro = Math.Max(10, fontSize - 3);
-                er.Name.AddThemeFontSizeOverride("font_size", sub);
-                er.Target.AddThemeFontSizeOverride("font_size", micro);
-                er.Desc.AddThemeFontSizeOverride("normal_font_size", micro);
-                er.Desc.AddThemeFontSizeOverride("bold_font_size", micro);
-                card.EffectsBox.AddChild(er.Box);
-                card.EffectRows.Add(er);
-            }
-            for (int eIdx = 0; eIdx < card.EffectRows.Count; eIdx++) {
-                var er = card.EffectRows[eIdx];
-                er.Box.Visible = eIdx < effects.Length;
-                if (!er.Box.Visible) { er.TipTitle = ""; continue; }
-                var eff = effects[eIdx];
-                var (bg, accent, nameColor) = EffectPalette(eff.Kind);
-                er.Box.AddThemeStyleboxOverride("panel", bg);
-                er.AccentBar.Color = accent;
-                if (er.Icon.Texture != eff.Icon) er.Icon.Texture = eff.Icon;
-                er.Icon.Visible = eff.Icon != null;
-
-                string baseName = ko ? eff.NameKo : eff.NameEn;
-                string amountStr = eff.Amount is int amt && amt != 0
-                    ? (eff.Kind == "card" ? $" ×{amt}" : eff.Kind is "block" or "heal" ? $" +{amt}" : $" {amt}")
-                    : "";
-                HudStyle.SetText(er.Name, baseName + amountStr);
-                er.Name.AddThemeColorOverride("font_color", nameColor);
-
-                string targetTxt = ko ? eff.TargetKo : eff.TargetEn;
-                er.Target.Visible = targetTxt.Length > 0;
-                if (er.Target.Visible) HudStyle.SetText(er.Target, targetTxt);
-
-                bool showDesc = showFullDetails && !string.IsNullOrWhiteSpace(eff.DescriptionRich);
-                er.Desc.Visible = showDesc;
-                if (showDesc)
-                    HudStyle.SetRichText(er.Desc, HudStyle.GameRichText(eff.DescriptionRich, Math.Max(11, fontSize - 2)));
-
-                er.TipIcon = eff.Icon;
-                er.TipTitle = baseName;
-                er.TipBadge = targetTxt + (amountStr.Length > 0 ? " ·" + amountStr : "");
-                er.TipBody = !string.IsNullOrWhiteSpace(eff.DescriptionRich) ? eff.DescriptionRich : eff.DescriptionPlain;
-                er.TipAccent = accent;
+                string detailStr = nm.Details.Length > 0
+                    ? string.Join(", ", nm.Details.Take(2))
+                    : string.Join("+", nGlyphs.Where(g => g.Type != IntentType.Attack).Select(g => ko ? MonsterPatternReader.IntentLabel(g.Type, g.CardCount).Ko : MonsterPatternReader.IntentLabel(g.Type, g.CardCount).En));
+                string rule = ko ? (nm.RuleKo ?? "") : (nm.RuleEn ?? "");
+                if (rule.Length > 0) detailStr = detailStr.Length > 0 ? $"{detailStr} ({rule})" : $"({rule})";
+                nr.DetailText.Visible = detailStr.Length > 0;
+                if (nr.DetailText.Visible) HudStyle.SetText(nr.DetailText, detailStr);
             }
 
-            // 3) Currently active powers on the enemy
-            var powers = snap.ActivePowers ?? Array.Empty<EnemyActivePower>();
-            card.PowersRow.Visible = powers.Length > 0;
-            int shownPowers = Math.Min(powers.Length, 8);
-            while (card.PowerCells.Count < shownPowers) {
-                var pc = new PowerMiniCell(tooltip);
-                card.PowersRow.AddChild(pc.Box);
-                card.PowerCells.Add(pc);
-            }
-            for (int pIdx = 0; pIdx < card.PowerCells.Count; pIdx++) {
-                var pc = card.PowerCells[pIdx];
-                pc.Box.Visible = pIdx < shownPowers;
-                if (!pc.Box.Visible) { pc.TipTitle = ""; continue; }
-                var p = powers[pIdx];
-                if (pc.Icon.Texture != p.Icon) pc.Icon.Texture = p.Icon;
-                Color pEdge = p.Type == PowerType.Debuff ? HudStyle.Danger : p.Type == PowerType.Buff ? HudStyle.Positive : HudStyle.StsRim;
-                pc.Box.AddThemeStyleboxOverride("panel",
-                    p.Type == PowerType.Debuff ? PowerDebuff : p.Type == PowerType.Buff ? PowerBuff : PowerNeutral);
-                pc.Amount.Visible = p.Amount != 0;
-                if (pc.Amount.Visible) HudStyle.SetText(pc.Amount, p.Amount.ToString());
-                pc.TipIcon = p.Icon;
-                pc.TipTitle = p.Title;
-                pc.TipBadge = p.Amount != 0 ? p.Amount.ToString() : "";
-                pc.TipBody = p.DescriptionRich;
-                pc.TipAccent = pEdge;
+            bool showCycle = snap.Cycle is { Steps.Length: > 0 };
+            cycleLabel.Visible = showCycle;
+            if (showCycle && snap.Cycle != null) {
+                var parts = new string[snap.Cycle.Steps.Length];
+                for (int cIdx = 0; cIdx < snap.Cycle.Steps.Length; cIdx++)
+                    parts[cIdx] = cIdx == snap.Cycle.CurrentIndex ? $"[{snap.Cycle.Steps[cIdx]}]" : snap.Cycle.Steps[cIdx];
+                HudStyle.SetText(cycleLabel, (ko ? "순환: " : "Cycle: ") + string.Join(" → ", parts));
             }
 
-            // 4) Next-turn forecast with official intent icons
-            var nextMoves = snap.Next ?? Array.Empty<EnemyMoveSummary>();
-            bool hasNext = nextMoves.Length > 0;
-            card.NextSep.Visible = hasNext;
-            card.NextBox.Visible = hasNext;
-            if (hasNext) {
-                HudStyle.SetText(card.NextHeading,
-                    snap.HistoryGap
-                        ? (ko ? "다음 턴 후보" : "Next candidates")
-                        : nextMoves.Length == 1 && nextMoves[0].ConditionEn == null
-                            ? (ko ? "다음 턴 (확정)" : "Next turn (100%)")
-                            : (ko ? "다음 턴 예상" : "Next turn"));
+            expandedLabel.Visible = altHeld && exp.Length > 0;
+            if (expandedLabel.Visible)
+                HudStyle.SetText(expandedLabel, string.Join("\n", exp));
 
-                int shownNext = Math.Min(nextMoves.Length, showFullDetails ? 3 : 2);
-                while (card.NextRows.Count < shownNext) {
-                    var nr = new NextMoveRow();
-                    int micro = Math.Max(10, fontSize - 3);
-                    nr.ProbTag.AddThemeFontSizeOverride("font_size", micro);
-                    nr.DetailText.AddThemeFontSizeOverride("font_size", micro);
-                    card.NextBox.AddChild(nr.Row);
-                    card.NextBox.MoveChild(nr.Row, card.NextBox.GetChildCount() - 3); // Keep Cycle & Expanded at bottom
-                    card.NextRows.Add(nr);
-                }
-                for (int nIdx = 0; nIdx < card.NextRows.Count; nIdx++) {
-                    var nr = card.NextRows[nIdx];
-                    nr.Row.Visible = nIdx < shownNext;
-                    if (!nr.Row.Visible) continue;
-                    var nm = nextMoves[nIdx];
-                    string tag = nm.ConditionEn != null
-                        ? (ko ? nm.ConditionKo! : nm.ConditionEn!)
-                        : nm.Prob is int prob ? $"{prob}%" : (ko ? "후보" : "?");
-                    HudStyle.SetText(nr.ProbTag, tag);
-                    nr.ProbTag.AddThemeColorOverride("font_color", nm.Prob >= 75 ? HudStyle.Gold.Lightened(.12f) : HudStyle.Muted);
-
-                    var nGlyphs = nm.Intents ?? Array.Empty<EnemyIntentGlyph>();
-                    SyncGlyphList(nr.IconsBox, nr.Glyphs, nGlyphs, iconSize: 16, Math.Max(10, fontSize - 3));
-
-                    string detailStr = nm.Details.Length > 0
-                        ? string.Join(", ", nm.Details.Take(2))
-                        : string.Join("+", nGlyphs.Where(g => g.Type != IntentType.Attack).Select(g => ko ? MonsterPatternReader.IntentLabel(g.Type, g.CardCount).Ko : MonsterPatternReader.IntentLabel(g.Type, g.CardCount).En));
-                    string rule = ko ? (nm.RuleKo ?? "") : (nm.RuleEn ?? "");
-                    if (rule.Length > 0) detailStr = detailStr.Length > 0 ? $"{detailStr} ({rule})" : $"({rule})";
-                    nr.DetailText.Visible = detailStr.Length > 0;
-                    if (nr.DetailText.Visible) HudStyle.SetText(nr.DetailText, detailStr);
-                }
-
-                // Cycle summary when deterministic
-                bool showCycle = snap.Cycle is { Steps.Length: > 0 } && (showFullDetails || nextMoves.Length == 1);
-                card.CycleLabel.Visible = showCycle;
-                if (showCycle && snap.Cycle != null) {
-                    var parts = new string[snap.Cycle.Steps.Length];
-                    for (int cIdx = 0; cIdx < snap.Cycle.Steps.Length; cIdx++)
-                        parts[cIdx] = cIdx == snap.Cycle.CurrentIndex ? $"[{snap.Cycle.Steps[cIdx]}]" : snap.Cycle.Steps[cIdx];
-                    HudStyle.SetText(card.CycleLabel, (ko ? "순환: " : "Cycle: ") + string.Join(" → ", parts));
-                }
-
-                // Full pattern tree on click/pin or Alt+hover
-                var exp = ko ? snap.ExpandedLinesKo : snap.ExpandedLinesEn;
-                card.ExpandedLabel.Visible = showExpandedTree && exp.Length > 0;
-                if (card.ExpandedLabel.Visible)
-                    HudStyle.SetText(card.ExpandedLabel, string.Join("\n", exp));
-            }
+            altHintLabel.Visible = !altHeld && exp.Length > 0;
+            if (altHintLabel.Visible)
+                HudStyle.SetText(altHintLabel, ko ? "Alt 키 유지: 전체 패턴 보기" : "Hold Alt: full pattern tree");
         }
     }
 
@@ -704,30 +557,28 @@ internal sealed class EnemyIntelPanel : IDisposable {
         _ => (EffectBgNeutral, HudStyle.StsRim, HudStyle.Ink)
     };
 
-    public float Layout(float x, float topY, float width, float maxTotalHeight) {
-        if (!Root.Visible) return 0f;
-        headerRow.CustomMinimumSize = new Vector2(width, 0);
-        float headerH = headerRow.GetCombinedMinimumSize().Y + 5f;
-        if (Collapsed) {
-            scroll.Visible = false;
-            scroll.CustomMinimumSize = Vector2.Zero;
-            scroll.MouseFilter = Control.MouseFilterEnum.Ignore;
-            Root.Position = new Vector2(x, topY);
-            Root.Size = new Vector2(width, headerH);
-            return headerH;
-        }
-        scroll.Visible = true;
-        list.CustomMinimumSize = new Vector2(width - 6f, 0);
-        float natural = list.GetCombinedMinimumSize().Y + 4f;
-        float maxScroll = Math.Max(64f, maxTotalHeight - headerH);
-        float scrollH = Math.Min(natural, maxScroll);
-        scroll.CustomMinimumSize = new Vector2(width, scrollH);
-        scroll.MouseFilter = natural > maxScroll ? Control.MouseFilterEnum.Stop : Control.MouseFilterEnum.Ignore;
+    public void SetSlot(float x, float topY, float width, float maxTotalHeight) {
+        slotX = x;
+        slotTopY = topY;
+        slotWidth = Math.Max(200f, width);
+        slotMaxHeight = Math.Max(120f, maxTotalHeight);
+        hasSlot = true;
+        ApplyBounds();
+    }
 
-        float totalH = headerH + scrollH;
-        Root.Position = new Vector2(x, topY);
-        Root.Size = new Vector2(width, totalH);
-        return totalH;
+    private void ApplyBounds() {
+        if (!Root.Visible) return;
+        float innerW = Math.Max(160f, slotWidth - 20f);
+        if (Math.Abs(content.CustomMinimumSize.X - innerW) > 0.5f)
+            content.CustomMinimumSize = new Vector2(innerW, 0f);
+        if (Math.Abs(Root.CustomMinimumSize.X - slotWidth) > 0.5f)
+            Root.CustomMinimumSize = new Vector2(slotWidth, 0f);
+        float naturalH = Root.GetCombinedMinimumSize().Y;
+        float clampedH = Math.Min(Math.Max(64f, naturalH), slotMaxHeight);
+        var targetPos = new Vector2(slotX, slotTopY);
+        var targetSize = new Vector2(slotWidth, clampedH);
+        if ((Root.Position - targetPos).LengthSquared() > 0.25f) Root.Position = targetPos;
+        if ((Root.Size - targetSize).LengthSquared() > 0.25f) Root.Size = targetSize;
     }
 
     public void Dispose() {

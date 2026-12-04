@@ -1927,8 +1927,10 @@ internal sealed class CombatPartyBar : IDisposable {
             return;
         }
 
-        float maxWidth = Math.Max(340f, rightX - leftX);
-        float desiredWidth = Math.Clamp(maxWidth * 0.64f, 400f, Math.Min(540f, maxWidth));
+        float maxWidth = Math.Max(260f, rightX - leftX);
+        float upperWidth = Math.Min(540f, maxWidth);
+        float lowerWidth = Math.Min(400f, upperWidth);
+        float desiredWidth = Math.Clamp(maxWidth * 0.64f, lowerWidth, upperWidth);
         rosterPanel.Size = new Vector2(desiredWidth, 0);
         var minSize = rosterPanel.GetCombinedMinimumSize();
         float width = Math.Min(maxWidth, Math.Max(desiredWidth, minSize.X));
@@ -1947,8 +1949,12 @@ internal sealed class CombatPartyBar : IDisposable {
         modalBackdrop.Position = Vector2.Zero;
         modalBackdrop.Size = viewport;
 
-        float modalW = Math.Clamp(viewport.X * 0.88f, Math.Min(780f, viewport.X - 28f), Math.Min(1560f, viewport.X - 40f));
-        float modalH = Math.Clamp(viewport.Y * 0.86f, Math.Min(520f, viewport.Y - 28f), Math.Min(920f, viewport.Y - 40f));
+        float maxModalW = Math.Max(320f, Math.Min(1560f, viewport.X - 40f));
+        float minModalW = Math.Min(780f, maxModalW);
+        float modalW = Math.Clamp(viewport.X * 0.88f, minModalW, maxModalW);
+        float maxModalH = Math.Max(280f, Math.Min(920f, viewport.Y - 40f));
+        float minModalH = Math.Min(520f, maxModalH);
+        float modalH = Math.Clamp(viewport.Y * 0.86f, minModalH, maxModalH);
         float innerW = modalW - 40f;
 
         float leftW = Math.Clamp(innerW * 0.28f, 230f, 380f);

@@ -614,7 +614,7 @@ internal sealed class CombatDockView : IDisposable {
         HoverPreview = new CardHoverPreview(Root);
         InfoTooltip = new InfoHoverTooltip(Root);
         PartyBar = new CombatPartyBar(Root, HoverPreview, InfoTooltip);
-        EnemyIntel = new EnemyIntelPanel(Root, InfoTooltip, Place);
+        EnemyIntel = new EnemyIntelPanel(Root);
 
         // Soft horizontal edge fades so the dungeon remains visible in empty space
         scrim.Draw += () => {
@@ -1311,32 +1311,27 @@ internal sealed class CombatDockView : IDisposable {
         float centerRight = rightX - 14f;
         PartyBar.Place(topY, centerLeft, centerRight, size.Y - bottomMargin);
 
-        // 4. Right column split:
-        //    - Top-right: Enemy Intent & Buff/Debuff Intel Panel (fills previously empty top-right space!)
-        //    - Bottom-right: Discard Pile tracker anchored cleanly above End Turn / Exhaust controls
+        // 4. Right column:
+        //    - Bottom-right: Discard Pile tracker anchored cleanly above End Turn / Exhaust controls (never pushed down!)
+        //    - Top-right: Hover-only Enemy Intent & Buff/Debuff Intel card (appears only when hovering an enemy on screen)
         float rightTopY = topY;
         float rightBottomY = MeasureRightBottomLimit(size, rightX, size.X);
-        float rightAvailable = Math.Max(120f, rightBottomY - rightTopY);
+        float rightAvailable = Math.Max(64f, rightBottomY - rightTopY);
         float discardHeaderH = discardTracker.HeaderRow.GetCombinedMinimumSize().Y + 10f;
-
-        float intelReserve = EnemyIntel.Visible
-            ? (EnemyIntel.Collapsed ? 32f : Math.Clamp(rightAvailable * (discardTracker.Collapsed ? 0.90f : 0.56f), 110f, rightAvailable - discardHeaderH - 12f))
-            : 0f;
-        float intelH = EnemyIntel.Visible ? EnemyIntel.Layout(rightX, rightTopY, rightWidth, Math.Max(32f, intelReserve)) : 0f;
-
-        float discardTopLimit = EnemyIntel.Visible ? rightTopY + intelH + 10f : rightTopY;
-        float discardAvailable = Math.Max(48f, rightBottomY - discardTopLimit);
-        float maxDiscardScroll = Math.Max(36f, discardAvailable - discardHeaderH);
+        float maxDiscardScroll = Math.Max(0f, rightAvailable - discardHeaderH);
         discardTracker.LayoutScroll(rightWidth, maxDiscardScroll);
 
         discardCluster.Size = new Vector2(rightWidth, 0);
-        float discardHeight = discardCluster.GetCombinedMinimumSize().Y;
+        float discardHeight = Math.Min(rightAvailable, discardCluster.GetCombinedMinimumSize().Y);
         discardCluster.Size = new Vector2(rightWidth, discardHeight);
-        float discardY = Math.Max(discardTopLimit, rightBottomY - discardHeight);
+        float discardY = Math.Max(rightTopY, rightBottomY - discardHeight);
         discardCluster.Position = new Vector2(rightX, discardY);
 
+        float intelMaxH = Math.Max(140f, Math.Min(rightAvailable, Math.Max(discardY - rightTopY - 8f, Math.Min(rightAvailable, 440f))));
+        EnemyIntel.SetSlot(rightX, rightTopY, rightWidth, intelMaxH);
+
         float rightScrimW = rightWidth + rightMargin + 34f;
-        float rightScrimTop = EnemyIntel.Visible ? Math.Max(topY - 4f, rightTopY - 4f) : Math.Max(topY - 4f, discardY - 8f);
+        float rightScrimTop = Math.Max(topY - 4f, discardY - 8f);
         float rightScrimBottom = Math.Min(rightBottomY + 8f, discardY + discardHeight + 8f);
         rightScrim.Position = new Vector2(size.X - rightScrimW, rightScrimTop);
         rightScrim.Size = new Vector2(rightScrimW, Math.Max(32f, rightScrimBottom - rightScrimTop));

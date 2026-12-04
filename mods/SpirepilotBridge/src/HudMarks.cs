@@ -167,23 +167,48 @@ internal sealed class HudMarks {
         return null;
     }
 
-    // Zero-hook combat enemy hover check (covers enemy hitbox, intent area above it, and threat micro-badge).
+    // Zero-hook combat enemy hover check (covers threat micro-badge, creature hitbox, and intent area above it).
+    // When multiple enemies stand close together, prefers exact badge/hitbox hits and picks the closest center.
     public (Control Anchor, string EnemyId)? FindCombatEnemyHover(Vector2 mousePos) {
         if (screen != "combat" || marks.Count == 0 || IsDraggingCard()) return null;
+
+        (Control Anchor, string EnemyId)? best = null;
+        int bestTier = int.MaxValue;
+        float bestDistSq = float.MaxValue;
+
         foreach (var b in enemyThreatBadges) {
-            if (b.Rect.Grow(4f).HasPoint(mousePos)) {
-                var m = marks.FirstOrDefault(x => x.Note == "ENEMY_PATTERN" && x.Row == b.EnemyId && x.Node != null);
-                if (m?.Node != null) return (m.Node, b.EnemyId);
+            if (!b.Rect.Grow(4f).HasPoint(mousePos)) continue;
+            var m = marks.FirstOrDefault(x => x.Note == "ENEMY_PATTERN" && x.Row == b.EnemyId && x.Node != null);
+            if (m?.Node == null) continue;
+            float d2 = b.Rect.GetCenter().DistanceSquaredTo(mousePos);
+            if (0 < bestTier || (bestTier == 0 && d2 < bestDistSq)) {
+                bestTier = 0;
+                bestDistSq = d2;
+                best = (m.Node, b.EnemyId);
             }
         }
+        if (best != null) return best;
+
         foreach (var mark in marks) {
             if (mark.Note != "ENEMY_PATTERN" || mark.Node == null || string.IsNullOrEmpty(mark.Row)) continue;
             var hit = Bounds(mark.Node);
             if (hit is not Rect2 h) continue;
-            var expanded = new Rect2(h.Position.X - 6f, h.Position.Y - 40f, h.Size.X + 12f, h.Size.Y + 46f);
-            if (expanded.HasPoint(mousePos)) return (mark.Node, mark.Row!);
+            int tier;
+            if (h.HasPoint(mousePos)) {
+                tier = 1;
+            } else {
+                var expanded = new Rect2(h.Position.X - 6f, h.Position.Y - 40f, h.Size.X + 12f, h.Size.Y + 46f);
+                if (!expanded.HasPoint(mousePos)) continue;
+                tier = 2;
+            }
+            float d2 = h.GetCenter().DistanceSquaredTo(mousePos);
+            if (tier < bestTier || (tier == bestTier && d2 < bestDistSq)) {
+                bestTier = tier;
+                bestDistSq = d2;
+                best = (mark.Node, mark.Row!);
+            }
         }
-        return null;
+        return best;
     }
 
     private static void AddRect(ref HashCode hash, Rect2? rect) {

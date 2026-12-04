@@ -742,7 +742,7 @@ internal sealed class RunHud {
         dock.ReserveEnergyHeight(hider.ResourceGroupSize.Y);
         dock.Marks.Set("combat", marks, obstacles, font + 1, emptyNodes, null, null, false);
         dock.Marks.SetAllyHighlight(dock.PartyBar.HoveredCreatureControl, dock.PartyBar.HoveredAllyName);
-        dock.Marks.SetEnemyHighlight(dock.EnemyIntel.HoveredEnemyHitbox);
+        dock.Marks.SetEnemyHighlight(null);
         dock.Marks.Layout(dock.PanelRect, dock.DrawerRect, dock.DrawerOpen);
         SyncCombatEnemyHover(dock);
     }
@@ -774,48 +774,21 @@ internal sealed class RunHud {
     }
 
     private void SyncCombatEnemyHover(CombatDockView dock) {
-        if (dock.DrawerOpen || dock.PartyBar.PopoverOpen) {
-            dock.EnemyIntel.SetExternalHoveredEnemy(null);
-            if (lastEnemyTipKey != null) { dock.InfoTooltip.Hide(EnemyPatternTooltipKey); lastEnemyTipKey = null; }
-            return;
-        }
-        if (dock.InfoTooltip.IsOwnedByOther(EnemyPatternTooltipKey)) {
-            lastEnemyTipKey = null;
-            return;
-        }
-        var mouse = dock.Root.GetViewport().GetMousePosition();
-        if (dock.PanelRect.HasPoint(mouse) || (dock.PartyBar.Visible && dock.PartyBar.Rect.HasPoint(mouse))
-            || (dock.EnemyIntel.Visible && dock.EnemyIntel.Rect.HasPoint(mouse))) {
-            dock.EnemyIntel.SetExternalHoveredEnemy(null);
-            if (lastEnemyTipKey != null) { dock.InfoTooltip.Hide(EnemyPatternTooltipKey); lastEnemyTipKey = null; }
-            return;
-        }
-        var hovered = dock.Marks.FindCombatEnemyHover(mouse);
-        dock.EnemyIntel.SetExternalHoveredEnemy(hovered?.EnemyId);
-
-        // When the top-right EnemyIntelPanel is visible and expanded, it already highlights & expands the hovered enemy
-        // without blocking the center battlefield. Fall back to floating tooltip only when EnemyIntelPanel is collapsed.
-        if (dock.EnemyIntel.Visible && !dock.EnemyIntel.Collapsed) {
-            if (lastEnemyTipKey != null) { dock.InfoTooltip.Hide(EnemyPatternTooltipKey); lastEnemyTipKey = null; }
-            return;
-        }
-        if (hovered is { } h && MonsterPatternReader.GetLive(h.EnemyId) is { } snap) {
-            bool expanded = Godot.Input.IsKeyPressed(Key.Alt);
-            string badge = combatKo ? snap.CurrentMoveKo : snap.CurrentMoveEn;
-            string body = MonsterPatternReader.FormatTooltipBody(snap, combatKo, expanded);
-            string tipKey = $"{snap.EnemyId}|{badge}|{body}";
-            if (tipKey != lastEnemyTipKey) {
-                lastEnemyTipKey = tipKey;
-                Color accent = snap.NextGuaranteedAttack && snap.NextMaxDamage >= 16
-                    ? HudStyle.Danger
-                    : snap.NextNoAttack ? HudStyle.Skill : HudStyle.Gold;
-                var intentIcon = snap.CurrentIntents is { Length: > 0 } ci ? ci[0].Icon : null;
-                dock.InfoTooltip.Show(EnemyPatternTooltipKey, intentIcon, snap.EnemyName, badge, body, accent, h.Anchor, rightOfDock: false, preferLeft: true);
-            }
-        } else if (lastEnemyTipKey != null) {
+        if (lastEnemyTipKey != null) {
             dock.InfoTooltip.Hide(EnemyPatternTooltipKey);
             lastEnemyTipKey = null;
         }
+        if (dock.DrawerOpen || dock.PartyBar.PopoverOpen) {
+            dock.EnemyIntel.SetHoveredEnemy(null);
+            return;
+        }
+        var mouse = dock.Root.GetViewport().GetMousePosition();
+        if (dock.PanelRect.HasPoint(mouse) || (dock.PartyBar.Visible && dock.PartyBar.Rect.HasPoint(mouse))) {
+            dock.EnemyIntel.SetHoveredEnemy(null);
+            return;
+        }
+        var hovered = dock.Marks.FindCombatEnemyHover(mouse);
+        dock.EnemyIntel.SetHoveredEnemy(hovered?.EnemyId);
     }
 
     public void RefreshGeometry() {
@@ -824,6 +797,7 @@ internal sealed class RunHud {
                 dock.Root.Hide();
                 dock.HoverPreview.Hide();
                 dock.InfoTooltip.Hide();
+                dock.EnemyIntel.SetHoveredEnemy(null);
                 lastEnemyTipKey = null;
                 dock.PartyBar.ClosePopover();
                 dock.PartyBar.ClearHighlight();
@@ -839,7 +813,7 @@ internal sealed class RunHud {
             SyncCombatEnemyHover(dock);
             dock.InfoTooltip.RefreshPosition();
             dock.Marks.SetAllyHighlight(dock.PartyBar.HoveredCreatureControl, dock.PartyBar.HoveredAllyName);
-            dock.Marks.SetEnemyHighlight(dock.EnemyIntel.HoveredEnemyHitbox);
+            dock.Marks.SetEnemyHighlight(null);
             dock.Marks.Layout(dock.PanelRect, dock.DrawerRect, dock.DrawerOpen);
             return;
         }
