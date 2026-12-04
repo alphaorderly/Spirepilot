@@ -49,19 +49,6 @@ internal static class ChoiceReaders {
             }
         } else if (screen.GetType().Name == "NRewardsScreen") {
             foreach (var button in scene.Visible<NRewardButton>("NRewardButton", screen)) {
-                // Relics and potions are claimed rather than chosen: rows for statistics only.
-                Fields? claimed = button.Reward switch {
-                    RelicReward { Relic: { } relic } => RunReader.Relic(relic),
-                    PotionReward { Potion: { } potion } => RunReader.Potion(potion),
-                    _ => null
-                };
-                if (claimed != null) {
-                    claimed["info"] = true;
-                    claimed["enabled"] = button.IsEnabled;
-                    HudBindings.Anchor(claimed, button);
-                    options.Add(claimed);
-                    continue;
-                }
                 if (button.Reward is not SpecialCardReward reward || SpecialCard?.GetValue(reward) is not CardModel card) continue;
                 var row = RunReader.Card(card, PileType.None);
                 HudBindings.Artwork(row, () => card.Portrait);

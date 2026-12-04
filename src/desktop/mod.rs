@@ -8,7 +8,10 @@ mod reward;
 mod style_kit;
 mod theme;
 
-use crate::{bridge::BridgeFeed, coach::Coach};
+use crate::{
+    bridge::BridgeFeed,
+    coach::{AutoMode, Coach},
+};
 use art_cache::ArtCache;
 use controls::{Command, Controls};
 use eframe::egui::{
@@ -495,7 +498,32 @@ impl Desktop {
                     }
                 }
                 ui.add_space(6.0);
+                // Quick switch between automatic and manual briefings without opening settings.
+                let mode = self.coach.settings.combat_auto_mode;
+                let label = match mode {
+                    AutoMode::Always => tr(en, "⟳ 자동", "⟳ Auto"),
+                    AutoMode::Danger => tr(en, "⟳ 위험 시 자동", "⟳ Auto on danger"),
+                    AutoMode::Manual => tr(en, "✋ 수동", "✋ Manual"),
+                    AutoMode::Off => tr(en, "AI 끔", "AI off"),
+                };
+                let next = match mode {
+                    AutoMode::Always | AutoMode::Danger => AutoMode::Manual,
+                    AutoMode::Manual | AutoMode::Off => AutoMode::Always,
+                };
+                if style_kit::ui_tab_button(ui, label, mode.automatic())
+                    .on_hover_text(tr(en, "클릭해서 자동/수동 전환", "Click to switch automatic/manual"))
+                    .clicked()
+                {
+                    match self.coach.set_combat_auto_mode(next) {
+                        Ok(()) => self.prefs.draft.combat_auto_mode = next,
+                        Err(e) => self.coach.status = e,
+                    }
+                }
+                if self.coach.strategy_pending() {
+                    ui.label(RichText::new(tr(en, "🧠 전투 전략 수립 중…", "🧠 Planning the combat…")).color(MUTED));
+                }
                 match &self.coach.live_state {
+                    LiveState::Idle if mode == AutoMode::Off => {}
                     LiveState::Waiting => {
                         ui.label(tr(en, "AI 브리핑 분석 중…", "Analyzing turn…"));
                         if ui.button(tr(en, "✕ 취소", "✕ Cancel")).clicked() {
@@ -638,9 +666,13 @@ impl eframe::App for Desktop {
                 *prefs = Some(self.hud_client.display_settings(&self.coach.settings));
             }
             let reply = self.live.frame.as_deref().filter(|f| hud::integrated(f)).map(|frame| {
-                self.hud_client.reply(
-                    frame, &self.coach.settings, &self.coach.live_state, self.coach.advice.as_ref(),
+                self.hud_client.reply_with_route(
+                    frame,
+                    &self.coach.settings,
+                    &self.coach.live_state,
+                    self.coach.advice.as_ref(),
                     self.hidden_revision == Some(self.coach.scene_revision()),
+                    self.selected_route.as_deref(),
                 )
             });
             if let Ok(mut slot) = self.watch.hud.lock() {

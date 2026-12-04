@@ -8,7 +8,9 @@ use super::{
     },
     theme::{screen_name, tr},
 };
-use crate::coach::{map_entry_label, Advice, OptionInsight};
+use crate::coach::{
+    map_entry_label_in_context, Advice, OptionInsight, Route, RouteStats,
+};
 use serde_json::{json, Value};
 
 fn choice_metrics(ins: &OptionInsight, screen: &str, en: bool) -> String {
@@ -72,14 +74,16 @@ fn compact_delta(value: f64) -> String {
 fn compact_badge(ins: &OptionInsight, screen: &str, en: bool) -> String {
     let enough = |n: Option<i64>| n.is_none_or(|n| n >= MIN_BADGE_SAMPLE);
     let tier = ins.badge_tier();
+    if screen == "shop" {
+        let mut parts: Vec<String> = tier.into_iter().collect();
+        if let Some(rate) = ins.pick_or_buy_rate.filter(|_| enough(ins.sample)) {
+            parts.push(format!("{} {}", tr(en, "구매", "Buy"), format_pct(rate)));
+        }
+        return parts.join(" · ");
+    }
     let mut rates = Vec::new();
     if let Some(rate) = ins.pick_or_buy_rate.filter(|_| enough(ins.sample)) {
-        let label = if screen == "shop" {
-            tr(en, "구매", "Buy")
-        } else {
-            tr(en, "선택", "Pick")
-        };
-        rates.push(format!("{label} {}", format_pct(rate)));
+        rates.push(format!("{} {}", tr(en, "선택", "Pick"), format_pct(rate)));
     }
     if enough(ins.lift_sample.or(ins.sample)) {
         match (ins.win_rate, ins.lift) {
@@ -198,6 +202,88 @@ fn evidence_notes(advice: &Advice, screen: &str, en: bool) -> Vec<String> {
     notes
 }
 
+fn map_route_badge(stats: &RouteStats, en: bool) -> String {
+    let mut parts = Vec::new();
+    if en {
+        parts.push(format!("E{}", stats.elites));
+        parts.push(format!("R{}", stats.rests));
+        if stats.shops > 0 {
+            parts.push(format!("S{}", stats.shops));
+        }
+        if stats.quests > 0 {
+            parts.push(format!("Q{}", stats.quests));
+        }
+        if stats.uses_boots {
+            parts.push("Boots".into());
+        }
+    } else {
+        parts.push(format!("엘{}", stats.elites));
+        parts.push(format!("휴{}", stats.rests));
+        if stats.shops > 0 {
+            parts.push(format!("상{}", stats.shops));
+        }
+        if stats.quests > 0 {
+            parts.push(format!("퀘{}", stats.quests));
+        }
+        if stats.uses_boots {
+            parts.push("날개".into());
+        }
+    }
+    parts.join(" · ")
+}
+
+fn map_route_summary_line(stats: &RouteStats, en: bool) -> String {
+    let mut parts = Vec::new();
+    if en {
+        parts.push(format!("Elites {}", stats.elites));
+        parts.push(format!("Rests {}", stats.rests));
+        parts.push(format!("Shops {}", stats.shops));
+        parts.push(format!("Fights {}", stats.fights));
+        if stats.unknowns > 0 {
+            parts.push(format!("? {}", stats.unknowns));
+        }
+        if stats.quests > 0 {
+            parts.push(format!("Quests {}", stats.quests));
+        }
+        if stats.max_no_rest_combats > 0 {
+            match stats.max_no_rest_est_damage {
+                Some(dmg) => parts.push(format!(
+                    "Max stretch {} ({dmg:.0} dmg)",
+                    stats.max_no_rest_combats
+                )),
+                None => parts.push(format!("Max stretch {}", stats.max_no_rest_combats)),
+            }
+        }
+        if stats.uses_boots {
+            parts.push("Uses Winged Boots".into());
+        }
+    } else {
+        parts.push(format!("엘리트 {}", stats.elites));
+        parts.push(format!("휴식 {}", stats.rests));
+        parts.push(format!("상점 {}", stats.shops));
+        parts.push(format!("전투 {}", stats.fights));
+        if stats.unknowns > 0 {
+            parts.push(format!("물음표 {}", stats.unknowns));
+        }
+        if stats.quests > 0 {
+            parts.push(format!("퀘스트 {}", stats.quests));
+        }
+        if stats.max_no_rest_combats > 0 {
+            match stats.max_no_rest_est_damage {
+                Some(dmg) => parts.push(format!(
+                    "무휴식 최대 {}전투 (예상 피해 {dmg:.0})",
+                    stats.max_no_rest_combats
+                )),
+                None => parts.push(format!("무휴식 최대 {}전투", stats.max_no_rest_combats)),
+            }
+        }
+        if stats.uses_boots {
+            parts.push("날개 장화 사용".into());
+        }
+    }
+    parts.join(" · ")
+}
+
 fn option_data(ins: &OptionInsight, screen: &str, selected: bool, en: bool) -> Value {
     let key = &ins.key;
     let metrics = choice_metrics(ins, screen, en);
@@ -227,6 +313,7 @@ fn option_data(ins: &OptionInsight, screen: &str, selected: bool, en: bool) -> V
     ]);
     let mut entry = json!({"key":key, "badge":badge, "selected":selected,
         "metrics":metrics, "condition":ins.better_when,
+        "reason": (!ins.summary.is_empty()).then_some(ins.summary.as_str()),
         "facts":details.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")});
     if screen == "reward" {
         let mut stats = Vec::new();
@@ -259,8 +346,40 @@ fn option_data(ins: &OptionInsight, screen: &str, selected: bool, en: bool) -> V
         entry["tier"] = json!(ins.badge_tier());
         entry["tierDetails"] = json!(tier_details);
         entry["reason"] = json!(ins.summary);
+    } else if screen == "shop" {
+        entry["tier"] = json!(ins.badge_tier());
     }
     entry
+}
+
+fn map_option_data(
+    key: &str,
+    ins: Option<&OptionInsight>,
+    route: Option<&Route>,
+    selected: bool,
+    en: bool,
+) -> Option<Value> {
+    if ins.is_none() && route.is_none() {
+        return None;
+    }
+    let mut entry = match ins {
+        Some(i) => option_data(i, "map", selected, en),
+        None => json!({
+            "key": key,
+            "badge": "",
+            "selected": selected,
+            "metrics": "",
+            "condition": Value::Null,
+            "reason": Value::Null,
+            "facts": "",
+        }),
+    };
+    if let Some(r) = route {
+        // Show compact route-level counts on map node badges instead of duplicate single-room act averages.
+        entry["badge"] = json!(map_route_badge(&r.stats, en));
+        entry["routeSummary"] = json!(map_route_summary_line(&r.stats, en));
+    }
+    Some(entry)
 }
 
 pub(super) fn presentation(state: &Value, advice: &Advice, en: bool) -> Value {
@@ -314,7 +433,7 @@ pub(super) fn presentation(state: &Value, advice: &Advice, en: bool) -> Value {
         step.label.clone()
     } else if let Some(opt) = selected_option {
         if screen == "map" {
-            map_entry_label(opt, en)
+            map_entry_label_in_context(opt, options, en)
         } else {
             option_name(opt).to_owned()
         }
@@ -328,8 +447,12 @@ pub(super) fn presentation(state: &Value, advice: &Advice, en: bool) -> Value {
         .iter()
         .filter_map(|option| {
             let key = option_key(option);
-            let ins = advice.insights.iter().find(|i| i.key == key)?;
-            Some(option_data(ins, screen, selected == Some(key), en))
+            let ins = advice.insights.iter().find(|i| i.key == key);
+            if screen == "map" {
+                let route = advice.routes.iter().find(|r| r.option_key == key);
+                return map_option_data(key, ins, route, selected == Some(key), en);
+            }
+            Some(option_data(ins?, screen, selected == Some(key), en))
         })
         .collect();
     let routes: Vec<_> = advice
@@ -337,7 +460,7 @@ pub(super) fn presentation(state: &Value, advice: &Advice, en: bool) -> Value {
         .iter()
         .map(|r| {
             json!({
-                "key":r.option_key, "name":r.name, "nodes":r.nodes,
+                "key":r.option_key, "name":r.name, "nodes":r.nodes, "stats":r.stats,
                 "reason":advice.insights.iter().find(|i| i.key == r.option_key).map(|i| &i.summary)
             })
         })
@@ -426,7 +549,12 @@ mod tests {
             hint: Some("제거 후보 타격".into()),
             ..Default::default()
         };
-        assert_eq!(option_data(&removal, "shop", false, false)["badge"], "제거 후보 타격");
+        let removal_opt = option_data(&removal, "shop", false, false);
+        assert_eq!(removal_opt["badge"], "");
+        assert!(removal_opt["metrics"]
+            .as_str()
+            .unwrap()
+            .contains("제거 후보 타격"));
         let card = OptionInsight {
             key: "reward:0:A".into(),
             tier: Some("D".into()),
@@ -440,10 +568,55 @@ mod tests {
         let option = option_data(&card, "reward", true, false);
         assert_eq!(option["badge"], "D · 선택 18% · 승 36% (+2.3)");
         assert_eq!(option["condition"], "Needs strength.");
-        assert_eq!(
-            option_data(&card, "shop", false, false)["badge"],
-            "D · 구매 18% · 승 36% (+2.3)"
-        );
+        let shop_card = option_data(&card, "shop", false, false);
+        assert_eq!(shop_card["badge"], "D · 구매 18%");
+        assert_eq!(shop_card["tier"], "D");
+        assert!(shop_card["metrics"]
+            .as_str()
+            .unwrap()
+            .contains("관측 승률 36.2%"));
+    }
+
+    #[test]
+    fn shop_badges_show_only_tier_and_buy_rate_while_keeping_full_details() {
+        let card = OptionInsight {
+            key: "shop:0:OFFERING".into(),
+            tier: Some("S".into()),
+            pick_or_buy_rate: Some(41.5),
+            win_rate: Some(58.2),
+            lift: Some(6.4),
+            sample: Some(1200),
+            lift_sample: Some(900),
+            ..Default::default()
+        };
+        let ko = option_data(&card, "shop", true, false);
+        assert_eq!(ko["badge"], "S · 구매 41.5%");
+        assert_eq!(ko["tier"], "S");
+        assert!(ko["metrics"].as_str().unwrap().contains("관측 승률 58.2%"));
+        assert!(ko["metrics"].as_str().unwrap().contains("+6.4%p"));
+        assert_eq!(option_data(&card, "shop", true, true)["badge"], "S · Buy 41.5%");
+
+        let relic = OptionInsight {
+            key: "shop:7:BAG_OF_PREP".into(),
+            pick_or_buy_rate: Some(24.0),
+            win_rate: Some(49.0),
+            lift: Some(3.1),
+            sample: Some(500),
+            ..Default::default()
+        };
+        assert_eq!(option_data(&relic, "shop", false, false)["badge"], "구매 24%");
+
+        let low_sample_relic = OptionInsight {
+            sample: Some(10),
+            ..relic
+        };
+        assert_eq!(option_data(&low_sample_relic, "shop", false, false)["badge"], "");
+
+        let tier_only_card = OptionInsight {
+            sample: Some(5),
+            ..card
+        };
+        assert_eq!(option_data(&tier_only_card, "shop", false, false)["badge"], "S");
     }
 
     #[test]
@@ -521,5 +694,66 @@ mod tests {
                 assert_eq!(hud["sources"][0]["value"], "Spire Codex · Pick Coach");
             }
         }
+    }
+
+    #[test]
+    fn map_presentation_populates_option_reason_and_compact_route_badge() {
+        use crate::coach::{Route, RouteStats};
+        let state = json!({"screen":"map","options":[
+            {"key":"0,1","col":0,"row":1,"mapKind":"Monster"},
+            {"key":"4,1","col":4,"row":1,"mapKind":"RestSite","usesBoots":true}
+        ]});
+        let advice = Advice {
+            choice: Some("4,1".into()),
+            detail: "Heal early before elite.".into(),
+            routes: vec![
+                Route {
+                    option_key: "0,1".into(),
+                    name: "전투 → 엘리트 → 보스".into(),
+                    nodes: vec![(0, 1), (0, 2), (2, 3)],
+                    stats: RouteStats {
+                        fights: 1,
+                        elites: 1,
+                        rests: 0,
+                        shops: 0,
+                        max_no_rest_combats: 2,
+                        ..Default::default()
+                    },
+                },
+                Route {
+                    option_key: "4,1".into(),
+                    name: "휴식 → 상점 → 보스".into(),
+                    nodes: vec![(4, 1), (4, 2), (2, 3)],
+                    stats: RouteStats {
+                        rests: 1,
+                        shops: 1,
+                        uses_boots: true,
+                        ..Default::default()
+                    },
+                },
+            ],
+            insights: vec![
+                OptionInsight {
+                    key: "0,1".into(),
+                    summary: "Too risky at low HP.".into(),
+                    ..Default::default()
+                },
+                OptionInsight {
+                    key: "4,1".into(),
+                    summary: "Safe rest and shop.".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let hud = presentation(&state, &advice, false);
+        assert_eq!(hud["title"], "오른쪽 (5열) · 휴식 · 날개 장화");
+        let opts = hud["options"].as_array().unwrap();
+        assert_eq!(opts.len(), 2);
+        assert_eq!(opts[0]["reason"], "Too risky at low HP.");
+        assert_eq!(opts[0]["badge"], "엘1 · 휴0");
+        assert_eq!(opts[1]["reason"], "Safe rest and shop.");
+        assert_eq!(opts[1]["badge"], "엘0 · 휴1 · 상1 · 날개");
+        assert!(opts[1]["routeSummary"].as_str().unwrap().contains("날개 장화 사용"));
     }
 }

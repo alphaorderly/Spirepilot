@@ -19,15 +19,29 @@ internal sealed class HudOption {
     public string? Tier { get; set; }
     public string[] TierDetails { get; set; } = Array.Empty<string>();
     public string? Reason { get; set; }
+    public string? RouteSummary { get; set; }
 }
 internal sealed record HudStat(string Kind, string Label, string Value, double? Percent = null);
+internal sealed class HudRouteStats {
+    public int Fights { get; set; }
+    public int Elites { get; set; }
+    public int Rests { get; set; }
+    public int Shops { get; set; }
+    public int Unknowns { get; set; }
+    public int Quests { get; set; }
+    public int MaxNoRestCombats { get; set; }
+    public double? MaxNoRestEstDamage { get; set; }
+    public bool UsesBoots { get; set; }
+}
 internal sealed class HudRoute {
     public string Key { get; set; } = "";
     public string Name { get; set; } = "";
     public string? Reason { get; set; }
     public int[][] Nodes { get; set; } = Array.Empty<int[]>();
+    public HudRouteStats? Stats { get; set; }
 }
 internal sealed class HudCombatOutcome {
+    public bool Estimated { get; set; }
     public long ExpectedBlock { get; set; }
     public long ExpectedDamageTaken { get; set; }
     public int ExpectedKills { get; set; }
@@ -63,10 +77,13 @@ internal sealed class HudBriefing {
     public HudStep[] OpeningSteps { get; set; } = Array.Empty<HudStep>();
     public int OpeningNext { get; set; }
     public bool OpeningStale { get; set; }
+    public bool NeedsReassessment { get; set; }
     public int DrawnSince { get; set; }
     public string? StaleHint { get; set; }
 }
 internal sealed class HudLiveTactics {
+    public Dictionary<string, string> CardPreviews { get; set; } = new();
+    public HudCombatOutcome? LethalOutcome { get; set; }
     public long IncomingDamage { get; set; }
     public long CurrentBlock { get; set; }
     public long UnblockedIncoming { get; set; }
@@ -80,6 +97,8 @@ internal sealed class HudLiveTactics {
     public bool LethalFound { get; set; }
     public HudStep[] LethalSteps { get; set; } = Array.Empty<HudStep>();
     public string? SafetyWarning { get; set; }
+    public bool Estimated { get; set; }
+    public string[] ExcludedCards { get; set; } = Array.Empty<string>();
 }
 internal sealed class HudPlan {
     public int Next { get; set; }
@@ -124,6 +143,7 @@ internal sealed class HudReply {
     public int Protocol { get; set; }
     public string? Session { get; set; }
     public long Revision { get; set; }
+    public int? CombatState { get; set; }
     public string? Client { get; set; }
     public string? Language { get; set; }
     public string? Position { get; set; }
@@ -133,7 +153,11 @@ internal sealed class HudReply {
     public bool Hidden { get; set; }
     public string? Status { get; set; }
     public string? Choice { get; set; }
+    /// <summary>Creature the highlighted play is aimed at; null for cards that pick no creature.</summary>
     public string? Target { get; set; }
+    /// <summary>The briefing's focus enemy for the turn, independent of the highlighted card.</summary>
+    public string? FocusTarget { get; set; }
+    public string? SelectedRoute { get; set; }
     public string? CombatGuard { get; set; }
     public HudLiveTactics? CombatTactics { get; set; }
     internal DateTime Written;
@@ -231,6 +255,18 @@ internal sealed class HudRevision {
         if (previous != currentNonCombat || previousWasCombat) Value++;
         previous = currentNonCombat;
         previousWasCombat = false;
+    }
+
+    // Turn revisions keep requests alive. This separate stamp prevents rendering last board's answer
+    // during the round trip to the desktop process, including changes within that same turn.
+    public static int CombatState(Fields frame) {
+        var hash = new HashCode();
+        foreach (var key in new[] { "combatTurn", "options", "enemies", "allies" })
+            Add(ref hash, frame.GetValueOrDefault(key));
+        if (frame.GetValueOrDefault("run") is Fields run)
+            foreach (var key in new[] { "hp", "block", "energy", "stars", "powers", "relics", "endTurnBlock" })
+                Add(ref hash, run.GetValueOrDefault(key));
+        return hash.ToHashCode();
     }
 
     private static void Add(ref HashCode hash, object? data) {

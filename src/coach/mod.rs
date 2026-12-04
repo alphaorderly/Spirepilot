@@ -5,14 +5,19 @@ mod map;
 mod remote;
 mod reward;
 mod settings;
+mod strategy;
+mod triggers;
 
-pub(crate) use combat::analyze as analyze_combat;
+pub(crate) fn analyze_combat(frame: &Value, en: bool) -> combat::TacticalAnalysis {
+    combat::analyze(&decision::semantic(frame), en)
+}
 pub(crate) use decision::{plain, screen_name};
-pub(crate) use map::entry_label as map_entry_label;
+pub(crate) use map::entry_label_in_context as map_entry_label_in_context;
 use decision::{items, s, tr};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-pub use settings::{Profile, Settings};
+pub use settings::{AutoMode, Profile, Settings, PROVIDERS};
+pub use strategy::CombatStrategy;
 pub(crate) use settings::atomic_write;
 use std::{
     collections::VecDeque,
@@ -28,11 +33,36 @@ use std::{
 
 const PREFS: &str = "native-settings-v1.json";
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteStats {
+    #[serde(default)]
+    pub fights: u32,
+    #[serde(default)]
+    pub elites: u32,
+    #[serde(default)]
+    pub rests: u32,
+    #[serde(default)]
+    pub shops: u32,
+    #[serde(default)]
+    pub unknowns: u32,
+    #[serde(default)]
+    pub quests: u32,
+    #[serde(default)]
+    pub max_no_rest_combats: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_no_rest_est_damage: Option<f64>,
+    #[serde(default)]
+    pub uses_boots: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Route {
     pub name: String,
     pub option_key: String,
     pub nodes: Vec<(i32, i32)>,
+    #[serde(default)]
+    pub stats: RouteStats,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OptionInsight {
@@ -178,38 +208,46 @@ impl Advice {
         self.routes.iter().find(|route| route.option_key == choice)
     }
 
+    /// Where the recommended play is aimed. It always comes from the entry for the chosen card itself, so a
+    /// card that picks no creature (Defend, AoE, self buffs) has no target. The briefing's strategic focus
+    /// enemy is a separate value: see [`Advice::combat_focus`].
     pub fn combat_target(&self) -> Option<&str> {
+        let choice = self.choice.as_deref()?;
+        let non_empty = |t: &'_ str| !t.is_empty();
         if let Some(plan) = &self.combat_plan {
             if let Some(b) = &plan.briefing {
-                if !b.opening_stale {
-                    if let Some(t) = b
-                        .opening_steps
-                        .get(b.opening_next)
-                        .map(|s| s.target.as_str())
-                        .filter(|t| !t.is_empty())
-                    {
-                        return Some(t);
-                    }
-                }
-                if let Some(choice) = self.choice.as_deref() {
-                    if let Some(t) = b
+                let opening = (!b.opening_stale)
+                    .then(|| b.opening_steps.get(b.opening_next))
+                    .flatten()
+                    .filter(|step| step.key == choice);
+                return match opening {
+                    Some(step) => Some(step.target.as_str()).filter(|t| non_empty(t)),
+                    None => b
                         .card_guides
                         .iter()
                         .find(|g| g.key == choice)
                         .map(|g| g.target.as_str())
-                        .filter(|t| !t.is_empty())
-                    {
-                        return Some(t);
-                    }
-                }
-                if !b.priority_target.is_empty() {
-                    return Some(b.priority_target.as_str());
-                }
+                        .filter(|t| non_empty(t)),
+                };
             }
-            return plan.steps.get(plan.next).map(|s| s.target.as_str()).filter(|t| !t.is_empty());
+            return plan
+                .steps
+                .get(plan.next)
+                .filter(|step| step.key == choice)
+                .map(|step| step.target.as_str())
+                .filter(|t| non_empty(t));
         }
-        let choice = self.choice.as_deref()?;
         self.insights.iter().find(|i| i.key == choice)?.target_id.as_deref()
+    }
+
+    /// The enemy the briefing wants focused this turn, independent of which card is recommended.
+    pub fn combat_focus(&self) -> Option<&str> {
+        self.combat_plan
+            .as_ref()?
+            .briefing
+            .as_ref()
+            .map(|b| b.priority_target.as_str())
+            .filter(|t| !t.is_empty())
     }
     pub fn option_reason(&self, key: &str, name: &str) -> &str {
         let insight = self.insights.iter().find(|i| i.key == key);
@@ -254,22 +292,38 @@ struct LiveJob {
     profile: Option<(Profile, String)>,
     codex_key: Option<String>,
     combat_focus: String,
+    strategy: Option<CombatStrategy>,
+    en: bool,
+}
+struct StrategyJob {
+    rev: u64,
+    key: strategy::StrategyKey,
+    input: Value,
+    profile: Profile,
+    secret: String,
     en: bool,
 }
 enum Event {
     Live(u64, Result<Advice, String>),
+    Strategy(u64, strategy::StrategyKey, Result<CombatStrategy, String>),
     /// Public statistics ahead of the model. `true` when no model reply follows.
     Stats(u64, Option<Advice>, bool),
     Models(u64, Result<Vec<String>, String>),
     Test(u64, Result<(), String>),
     CodexTest(u64, Result<String, String>),
 }
-struct LiveQueue {
-    latest: Arc<Mutex<Option<LiveJob>>>,
+/// Latest-wins hand-off to one worker thread: a newer job replaces one the worker has not started.
+struct JobQueue<T> {
+    latest: Arc<Mutex<Option<T>>>,
     wake: mpsc::SyncSender<()>,
 }
-impl LiveQueue {
-    fn submit(&self, job: LiveJob) -> bool {
+impl<T> JobQueue<T> {
+    fn new() -> (Self, Arc<Mutex<Option<T>>>, mpsc::Receiver<()>) {
+        let (wake, rx) = mpsc::sync_channel::<()>(1);
+        let latest = Arc::new(Mutex::new(None));
+        (Self { wake, latest: latest.clone() }, latest, rx)
+    }
+    fn submit(&self, job: T) -> bool {
         let Ok(mut slot) = self.latest.lock() else {
             return false;
         };
@@ -284,10 +338,8 @@ fn worker(
     rev: Arc<AtomicU64>,
     tx: Sender<Event>,
     connect: impl FnOnce() -> (remote::Codex, Result<remote::Client, String>) + Send + 'static,
-) -> LiveQueue {
-    let (wake, rx) = mpsc::sync_channel::<()>(1);
-    let latest = Arc::new(Mutex::new(None::<LiveJob>));
-    let pending = latest.clone();
+) -> JobQueue<LiveJob> {
+    let (queue, pending, rx) = JobQueue::<LiveJob>::new();
     thread::spawn(move || {
         let (mut codex, client) = connect();
         while rx.recv().is_ok() {
@@ -333,13 +385,42 @@ fn worker(
                 &job.input,
                 &data,
                 &job.combat_focus,
+                job.strategy.as_ref(),
                 job.en,
                 &current,
             );
             let _ = tx.send(Event::Live(job.rev, answer));
         }
     });
-    LiveQueue { wake, latest }
+    queue
+}
+
+/// Second worker for whole-combat strategy, so a slow analysis model never delays turn briefings.
+/// `rev` changes only when the combat or its phase does, not on every board change.
+fn strategy_worker(
+    rev: Arc<AtomicU64>,
+    tx: Sender<Event>,
+    connect: impl FnOnce() -> Result<remote::Client, String> + Send + 'static,
+) -> JobQueue<StrategyJob> {
+    let (queue, pending, rx) = JobQueue::<StrategyJob>::new();
+    thread::spawn(move || {
+        let client = connect();
+        while rx.recv().is_ok() {
+            let Some(job) = pending.lock().ok().and_then(|mut slot| slot.take()) else {
+                continue;
+            };
+            let current = || rev.load(Ordering::Acquire) == job.rev;
+            if !current() {
+                continue;
+            }
+            let answer = match &client {
+                Ok(http) => strategy::request(http, &job.profile, &job.secret, &job.input, job.en, &current),
+                Err(e) => Err(e.clone()),
+            };
+            let _ = tx.send(Event::Strategy(job.rev, job.key, answer));
+        }
+    });
+    queue
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -490,37 +571,41 @@ struct BriefingAnchor {
     combat_id: u64,
     turn: i64,
     base_advice: Advice,
+    request_frame: Value,
+    expected_impacts: Vec<combat::PlayImpact>,
     initial_keys: std::collections::HashSet<String>,
     local_interruptions: u64,
+    /// Enemy intent damage when the briefing was made, to spot boards that became more dangerous.
+    baseline_incoming: i64,
+    had_priority_target: bool,
 }
 
 impl BriefingAnchor {
     fn start(
         frame: &Value,
         advice: &Advice,
-        initial_keys: Option<std::collections::HashSet<String>>,
     ) -> Option<Self> {
-        if advice
-            .combat_plan
-            .as_ref()
-            .and_then(|p| p.briefing.as_ref())
-            .is_none()
-        {
-            return None;
-        }
+        let plan = advice.combat_plan.as_ref()?;
+        let briefing = plan.briefing.as_ref()?;
         let session = s(frame, "session");
         let combat_id = frame["combatTurn"]["combatId"].as_u64()?;
         let turn = decision::number(&frame["run"], "turn")?;
         if session.is_empty() || frame["combatTurn"]["playerTurn"] != true {
             return None;
         }
-        let initial_keys = initial_keys.unwrap_or_else(|| combat::card_keys(frame));
+        let initial_keys = combat::card_keys(frame);
+        let expected_impacts = combat::project_steps(frame, &plan.steps).0;
         let local_interruptions = frame["combatTurn"]["interruptions"].as_u64().unwrap_or(0);
+        let had_priority_target = !briefing.priority_target.is_empty();
         Some(Self {
+            baseline_incoming: combat::analyze(frame, false).incoming_damage,
+            had_priority_target,
             session: session.to_owned(),
             combat_id,
             turn,
             base_advice: advice.clone(),
+            request_frame: frame.clone(),
+            expected_impacts,
             initial_keys,
             local_interruptions,
         })
@@ -534,20 +619,180 @@ impl BriefingAnchor {
             && frame["combatTurn"]["playerTurn"] == true
     }
 
-    fn reconciled(&self, frame: &Value, en: bool) -> Advice {
+    fn reconciled(&self, frame: &Value, en: bool, strategy: &strategy::StrategyTracker) -> Advice {
         let mut advice = self.base_advice.clone();
-        if let Some(plan) = advice.combat_plan.as_mut() {
-            if let Some(briefing) = plan.briefing.as_ref() {
-                let (updated, choice, _target) =
-                    briefing.reconcile(frame, &self.initial_keys, en);
-                plan.steps = updated.opening_steps.clone();
-                plan.next = updated.opening_next;
-                plan.briefing = Some(updated);
-                advice.choice = choice;
+        let Some(plan) = advice.combat_plan.as_mut() else {
+            return advice;
+        };
+        let Some(briefing) = plan.briefing.as_ref() else {
+            return advice;
+        };
+        let prior_plays = items(&self.request_frame["combatTurn"], "plays").len();
+        let (mut updated, choice, target) =
+            briefing.reconcile(frame, &self.initial_keys, prior_plays, en);
+        let next = updated.opening_next;
+        let remaining = &updated.opening_steps[next..];
+        let (impacts, outcome) = combat::project_steps(frame, remaining);
+        let expected = self.expected_impacts.get(next..).unwrap_or_default();
+        let mut changed = updated.opening_stale || impacts != expected;
+        if remaining.is_empty() {
+            // Guide-only briefings also depend on the effect and target of the selected play.
+            if let Some(key) = &choice {
+                let step = combat::CombatStep {
+                    key: key.clone(),
+                    target: target.unwrap_or_default(),
+                    label: String::new(),
+                    why: String::new(),
+                };
+                let steps = std::slice::from_ref(&step);
+                changed |= combat::project_steps(&self.request_frame, steps).0
+                    != combat::project_steps(frame, steps).0;
+            }
+            if briefing.opening_steps.is_empty() {
+                if let Some(original_pick) = briefing.card_guides.iter().find(|g| g.playable && g.role != "hold") {
+                    changed |= updated.card_guides.iter().any(|g| g.key == original_pick.key && !g.playable);
+                }
             }
         }
+        // Unsupported plays have no numerical projection. A changed intent or power can still
+        // invalidate their rationale, including advice received after the requesting board changed.
+        if !changed && impacts.is_empty() && (!remaining.is_empty() || choice.is_some()) {
+            changed = combat::enemy_conditions_changed(&self.request_frame, frame);
+        }
+        let live_outcome = if changed || remaining.is_empty() {
+            None
+        } else {
+            outcome
+        };
+        if changed {
+            updated.needs_reassessment = true;
+            updated.opening_stale = true;
+            updated.headline = tr(en, "전투 상태 변경", "Combat state changed").into();
+            updated.stale_hint = Some(
+                tr(
+                    en,
+                    "남은 행동 재판단 필요",
+                    "Remaining plays need reassessment",
+                )
+                .into(),
+            );
+            updated.summary.clear();
+            updated.card_guides.clear();
+            updated.opening_steps.clear();
+            updated.opening_next = 0;
+            updated.coop_note.clear();
+            updated.contingencies.clear();
+            updated.priority_target.clear();
+            updated.priority_target_name.clear();
+            updated.target_reason.clear();
+            advice.title = updated.headline.clone();
+            advice.detail.clear();
+        }
+        plan.outcome = live_outcome;
+        plan.steps = updated.opening_steps.clone();
+        plan.next = updated.opening_next;
+        plan.briefing = Some(updated);
+        advice.choice = if changed { None } else { choice };
+        strategy.apply(&mut advice, frame, en);
         advice
     }
+}
+
+struct MapTracking {
+    session: String,
+    act: i64,
+    planned_nodes: Vec<(i32, i32)>,
+    detail: String,
+    source: String,
+    meta: Option<CodexMeta>,
+}
+
+impl MapTracking {
+    fn from_advice(frame: &Value, advice: &Advice) -> Option<Self> {
+        if s(frame, "screen") != "map" {
+            return None;
+        }
+        let route = advice.recommended_route()?;
+        if route.nodes.is_empty() {
+            return None;
+        }
+        let session = s(frame, "session");
+        let act = decision::number(&frame["run"], "act").unwrap_or(1);
+        Some(Self {
+            session: session.to_owned(),
+            act,
+            planned_nodes: route.nodes.clone(),
+            detail: advice.detail.clone(),
+            source: advice.source.clone(),
+            meta: advice.meta.clone(),
+        })
+    }
+
+    fn matches(&self, frame: &Value) -> bool {
+        let session = s(frame, "session");
+        let act = decision::number(&frame["run"], "act").unwrap_or(1);
+        self.session == session && self.act == act
+    }
+
+    fn preview_advice(&self, frame: &Value, en: bool, keep_choice: bool) -> Option<Advice> {
+        let graph = map::rooms(&frame["map"]);
+        if graph.is_empty() {
+            return None;
+        }
+        let cur = decision::number(&frame["map"]["current"], "col")
+            .zip(decision::number(&frame["map"]["current"], "row"))
+            .and_then(|(c, r)| Some((c.try_into().ok()?, r.try_into().ok()?)));
+        let options = items(frame, "options");
+        let damage = map::RoomDamage::from_stats_and_map(&Value::Null, &frame["map"]);
+        let no_rest_heal = map::rest_heal_blocked(&frame["run"]);
+        let primary = map::slice_tracked_route(
+            &graph,
+            &self.planned_nodes,
+            cur,
+            options,
+            damage,
+            no_rest_heal,
+            en,
+        )?;
+        let mut routes = vec![primary.clone()];
+        // Include local routes for any other offered starts so alternative comparison works immediately.
+        for r in map::local_routes(&graph, options, &Value::Null, &frame["map"], &frame["run"], en) {
+            if r.option_key != primary.option_key {
+                routes.push(r);
+            }
+        }
+        routes.sort_by_key(|r| r.nodes.first().copied());
+        Some(Advice {
+            title: decision::screen_name("map", en).to_owned(),
+            detail: self.detail.clone(),
+            source: self.source.clone(),
+            choice: keep_choice.then(|| primary.option_key.clone()),
+            routes,
+            meta: self.meta.clone(),
+            ..Default::default()
+        })
+    }
+}
+
+fn local_map_preview(frame: &Value, en: bool) -> Option<Advice> {
+    if s(frame, "screen") != "map" {
+        return None;
+    }
+    let graph = map::rooms(&frame["map"]);
+    let routes = map::local_routes(
+        &graph,
+        items(frame, "options"),
+        &Value::Null,
+        &frame["map"],
+        &frame["run"],
+        en,
+    );
+    (!routes.is_empty()).then(|| Advice {
+        title: decision::screen_name("map", en).to_owned(),
+        source: tr(en, "로컬 경로 분석", "Local route analysis").into(),
+        routes,
+        ..Default::default()
+    })
 }
 
 pub struct Coach {
@@ -557,8 +802,14 @@ pub struct Coach {
     pub combat_focus: String,
     tracking: Option<combat::Tracking>,
     briefing_anchor: Option<BriefingAnchor>,
-    pending_combat_keys: Option<std::collections::HashSet<String>>,
+    pending_combat_frame: Option<Value>,
+    /// Automatic briefings spent in the current player turn.
+    turn_budget: triggers::TurnBudget,
+    strategy: strategy::StrategyTracker,
+    strategy_rev: Arc<AtomicU64>,
+    strategy_queue: JobQueue<StrategyJob>,
     shop_tracking: Option<ShopTracking>,
+    map_tracking: Option<MapTracking>,
     advice_cache: VecDeque<(AdviceCacheKey, Advice)>,
     pub status: String,
     pub codex_connection: CodexConnection,
@@ -567,7 +818,7 @@ pub struct Coach {
     dir: PathBuf,
     current: Option<Value>,
     rev: Arc<AtomicU64>,
-    queue: LiveQueue,
+    queue: JobQueue<LiveJob>,
     tx: Sender<Event>,
     rx: Receiver<Event>,
     due: Option<Instant>,
@@ -584,6 +835,7 @@ pub struct Coach {
 impl Drop for Coach {
     fn drop(&mut self) {
         self.rev.fetch_add(1, Ordering::Release);
+        self.strategy_rev.fetch_add(1, Ordering::Release);
     }
 }
 impl Coach {
@@ -593,6 +845,8 @@ impl Coach {
         let queue = worker(rev.clone(), tx.clone(), || {
             (remote::Codex::default(), remote::client())
         });
+        let strategy_rev = Arc::new(AtomicU64::new(0));
+        let strategy_queue = strategy_worker(strategy_rev.clone(), tx.clone(), remote::client);
         let mut obj = Self {
             settings: Settings::default(),
             advice: None,
@@ -600,8 +854,13 @@ impl Coach {
             combat_focus: "balanced".into(),
             tracking: None,
             briefing_anchor: None,
-            pending_combat_keys: None,
+            pending_combat_frame: None,
+            turn_budget: triggers::TurnBudget::default(),
+            strategy: strategy::StrategyTracker::default(),
+            strategy_rev,
+            strategy_queue,
             shop_tracking: None,
+            map_tracking: None,
             advice_cache: VecDeque::new(),
             status: String::new(),
             codex_connection: CodexConnection::Idle,
@@ -754,6 +1013,13 @@ impl Coach {
             || self.settings.language != proposed.language
             || self.settings.combat_auto_mode != proposed.combat_auto_mode
             || self.settings.combat_auto_continue != proposed.combat_auto_continue
+            || self.settings.analysis_profile != proposed.analysis_profile
+            || self.settings.decisions_use_analysis != proposed.decisions_use_analysis
+            || self.settings.auto_strategy != proposed.auto_strategy
+            || self.settings.auto_reanalyze_allies != proposed.auto_reanalyze_allies
+            || self.settings.auto_turn_budget != proposed.auto_turn_budget
+            || self.settings.auto_combat_budget != proposed.auto_combat_budget
+            || self.settings.analysis() != proposed.analysis()
             || old_live != new_live
             || key_changed;
         self.settings = proposed;
@@ -763,6 +1029,23 @@ impl Coach {
             }
             self.refresh();
         }
+        Ok(())
+    }
+    /// Persist a new combat automation mode (the HUD's quick toggle).
+    pub fn set_combat_auto_mode(&mut self, mode: AutoMode) -> Result<(), String> {
+        let mut proposed = self.settings.clone();
+        proposed.combat_auto_mode = mode;
+        let live = proposed.live_profile.clone();
+        self.apply_settings(proposed, &live, None)
+    }
+    pub fn provider_has_key(&self, provider: &str) -> bool {
+        settings::optional_provider_key(&self.dir, provider).is_ok_and(|k| k.is_some())
+    }
+    /// Store or, with an empty key, delete a provider's shared key.
+    pub fn set_provider_key(&mut self, provider: &str, key: &str) -> Result<(), String> {
+        settings::write_provider_key(&self.dir, provider, key)?;
+        self.advice_cache.clear();
+        self.refresh();
         Ok(())
     }
     pub fn profile_has_key(&self, p: &Profile) -> bool {
@@ -865,9 +1148,12 @@ impl Coach {
         self.live_state = LiveState::Idle;
         self.tracking = None;
         self.briefing_anchor = None;
-        self.pending_combat_keys = None;
+        self.pending_combat_frame = None;
         self.shop_tracking = None;
+        self.map_tracking = None;
+        self.strategy.reset();
         self.rev.fetch_add(1, Ordering::Release);
+        self.strategy_rev.fetch_add(1, Ordering::Release);
         self.due = None;
         self.live_pending = false;
     }
@@ -875,7 +1161,7 @@ impl Coach {
         if s(current, "screen") == "combat" {
             return None;
         }
-        let profile = self.settings.profile(&self.settings.live_profile).ok()?;
+        let profile = self.settings.profile(self.settings.decision_profile_id()).ok()?;
         Some(AdviceCacheKey {
             input: decision::remote_input(current).to_string(),
             profile_id: profile.id.clone(),
@@ -936,6 +1222,25 @@ impl Coach {
             return;
         }
         let en = self.settings.language == "en";
+        let strategy_due = self.strategy.observe(&current);
+        if let Some((_, new_combat)) = &strategy_due {
+            self.strategy_rev.fetch_add(1, Ordering::Release);
+            if *new_combat {
+                // Co-op focus is the sensible default with teammates; it means nothing solo.
+                let coop = triggers::has_teammates(&current);
+                if coop && self.combat_focus == "balanced" {
+                    self.combat_focus = "coop".into();
+                } else if !coop && self.combat_focus == "coop" {
+                    self.combat_focus = "balanced".into();
+                }
+            }
+        }
+        self.update_scene(current, en);
+        if strategy_due.is_some() {
+            self.request_strategy(true);
+        }
+    }
+    fn update_scene(&mut self, current: Value, en: bool) {
 
         // 1. Returning from a brief pile/deck/map/pause peek to the exact same combat turn restores the briefing.
         if self
@@ -947,13 +1252,12 @@ impl Coach {
                 .as_ref()
                 .is_none_or(|prev| !combat::same_combat_turn(prev, &current))
         {
-            let reconciled = self.briefing_anchor.as_ref().unwrap().reconciled(&current, en);
             self.current = Some(current);
             if self.live_state != LiveState::Waiting {
                 self.due = None;
                 self.live_state = LiveState::Idle;
             }
-            self.advice = Some(reconciled);
+            self.refresh_turn_briefing(en);
             return;
         }
 
@@ -965,24 +1269,9 @@ impl Coach {
             .is_some_and(|prev| combat::same_combat_turn(prev, &current))
             && self.tracking.is_none()
         {
-            if let Some(anchor) = self.briefing_anchor.as_mut().filter(|a| a.matches(&current)) {
-                let now_int = current["combatTurn"]["interruptions"].as_u64().unwrap_or(0);
-                let local_draw = now_int > anchor.local_interruptions;
-                anchor.local_interruptions = now_int;
-                let reconciled = anchor.reconciled(&current, en);
-                let ready = current["combatTurn"]["ready"] == true;
+            if self.briefing_anchor.as_ref().is_some_and(|a| a.matches(&current)) {
                 self.current = Some(current);
-                self.advice = Some(reconciled);
-                if local_draw
-                    && ready
-                    && self.settings.combat_auto_continue
-                    && self.live_state != LiveState::Waiting
-                    && self.has_live_ai()
-                {
-                    self.due = Some(Instant::now() + Duration::from_millis(300));
-                    self.stats_only = false;
-                    self.live_state = LiveState::Waiting;
-                }
+                self.refresh_turn_briefing(en);
                 return;
             }
             if self.live_state == LiveState::Waiting {
@@ -1046,7 +1335,9 @@ impl Coach {
             }
             Some(combat::Progress::DrawInterrupted) => {
                 if self.settings.combat_auto_continue
+                    && self.settings.combat_auto_mode != AutoMode::Off
                     && self.live_state == LiveState::CombatReady
+                    && self.claim_turn_budget()
                 {
                     self.due = Some(Instant::now() + Duration::from_millis(300));
                     self.stats_only = false;
@@ -1055,6 +1346,120 @@ impl Coach {
             }
             _ => {}
         }
+    }
+    fn refresh_turn_briefing(&mut self, en: bool) {
+        let (Some(frame), Some(anchor)) = (&self.current, &mut self.briefing_anchor) else {
+            return;
+        };
+        let current_turn = &frame["combatTurn"];
+        let now_int = current_turn["interruptions"].as_u64().unwrap_or(0);
+        let local_draw = now_int > anchor.local_interruptions;
+        if current_turn["ready"] == true {
+            anchor.local_interruptions = now_int;
+        }
+        let advice = anchor.reconciled(frame, en, &self.strategy);
+        let mut reason = advice
+            .combat_plan
+            .as_ref()
+            .and_then(|p| p.briefing.as_ref())
+            .and_then(|b| {
+                triggers::classify(
+                    &self.settings,
+                    frame,
+                    b,
+                    anchor.had_priority_target,
+                    anchor.baseline_incoming,
+                    combat::analyze(frame, en).incoming_damage,
+                    local_draw,
+                )
+            });
+        let original = &anchor.request_frame["combatTurn"];
+        if reason == Some(triggers::Reason::ChangedPlan)
+            && !self.settings.auto_reanalyze_allies
+            && current_turn["allyPlays"].as_u64().unwrap_or(0)
+                > original["allyPlays"].as_u64().unwrap_or(0)
+            && current_turn["plays"] == original["plays"]
+        {
+            reason = None;
+        }
+        self.advice = Some(advice);
+        self.schedule_rebrief(reason);
+    }
+
+    /// Spend one automatic briefing from the current player turn's budget.
+    fn claim_turn_budget(&mut self) -> bool {
+        let Some(frame) = self.current.as_ref() else {
+            return false;
+        };
+        self.turn_budget.claim(frame, self.settings.auto_turn_budget)
+    }
+    /// Queue an automatic re-brief once the board settles. Further board changes while one is
+    /// queued push it back, so a burst of ally plays costs a single call.
+    fn schedule_rebrief(&mut self, reason: Option<triggers::Reason>) {
+        let Some(frame) = self.current.as_ref() else {
+            return;
+        };
+        let delay = triggers::settle_delay(frame);
+        let ready = frame["combatTurn"]["ready"] == true;
+        if self.live_state == LiveState::Waiting {
+            if !self.live_pending && self.due.is_some() && !self.stats_only {
+                self.due = Some(Instant::now() + delay);
+            }
+            return;
+        }
+        let Some(reason) = reason else {
+            return;
+        };
+        if !ready || !self.has_live_ai() || !self.claim_turn_budget() {
+            return;
+        }
+        let delay = match reason {
+            triggers::Reason::Draw => Duration::from_millis(300),
+            _ => delay,
+        };
+        self.due = Some(Instant::now() + delay);
+        self.stats_only = false;
+        self.live_state = LiveState::Waiting;
+    }
+    /// Ask the analysis profile for the current combat's strategy if none is held or in flight.
+    /// `automatic` requests also need an automatic combat mode; manual ones only need AI enabled.
+    fn request_strategy(&mut self, automatic: bool) {
+        let mode = self.settings.combat_auto_mode;
+        if mode == AutoMode::Off
+            || (automatic && !mode.automatic())
+            || !self.settings.ai_enabled
+            || !self.settings.auto_strategy
+            || self.strategy.strategy.is_some()
+        {
+            return;
+        }
+        let (Some(frame), Some(key)) = (self.current.clone(), self.strategy.key().cloned()) else {
+            return;
+        };
+        let Some(id) = self.settings.analysis().map(|p| p.id.clone()) else {
+            return;
+        };
+        let Ok((profile, secret)) = self.credentials(&id) else {
+            return;
+        };
+        if !self.strategy.claim(self.settings.auto_combat_budget) {
+            return;
+        }
+        let submitted = self.strategy_queue.submit(StrategyJob {
+            rev: self.strategy_rev.load(Ordering::Acquire),
+            key,
+            input: frame,
+            profile,
+            secret,
+            en: self.settings.language == "en",
+        });
+        if !submitted {
+            self.strategy.pending = false;
+        }
+    }
+    /// Whether the analysis profile is still planning the current combat.
+    pub fn strategy_pending(&self) -> bool {
+        self.strategy.pending
     }
     fn has_live_ai(&self) -> bool {
         self.settings.ai_enabled
@@ -1066,14 +1471,19 @@ impl Coach {
     fn activate(&mut self, current: Value) {
         self.tracking = None;
         self.briefing_anchor = None;
-        self.pending_combat_keys = None;
+        self.pending_combat_frame = None;
         self.shop_tracking = None;
+        if self.map_tracking.as_ref().is_some_and(|mt| !mt.matches(&current)) {
+            self.map_tracking = None;
+        }
         self.rev.fetch_add(1, Ordering::Release);
         self.due = None;
         self.live_pending = false;
         self.advice = None;
         self.live_state = LiveState::Idle;
+        let en = self.settings.language == "en";
         let screen = s(&current, "screen");
+        let is_map = screen == "map";
         let is_decision = matches!(
             screen,
             "combat"
@@ -1115,21 +1525,45 @@ impl Coach {
             || turn.is_null()
             || (turn["ready"] == true && turn["playerTurn"] == true);
         self.current = Some(current);
-        if !is_decision || !self.settings.show_guide || self.offline || in_combat_menu {
+        if !self.settings.show_guide {
             return;
         }
-        let informational = items(self.current.as_ref().unwrap(), "options")
-            .iter()
-            .any(|o| o["info"] == true);
+        // Peeking at the map (IsTravelEnabled == false -> empty options): keep showing the tracked act route!
+        if is_map && !is_decision {
+            if let (Some(mt), Some(frame)) = (&self.map_tracking, &self.current) {
+                self.advice = mt.preview_advice(frame, en, true);
+            }
+            return;
+        }
+        if !is_decision || self.offline || in_combat_menu {
+            if is_map && self.offline {
+                if let Some(frame) = &self.current {
+                    self.advice = self
+                        .map_tracking
+                        .as_ref()
+                        .and_then(|mt| mt.preview_advice(frame, en, true))
+                        .or_else(|| local_map_preview(frame, en));
+                }
+            }
+            return;
+        }
         if !actionable || !can_choose || trivial_choice {
-            // Claimed rewards and forced single-option screens carry statistics without needing an AI call.
-            if (informational || trivial_choice) && !combat {
+            if is_map && trivial_choice {
+                if let Some(frame) = &self.current {
+                    self.advice = self
+                        .map_tracking
+                        .as_ref()
+                        .and_then(|mt| mt.preview_advice(frame, en, true))
+                        .or_else(|| local_map_preview(frame, en));
+                }
+            }
+            // Forced single-option screens carry statistics without needing an AI call.
+            if trivial_choice && !combat {
                 self.schedule_stats();
             }
             return;
         }
         if combat {
-            let en = self.settings.language == "en";
             let current_ref = self.current.as_ref().unwrap();
             let tactics = combat::analyze(current_ref, en);
             // Layer 1 local lethal is surfaced continuously via hud::combatTactics (0ms)
@@ -1137,13 +1571,16 @@ impl Coach {
             if !self.settings.ai_enabled {
                 self.live_state = LiveState::NeedsSetup;
                 self.schedule_stats();
+            } else if self.settings.combat_auto_mode == AutoMode::Off {
+                self.live_state = LiveState::Idle;
+                self.schedule_stats();
             } else if self.has_live_ai() {
-                let auto_fire = match self.settings.combat_auto_mode.as_str() {
-                    "always" => true,
-                    "danger" => combat::is_dangerous_turn(current_ref, &tactics),
+                let wants = match self.settings.combat_auto_mode {
+                    AutoMode::Always => true,
+                    AutoMode::Danger => combat::is_dangerous_turn(current_ref, &tactics),
                     _ => false,
                 };
-                if auto_fire {
+                if wants && self.claim_turn_budget() {
                     self.due = Some(Instant::now() + Duration::from_millis(350));
                     self.stats_only = false;
                     self.live_state = LiveState::Waiting;
@@ -1158,6 +1595,15 @@ impl Coach {
             }
         } else if !self.settings.ai_enabled {
             self.live_state = LiveState::NeedsSetup;
+            if is_map {
+                if let Some(frame) = &self.current {
+                    self.advice = self
+                        .map_tracking
+                        .as_ref()
+                        .and_then(|mt| mt.preview_advice(frame, en, false))
+                        .or_else(|| local_map_preview(frame, en));
+                }
+            }
             // Public statistics need no AI profile.
             self.schedule_stats();
         } else if let Some(cached) = self.current.clone().and_then(|c| self.cached_advice(&c)) {
@@ -1165,9 +1611,26 @@ impl Coach {
                 .current
                 .as_ref()
                 .and_then(|frame| ShopTracking::start(frame, &cached));
+            if let Some(mt) = self
+                .current
+                .as_ref()
+                .and_then(|frame| MapTracking::from_advice(frame, &cached))
+            {
+                self.map_tracking = Some(mt);
+            }
             self.advice = Some(cached);
             self.live_state = LiveState::Idle;
         } else {
+            if is_map {
+                // Show 0ms carried-over tracked route or local DP routes immediately while waiting for AI.
+                if let Some(frame) = &self.current {
+                    self.advice = self
+                        .map_tracking
+                        .as_ref()
+                        .and_then(|mt| mt.preview_advice(frame, en, false))
+                        .or_else(|| local_map_preview(frame, en));
+                }
+            }
             self.due = Some(Instant::now() + Duration::from_millis(350));
             self.stats_only = false;
             self.live_state = LiveState::Waiting;
@@ -1187,9 +1650,13 @@ impl Coach {
         let is_combat_turn = self.current.as_ref().is_some_and(|frame| {
             s(frame, "screen") == "combat" && frame["combatTurn"]["playerTurn"] != false
         });
-        if !is_combat_turn || !self.has_live_ai() {
+        if !is_combat_turn
+            || !self.has_live_ai()
+            || self.settings.combat_auto_mode == AutoMode::Off
+        {
             return;
         }
+        self.request_strategy(false);
         let local_lethal = self
             .advice
             .as_ref()
@@ -1218,11 +1685,11 @@ impl Coach {
         self.rev.fetch_add(1, Ordering::Release);
         self.due = None;
         self.live_pending = false;
-        self.pending_combat_keys = None;
+        self.pending_combat_frame = None;
         let en = self.settings.language == "en";
         if let (Some(anchor), Some(frame)) = (&self.briefing_anchor, &self.current) {
             if anchor.matches(frame) {
-                self.advice = Some(anchor.reconciled(frame, en));
+                self.advice = Some(anchor.reconciled(frame, en, &self.strategy));
                 self.live_state = LiveState::Idle;
                 return;
             }
@@ -1258,6 +1725,10 @@ impl Coach {
         }
         let now = Instant::now();
         if self.due.is_some_and(|due| now >= due) {
+            if !self.stats_only && self.current.as_ref().is_some_and(|frame|
+                s(frame, "screen") == "combat" && frame["combatTurn"]["ready"] == false) {
+                return;
+            }
             self.due = None;
             let Some(input) = self.current.as_ref() else {
                 return;
@@ -1265,8 +1736,18 @@ impl Coach {
             if self.offline {
                 return;
             }
+            let combat = s(input, "screen") == "combat";
+            // Combat turns need the fast realtime profile; other decisions may go to analysis,
+            // falling back to realtime when the analysis profile cannot be used.
             let profile = if self.settings.ai_enabled && !self.stats_only {
-                self.credentials(&self.settings.live_profile).ok()
+                let routed = if combat {
+                    &self.settings.live_profile
+                } else {
+                    self.settings.decision_profile_id()
+                };
+                self.credentials(routed)
+                    .or_else(|_| self.credentials(&self.settings.live_profile))
+                    .ok()
             } else {
                 None
             };
@@ -1278,7 +1759,7 @@ impl Coach {
             }
             let model = profile.is_some();
             if model && s(input, "screen") == "combat" {
-                self.pending_combat_keys = Some(combat::card_keys(input));
+                self.pending_combat_frame = Some(input.clone());
             }
             self.live_pending = self.queue.submit(LiveJob {
                 rev: self.rev.load(Ordering::Acquire),
@@ -1286,6 +1767,7 @@ impl Coach {
                 profile,
                 codex_key: self.codex_request_key("").ok().flatten(),
                 combat_focus: self.combat_focus.clone(),
+                strategy: combat.then(|| self.strategy.strategy.clone()).flatten(),
                 en: self.settings.language == "en",
             });
             if !self.live_pending && model {
@@ -1298,22 +1780,27 @@ impl Coach {
         match event {
             Event::Live(r, result) if r == current_rev => {
                 self.live_pending = false;
-                let initial_keys = self.pending_combat_keys.take();
+                let request_frame = self.pending_combat_frame.take();
                 match result {
                     Ok(a) => {
                         self.live_state = LiveState::Idle;
                         let en = self.settings.language == "en";
                         if let Some(frame) = self.current.clone() {
+                            if let Some(original) = &request_frame {
+                                if original != &frame && !combat::same_combat_turn(original, &frame) { return; }
+                            }
                             self.store_cache(&frame, &a);
-                            if let Some(anchor) = BriefingAnchor::start(&frame, &a, initial_keys) {
-                                let reconciled = anchor.reconciled(&frame, en);
+                            if let Some(anchor) = BriefingAnchor::start(request_frame.as_ref().unwrap_or(&frame), &a) {
                                 self.briefing_anchor = Some(anchor);
                                 self.tracking = None;
-                                self.advice = Some(reconciled);
+                                self.refresh_turn_briefing(en);
                                 return;
                             }
                             self.tracking = combat::Tracking::start(&frame, &a);
                             self.shop_tracking = ShopTracking::start(&frame, &a);
+                            if let Some(mt) = MapTracking::from_advice(&frame, &a) {
+                                self.map_tracking = Some(mt);
+                            }
                         }
                         self.advice = Some(a);
                     }
@@ -1323,7 +1810,11 @@ impl Coach {
                         {
                             if anchor.matches(frame) {
                                 self.advice = Some(
-                                    anchor.reconciled(frame, self.settings.language == "en"),
+                                    anchor.reconciled(
+                                        frame,
+                                        self.settings.language == "en",
+                                        &self.strategy,
+                                    ),
                                 );
                                 self.live_state = LiveState::Failed(e);
                                 return;
@@ -1334,6 +1825,23 @@ impl Coach {
                     }
                 }
             }
+            Event::Strategy(r, key, result) => {
+                if r != self.strategy_rev.load(Ordering::Acquire) {
+                    return;
+                }
+                if let Err(e) = &result {
+                    self.status = e.clone();
+                }
+                if !self.strategy.accept(&key, result) {
+                    return;
+                }
+                let en = self.settings.language == "en";
+                if let (Some(anchor), Some(frame)) = (&self.briefing_anchor, &self.current) {
+                    if anchor.matches(frame) {
+                        self.advice = Some(anchor.reconciled(frame, en, &self.strategy));
+                    }
+                }
+            }
             Event::Stats(r, preview, last) if r == current_rev => {
                 // A model request queued meanwhile for this scene keeps the worker busy.
                 if last && self.live_state != LiveState::Waiting {
@@ -1341,6 +1849,18 @@ impl Coach {
                 }
                 if self.advice.is_none() {
                     self.advice = preview;
+                } else if let Some(mut stats_preview) = preview {
+                    // Enrich a 0ms local map preview with Codex stats/risks while keeping any tracked route.
+                    if let Some(existing) = self.advice.as_mut() {
+                        if existing.choice.is_none() && existing.meta.is_none() {
+                            if stats_preview.routes.is_empty() {
+                                stats_preview.routes = existing.routes.clone();
+                            }
+                            *existing = stats_preview;
+                        } else if existing.meta.is_none() && stats_preview.meta.is_some() {
+                            existing.meta = stats_preview.meta;
+                        }
+                    }
                 }
             }
             Event::Models(version, result) => {
@@ -1824,6 +2344,36 @@ mod tests {
             .to_string()
     }
 
+    #[test]
+    fn a_flagged_combat_prompt_is_retried_once_without_display_names() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let base = spawn_mock(move |_, _, _, raw| {
+            let body: Value = serde_json::from_str(raw).unwrap();
+            let input: Value = serde_json::from_str(s(&body["messages"][0], "content")).unwrap();
+            if seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                assert_eq!(input["game"]["options"][0]["name"], "목 조르기");
+                let flagged = json!({"error":{"message":"Invalid prompt: your prompt was flagged as potentially violating our usage policy."}});
+                return (400, "", flagged.to_string());
+            }
+            let game = input["game"].to_string();
+            assert!(!game.contains("목 조르기") && !game.contains("시체 민달팽이"));
+            assert_eq!(input["game"]["options"][0]["ref"], "hand:1:STRANGLE");
+            assert!(s(&body["system"][0], "text").contains("Display names were removed"));
+            (200, "", anthropic_response(&json!({"line":"ok"})))
+        });
+        let mut http = remote::client().unwrap();
+        http.mock_provider = Some((base, Duration::from_secs(2)));
+        let input = json!({"game":{"screen":"combat",
+            "enemies":[{"id":"e:1","name":"시체 민달팽이","hp":20}],
+            "options":[{"ref":"hand:1:STRANGLE","id":"STRANGLE","name":"목 조르기","description":"피해를 8 줍니다."}]}});
+        let schema = json!({"type":"object","properties":{"line":{"type":"string"}},"required":["line"],"additionalProperties":false});
+        let reply = remote::generate_combat(&http, &Profile::default(), "mock", "Coach.", &input, &schema, &|| true)
+            .unwrap();
+        assert_eq!(reply["line"], "ok");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
     fn finish_live(coach: &mut Coach) {
         if let Some(due) = &mut coach.due {
             *due = Instant::now();
@@ -1861,6 +2411,7 @@ mod tests {
         let profile = coach.settings.profile(&coach.settings.live_profile).unwrap().clone();
         settings::write_key(&coach.dir, &profile, "test-key").unwrap();
         coach.settings.ai_enabled = true;
+        coach.settings.combat_auto_mode = AutoMode::Manual;
         let mut f = frame();
         f["combatTurn"]["playerTurn"] = json!(false);
         coach.update(&f);
@@ -2512,15 +3063,14 @@ mod tests {
         assert_eq!(early.insights.len(), 2);
         assert_eq!(early.meta.unwrap().deck_suggestions, ["잿불 (41%)"]);
 
-        // Claimed rewards carry run outcomes; a full potion belt ranks discard candidates.
+        // Claimed reward relics and potions are always taken, so they carry no win-rate preview.
         let reward = json!({"screen":"reward","run":run,"options":[
             {"key":"reward:0:ANCHOR","id":"ANCHOR","kind":"relic","info":true},
             {"key":"reward:1:SWIFT_POTION","id":"SWIFT_POTION","kind":"potion","info":true}]});
         let stats = codex.data(&http, &reward, false, false, || true);
-        assert_eq!(stats["reward:0:ANCHOR"]["lift"], 1.5);
-        assert_eq!(stats["reward:1:SWIFT_POTION"]["winPct"], 30.0);
-        let early = remote::preview(&reward, &stats, false).unwrap();
-        assert!(early.detail.contains("방어 -1.0 · 화염 +2.0"), "{}", early.detail);
+        assert!(stats["reward:0:ANCHOR"].is_null());
+        assert!(stats["reward:1:SWIFT_POTION"].is_null());
+        assert!(remote::preview(&reward, &stats, false).is_none());
         assert!(!decision::legal(&reward["options"][0], &run, "reward"));
 
         // Removal points at the deck's weakest cards; upgrades show each card's win delta.
@@ -2853,14 +3403,14 @@ mod tests {
         settings::write_key(&coach.dir, &profile, "mock-key").unwrap();
         coach.settings.ai_enabled = true;
 
-        // 1. NRewardsScreen claimed relic/potion (`info: true`) must survive semantic() and stay stats-only.
+        // 1. NRewardsScreen claimed relic/potion (`info: true`) must not schedule AI or stats.
         let claimed = json!({"protocol":1,"session":"s","screen":"reward","hudProtocol":2,"hudRevision":1,
             "run":{"character":"IRONCLAD","gold":50},"options":[
                 {"key":"reward:0:ANCHOR","id":"ANCHOR","kind":"relic","info":true,"enabled":true},
                 {"key":"reward:1:POT","id":"POT","kind":"potion","info":true,"enabled":true}]});
         coach.update(&claimed);
         assert_eq!(coach.live_state, LiveState::Idle);
-        assert!(coach.stats_only);
+        assert!(coach.due.is_none());
 
         // 2. Event screen with only a Proceed button must not request AI.
         let proceed = json!({"protocol":1,"session":"s","screen":"event","hudProtocol":2,"hudRevision":2,
@@ -2996,6 +3546,118 @@ mod tests {
     }
 
     #[test]
+    fn stun_after_a_kill_invalidates_the_remaining_defend_but_normal_progress_keeps_it() {
+        let mut f = combat::tests::frame();
+        f["options"][0]["block"] = json!(3);
+        f["options"][1]["damage"] = json!(6);
+        f["enemies"] = json!([
+            {"id":"slug:1","name":"Slug","hp":20,"damage":6,"hits":1},
+            {"id":"slug:2","name":"Slug","hp":6,"damage":4,"hits":1}
+        ]);
+        let reply = json!({"headline":"Guard","summary":"Guard against the survivor","cardGuides":[],
+            "openingSteps":[{"ref":"hand:b","target":"slug:2","why":"Finish"},
+                            {"ref":"hand:a","target":"","why":"Prevent damage"}]});
+        let (plan, _) = combat::parse(&f, reply).unwrap();
+        let advice = Advice {
+            combat_plan: Some(plan),
+            ..Default::default()
+        };
+        let anchor = BriefingAnchor::start(&f, &advice).unwrap();
+        let strategy = strategy::StrategyTracker::default();
+        combat::tests::play(&mut f, "hand:b", "slug:2");
+        f["enemies"].as_array_mut().unwrap().pop();
+        let progress = anchor.reconciled(&f, false, &strategy);
+        assert_eq!(progress.choice.as_deref(), Some("hand:a"));
+        assert_eq!(
+            progress
+                .combat_plan
+                .unwrap()
+                .outcome
+                .unwrap()
+                .expected_kills,
+            0
+        );
+        f["enemies"][0]["damage"] = json!(0);
+        f["enemies"][0]["intent"] = json!("Stun");
+        let live = anchor.reconciled(&f, false, &strategy);
+        assert!(live.choice.is_none());
+        assert!(live.combat_plan.unwrap().outcome.is_none());
+    }
+
+    #[test]
+    fn losing_the_selected_guides_target_rechecks_even_with_a_playable_backup() {
+        let mut frame = combat::tests::frame();
+        let reply = json!({"headline":"Focus fire","summary":"Attack the priority target",
+            "cardGuides":[{"ref":"hand:b","target":"slug:1","role":"core","priority":1},
+                          {"ref":"hand:a","role":"defend","priority":2}]});
+        let (plan, _) = combat::parse(&frame, reply).unwrap();
+        let advice = Advice { combat_plan: Some(plan), ..Default::default() };
+        let anchor = BriefingAnchor::start(&frame, &advice).unwrap();
+        let strategy = strategy::StrategyTracker::default();
+        assert_eq!(anchor.reconciled(&frame, false, &strategy).choice.as_deref(), Some("hand:b"));
+
+        frame["enemies"].as_array_mut().unwrap().remove(0);
+        let live = anchor.reconciled(&frame, false, &strategy);
+        assert!(live.choice.is_none());
+        assert!(live.combat_plan.unwrap().briefing.unwrap().needs_reassessment);
+    }
+
+    #[test]
+    fn late_briefing_rechecks_its_request_board_and_spends_at_most_one_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut coach = Coach::open(dir.path().to_owned());
+        coach.settings.ai_enabled = true;
+        coach.settings.auto_strategy = false;
+        coach.settings.auto_turn_budget = 1;
+        let profile = coach
+            .settings
+            .profile(&coach.settings.live_profile)
+            .unwrap()
+            .clone();
+        settings::write_key(&coach.dir, &profile, "mock-key").unwrap();
+        let mut request = combat::tests::frame();
+        request["options"][0]["block"] = json!(3);
+        request["enemies"][0]["hp"] = json!(20);
+        request["enemies"][0]["damage"] = json!(6);
+        let reply = json!({"headline":"Guard","summary":"Prevent incoming damage",
+            "cardGuides":[], "openingSteps":[{"ref":"hand:a","target":"","why":"Block"}]});
+        let (plan, _) = combat::parse(&request, reply).unwrap();
+        let old_advice = Advice {
+            combat_plan: Some(plan),
+            ..Default::default()
+        };
+        coach.pending_combat_frame = Some(request.clone());
+        request["enemies"][0]["damage"] = json!(0);
+        request["enemies"][0]["intent"] = json!("Stun");
+        coach.current = Some(request.clone());
+        let rev = coach.scene_revision();
+        coach.handle(Event::Live(rev, Ok(old_advice)));
+        assert!(coach.advice.as_ref().unwrap().choice.is_none());
+        assert_eq!(coach.live_state, LiveState::Waiting);
+        assert!(coach.due.is_some());
+        assert!(!coach.claim_turn_budget());
+        // The fresh model may still choose the same card for a different reason.
+        let fresh = json!({"headline":"Guard","summary":"Preserve block with the current effect",
+            "openingSteps":[{"ref":"hand:a","target":"","why":"Retain block"}]});
+        let (plan, _) = combat::parse(&request, fresh).unwrap();
+        coach.due = None;
+        coach.pending_combat_frame = Some(request);
+        coach.handle(Event::Live(
+            rev,
+            Ok(Advice {
+                combat_plan: Some(plan),
+                ..Default::default()
+            }),
+        ));
+        assert_eq!(
+            coach.advice.as_ref().unwrap().choice.as_deref(),
+            Some("hand:a")
+        );
+        assert_eq!(coach.live_state, LiveState::Idle);
+        assert!(coach.due.is_none());
+    }
+
+    #[test]
     fn combat_briefing_survives_multiplayer_ally_plays_and_supports_reanalyze_and_cancel() {
         use super::combat::tests::frame;
         let calls = Arc::new(AtomicU64::new(0));
@@ -3041,6 +3703,7 @@ mod tests {
         let profile = coach.settings.profile(&coach.settings.live_profile).unwrap().clone();
         settings::write_key(&coach.dir, &profile, "mock-key").unwrap();
         coach.settings.ai_enabled = true;
+        coach.settings.combat_auto_mode = AutoMode::Manual;
 
         let mut f = frame();
         f["allies"] = json!([
@@ -3101,5 +3764,247 @@ mod tests {
             coach.advice.as_ref().unwrap().combat_plan.as_ref().unwrap().briefing.as_ref().unwrap().headline,
             "브리핑 #1"
         );
+
+        // With auto-continue on, draws re-analyze until the turn's automatic budget runs out; later draws just mark the briefing stale.
+        thread::sleep(Duration::from_millis(300));
+        coach.settings.combat_auto_continue = true;
+        coach.settings.auto_turn_budget = 1;
+        let before = calls.load(Ordering::SeqCst);
+        f["combatTurn"]["interruptions"] = json!(1);
+        coach.update(&f);
+        assert_eq!(coach.live_state, LiveState::Waiting);
+        finish_live(&mut coach);
+        assert_eq!(calls.load(Ordering::SeqCst), before + 1);
+        f["combatTurn"]["interruptions"] = json!(2);
+        coach.update(&f);
+        assert_ne!(coach.live_state, LiveState::Waiting);
+        assert_eq!(calls.load(Ordering::SeqCst), before + 1);
+    }
+
+    #[test]
+    fn map_route_persists_across_peeks_choke_points_and_provides_0ms_local_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut coach = Coach::open(dir.path().to_owned());
+        coach.settings.ai_enabled = false; // NeedsSetup mode
+
+        let nodes = json!([
+            {"col":1,"row":0,"kind":"Monster","children":[[1,1]]},
+            {"col":1,"row":1,"kind":"RestSite","children":[[1,2]]},
+            {"col":1,"row":2,"kind":"Shop","children":[[2,3]]},
+            {"col":4,"row":0,"kind":"Elite","children":[[4,1]]},
+            {"col":4,"row":1,"kind":"Elite","children":[[2,3]]},
+            {"col":2,"row":3,"kind":"Boss","children":[]}
+        ]);
+
+        // 1. Even without AI (NeedsSetup), opening the map produces instant 0ms local routes!
+        let floor0 = json!({
+            "protocol":1,"session":"s1","screen":"map","hudProtocol":2,"hudRevision":1,
+            "run":{"character":"IRONCLAD","act":1,"hp":30,"maxHp":80,"gold":120},
+            "map":{"nodes":nodes},
+            "options":[
+                {"key":"1,0","id":"1,0","kind":"map","mapKind":"Monster","col":1,"row":0,"enabled":true},
+                {"key":"4,0","id":"4,0","kind":"map","mapKind":"Elite","col":4,"row":0,"enabled":true}
+            ]
+        });
+        coach.update(&floor0);
+        assert_eq!(coach.live_state, LiveState::NeedsSetup);
+        assert_eq!(coach.advice.as_ref().unwrap().routes.len(), 2);
+
+        // 2. Simulate an AI-selected act route stored in map_tracking.
+        let ai_advice = Advice {
+            title: "지도".into(),
+            detail: "Take left branch to rest and shop.".into(),
+            source: "mock".into(),
+            choice: Some("1,0".into()),
+            routes: vec![Route {
+                option_key: "1,0".into(),
+                name: "전투 → 휴식 → 상점 → 보스".into(),
+                nodes: vec![(1, 0), (1, 1), (1, 2), (2, 3)],
+                stats: RouteStats::default(),
+            }],
+            ..Default::default()
+        };
+        coach.map_tracking = MapTracking::from_advice(&decision::semantic(&floor0), &ai_advice);
+
+        // 3. Enter combat (non-map screen), then peek at the map (options: [], current: 1,0).
+        let combat = json!({"protocol":1,"session":"s1","screen":"combat","hudProtocol":2,"hudRevision":2,
+            "run":{"character":"IRONCLAD","act":1,"hp":25,"maxHp":80,"turn":1},"options":[]});
+        coach.update(&combat);
+        let peek = json!({
+            "protocol":1,"session":"s1","screen":"map","hudProtocol":2,"hudRevision":3,
+            "run":{"character":"IRONCLAD","act":1,"hp":25,"maxHp":80},
+            "map":{"current":{"col":1,"row":0},"nodes":nodes},
+            "options":[]
+        });
+        coach.update(&peek);
+        let peek_route = coach.advice.as_ref().unwrap().recommended_route().unwrap();
+        assert_eq!(peek_route.nodes, vec![(1, 1), (1, 2), (2, 3)]);
+
+        // 4. Advance to single-exit choke point (1,1): tracked route continues with 0 AI calls!
+        let choke = json!({
+            "protocol":1,"session":"s1","screen":"map","hudProtocol":2,"hudRevision":4,
+            "run":{"character":"IRONCLAD","act":1,"hp":25,"maxHp":80},
+            "map":{"current":{"col":1,"row":0},"nodes":nodes},
+            "options":[{"key":"1,1","id":"1,1","kind":"map","mapKind":"RestSite","col":1,"row":1,"enabled":true}]
+        });
+        coach.update(&choke);
+        assert_eq!(coach.live_state, LiveState::Idle);
+        let choke_route = coach.advice.as_ref().unwrap().recommended_route().unwrap();
+        assert_eq!(choke_route.option_key, "1,1");
+        assert_eq!(choke_route.nodes, vec![(1, 1), (1, 2), (2, 3)]);
+    }
+
+    /// Coach whose turn and strategy workers talk to `base`; profiles "fast" (realtime) and "deep"
+    /// (analysis) share one stored Anthropic key.
+    fn two_role_coach(dir: &Path, base: String) -> Coach {
+        let mut coach = Coach::open(dir.to_owned());
+        let turn_base = base.clone();
+        coach.queue = worker(coach.rev.clone(), coach.tx.clone(), move || {
+            let mut http = remote::client().unwrap();
+            http.mock_provider = Some((format!("{turn_base}/model"), Duration::from_secs(5)));
+            (remote::Codex::with_base_url(turn_base), Ok(http))
+        });
+        coach.strategy_queue = strategy_worker(coach.strategy_rev.clone(), coach.tx.clone(), move || {
+            let mut http = remote::client().unwrap();
+            http.mock_provider = Some((format!("{base}/strategy"), Duration::from_secs(5)));
+            Ok(http)
+        });
+        settings::write_provider_key(&coach.dir, "anthropic", "shared-key").unwrap();
+        let mut deep = Profile::default();
+        deep.id = "deep".into();
+        deep.model = "claude-opus-5-5".into();
+        coach.settings.profiles.push(deep);
+        coach.settings.analysis_profile = "deep".into();
+        coach.settings.ai_enabled = true;
+        coach
+    }
+
+    fn wait_for(coach: &mut Coach, done: impl Fn(&Coach) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !done(coach) {
+            assert!(Instant::now() < deadline, "condition not reached");
+            thread::sleep(Duration::from_millis(5));
+            coach.poll();
+        }
+    }
+
+    #[test]
+    fn slow_strategy_never_delays_turn_briefings_and_steers_later_ones() {
+        use super::combat::tests::frame;
+        let briefs = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let seen = briefs.clone();
+        let base = spawn_mock(move |_, path, _, body| {
+            let req: Value = serde_json::from_str(body).unwrap_or_default();
+            let payload: Value =
+                serde_json::from_str(s(&req["messages"][0], "content")).unwrap_or_default();
+            match path {
+                "/api/strategy" => {
+                    thread::sleep(Duration::from_millis(800));
+                    let plan = json!({"winCondition":"Kill slug 2 first","targetOrder":["slug:2","slug:1"],
+                        "threats":[],"potionPolicy":"","hpBudget":-1,"holdCards":[]});
+                    (200, "", anthropic_response(&plan))
+                }
+                "/api/model" => {
+                    let target = items(&payload["game"], "enemies").last().unwrap()["id"].clone();
+                    seen.lock().unwrap().push(payload);
+                    let reply = json!({"headline":"Focus the living target","planStyle":"coop","summary":"Focus the slug the strategy names.",
+                        "priorityTarget":target,"targetReason":"","contingencies":[],"coopNote":"",
+                        "cardGuides":[{"ref":"hand:c","role":"core","priority":1,"target":target,"note":""}],
+                        "openingSteps":[]});
+                    (200, "", anthropic_response(&reply))
+                }
+                _ => (200, "", "{}".into()),
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let mut coach = two_role_coach(dir.path(), base);
+        let mut f = frame();
+        f["allies"] = json!([
+            {"id":"p:me","isSelf":true,"hp":60,"ready":false},
+            {"id":"p:ally","isSelf":false,"hp":50,"ready":false}
+        ]);
+        f["enemies"][0]["intent"] = json!("Attack");
+        f["enemies"][0]["hp"] = json!(30);
+
+        coach.update(&f);
+        assert_eq!(coach.live_state, LiveState::Waiting, "automatic mode briefs the turn unasked");
+        assert!(coach.strategy_pending());
+        assert_eq!(coach.combat_focus, "coop", "teammates make co-op the default focus");
+        finish_live(&mut coach);
+        assert!(coach.strategy_pending(), "the turn briefing arrived while strategy was still planning");
+        assert!(briefs.lock().unwrap()[0]["strategy"].is_null());
+
+        wait_for(&mut coach, |c| !c.strategy_pending());
+        let briefing = |c: &Coach| c.advice.as_ref().unwrap().combat_plan.as_ref().unwrap().briefing.clone().unwrap();
+        assert!(briefing(&coach).contingencies[0].contains("Kill slug 2 first"));
+
+        // The strategy retargets immediately. The only recommended attack lost its target, so queue one re-brief.
+        f["enemies"].as_array_mut().unwrap().retain(|e| e["id"] != "slug:2");
+        coach.update(&f);
+        assert_eq!(briefing(&coach).priority_target, "slug:1");
+        assert!(coach.advice.as_ref().unwrap().choice.is_none());
+        assert_eq!(coach.live_state, LiveState::Waiting);
+
+        // A sharp rise in incoming damage queues one re-brief after the board settles;
+        // further ally plays push it back, and it fires at once when every teammate is done.
+        f["enemies"][0]["damage"] = json!(20);
+        f["enemies"][0]["hits"] = json!(1);
+        coach.update(&f);
+        assert_eq!(coach.live_state, LiveState::Waiting);
+        let settle = coach.due.unwrap();
+        f["combatTurn"]["allyPlays"] = json!(1);
+        coach.update(&f);
+        assert!(coach.due.unwrap() >= settle);
+        f["allies"][1]["ready"] = json!(true);
+        coach.update(&f);
+        assert!(coach.due.unwrap() <= Instant::now());
+        finish_live(&mut coach);
+        let briefs = briefs.lock().unwrap();
+        assert_eq!(briefs.len(), 2);
+        assert_eq!(briefs[1]["strategy"]["targetOrder"], json!(["slug:2", "slug:1"]));
+    }
+
+    #[test]
+    fn off_mode_makes_no_model_calls_in_combat() {
+        use super::combat::tests::frame;
+        let calls = Arc::new(AtomicU64::new(0));
+        let count = calls.clone();
+        let base = spawn_mock(move |_, path, _, _| {
+            if path == "/api/model" || path == "/api/strategy" {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+            (200, "", "{}".into())
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let mut coach = two_role_coach(dir.path(), base);
+        coach.settings.combat_auto_mode = AutoMode::Off;
+        coach.update(&frame());
+        coach.request_combat_with_focus(None, true);
+        finish_live(&mut coach);
+        assert_eq!(coach.live_state, LiveState::Idle);
+        assert!(!coach.strategy_pending());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn non_combat_decisions_follow_the_analysis_route() {
+        let models = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = models.clone();
+        let base = spawn_mock(move |_, path, _, body| {
+            if path == "/api/model" {
+                let req: Value = serde_json::from_str(body).unwrap_or_default();
+                seen.lock().unwrap().push(s(&req, "model").to_owned());
+            }
+            (200, "", "{}".into())
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let mut coach = two_role_coach(dir.path(), base);
+        coach.update(&reward_frame("v1"));
+        finish_live(&mut coach);
+        coach.settings.decisions_use_analysis = true;
+        coach.clear();
+        coach.update(&reward_frame("v2"));
+        finish_live(&mut coach);
+        assert_eq!(*models.lock().unwrap(), ["claude-haiku-5-5", "claude-opus-5-5"]);
     }
 }

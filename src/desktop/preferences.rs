@@ -5,9 +5,12 @@ use super::{
     },
     theme::{bold_font, tr, CAUTION, GOLD, INK, MUTED, POSITIVE, SURFACE_ALT},
 };
-use crate::coach::{Coach, CodexConnection, Profile, ProfileConnection, Settings};
-use eframe::egui::{self, ComboBox, Margin, RichText, TextEdit};
+use crate::coach::{Coach, CodexConnection, Settings};
+use eframe::egui::{self, Margin, RichText, TextEdit};
 use std::path::Path;
+
+mod ai_settings;
+pub use ai_settings::AiPage;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
@@ -26,6 +29,10 @@ pub struct Preferences {
     confirm_delete_codex_key: bool,
     legacy: String,
     pub notice: String,
+    /// Page shown beside the AI tab's sidebar.
+    pub ai_page: AiPage,
+    provider_key: String,
+    confirm_delete_provider_key: bool,
 }
 
 impl Preferences {
@@ -42,6 +49,9 @@ impl Preferences {
             confirm_delete_codex_key: false,
             legacy: String::new(),
             notice: String::new(),
+            ai_page: AiPage::Roles,
+            provider_key: String::new(),
+            confirm_delete_provider_key: false,
         }
     }
     fn select(&mut self, id: String) {
@@ -81,7 +91,7 @@ impl Preferences {
             for (tab, ko, eng) in [
                 (SettingsTab::General, "일반 · 오버레이", "General & Overlay"),
                 (SettingsTab::Codex, "Spire Codex API", "Spire Codex API"),
-                (SettingsTab::AiProfiles, "AI 프로필", "AI Profiles"),
+                (SettingsTab::AiProfiles, "AI", "AI"),
             ] {
                 if ui_tab_button(ui, tr(en, ko, eng), self.tab == tab).clicked() {
                     self.tab = tab;
@@ -94,7 +104,7 @@ impl Preferences {
         match self.tab {
             SettingsTab::General => self.settings_general(ui, coach, en),
             SettingsTab::Codex => self.settings_codex(ui, coach, en),
-            SettingsTab::AiProfiles => self.profiles(ui, coach, en),
+            SettingsTab::AiProfiles => self.ai_settings(ui, coach, en),
         }
     }
 
@@ -121,29 +131,6 @@ impl Preferences {
                 ui.checkbox(
                     &mut self.draft.show_guide,
                     tr(en, "런 코치 가이드 표시", "Show run coach guide"),
-                );
-
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(tr(en, "전투 AI 요청 방식", "Combat AI trigger")).color(MUTED));
-                    for (code, ko, eng) in [
-                        ("manual", "수동 요청", "Manual"),
-                        ("danger", "위험 턴·보스전 자동", "Auto on danger / boss"),
-                        ("always", "매 턴 자동", "Auto every turn"),
-                    ] {
-                        if ui_tab_button(ui, tr(en, ko, eng), self.draft.combat_auto_mode == code)
-                            .clicked()
-                        {
-                            self.draft.combat_auto_mode = code.to_owned();
-                        }
-                    }
-                });
-                ui.checkbox(
-                    &mut self.draft.combat_auto_continue,
-                    tr(
-                        en,
-                        "드로우로 새 카드를 뽑으면 전투 플랜 자동 이어받기",
-                        "Auto-continue combat plan after drawing new cards",
-                    ),
                 );
 
                 ui.horizontal_wrapped(|ui| {
@@ -481,364 +468,6 @@ impl Preferences {
                         ui.colored_label(INK, message);
                     }
                     CodexConnection::Finished(Err(message)) => {
-                        ui.colored_label(CAUTION, message);
-                    }
-                }
-            },
-        );
-    }
-
-    pub fn profiles(&mut self, ui: &mut egui::Ui, coach: &mut Coach, en: bool) {
-        section_box(
-            ui,
-            tr(en, "AI 추천 설정", "AI Recommendations"),
-            FrameTone::Iron,
-            |ui| {
-                ui.checkbox(
-                    &mut self.draft.ai_enabled,
-                    tr(en, "AI 추천 사용", "Enable AI recommendations"),
-                );
-                ui.add_space(4.0);
-                let target = &mut self.draft.live_profile;
-                let profiles = &self.draft.profiles;
-                let selected = profiles
-                    .iter()
-                    .find(|p| &p.id == target)
-                    .map(|p| p.name.as_str())
-                    .unwrap_or("—");
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(tr(en, "플레이 프로필", "Live profile")).color(MUTED));
-                    ComboBox::from_id_salt("live-profile")
-                        .selected_text(selected)
-                        .show_ui(ui, |ui| {
-                            for profile in profiles {
-                                ui.selectable_value(target, profile.id.clone(), &profile.name);
-                            }
-                        });
-                });
-            },
-        );
-
-        ui.add_space(10.0);
-        let name = self
-            .draft
-            .profiles
-            .iter()
-            .find(|p| p.id == self.selected)
-            .map(|p| p.name.clone())
-            .unwrap_or_default();
-        let mut selection = self.selected.clone();
-
-        section_box(
-            ui,
-            tr(en, "프로필 편집", "Edit Profile"),
-            FrameTone::Iron,
-            |ui| {
-                ui.spacing_mut().item_spacing.y = 8.0;
-                ui.horizontal_wrapped(|ui| {
-                    ComboBox::from_id_salt("edit_profile")
-                        .selected_text(name)
-                        .show_ui(ui, |ui| {
-                            for profile in &self.draft.profiles {
-                                ui.selectable_value(
-                                    &mut selection,
-                                    profile.id.clone(),
-                                    &profile.name,
-                                );
-                            }
-                        });
-                    if ui_button(ui, tr(en, "새 프로필", "New"), FrameTone::Iron, true).clicked() {
-                        let mut p = Profile::new();
-                        p.name = tr(en, "새 프로필", "New profile").into();
-                        selection = p.id.clone();
-                        self.draft.profiles.push(p);
-                    }
-                    if ui_button(ui, tr(en, "복제", "Duplicate"), FrameTone::Iron, true).clicked() {
-                        if let Some(mut p) = self
-                            .draft
-                            .profiles
-                            .iter()
-                            .find(|p| p.id == selection)
-                            .cloned()
-                        {
-                            p.id = Profile::new().id;
-                            p.name = format!("{} ({})", p.name, tr(en, "사본", "copy"));
-                            selection = p.id.clone();
-                            self.draft.profiles.push(p);
-                        }
-                    }
-                    if ui_button(
-                        ui,
-                        tr(en, "삭제", "Delete"),
-                        FrameTone::Crimson,
-                        self.draft.profiles.len() > 1,
-                    )
-                    .clicked()
-                    {
-                        self.draft.profiles.retain(|p| p.id != selection);
-                        let first = self.draft.profiles[0].id.clone();
-                        if self.draft.live_profile == selection {
-                            self.draft.live_profile = first.clone();
-                        }
-                        selection = first;
-                    }
-                });
-                if self.selected != selection {
-                    coach.models.clear();
-                    coach.clear_profile_test();
-                }
-                self.select(selection);
-                let Some(p) = self
-                    .draft
-                    .profiles
-                    .iter_mut()
-                    .find(|p| p.id == self.selected)
-                else {
-                    return;
-                };
-
-                egui::Grid::new("profile_fields")
-                    .num_columns(2)
-                    .spacing([14., 8.])
-                    .show(ui, |ui| {
-                        ui.label(tr(en, "이름", "Name"));
-                        ui.text_edit_singleline(&mut p.name);
-                        ui.end_row();
-                        ui.label(tr(en, "제공자", "Provider"));
-                        let old = p.provider.clone();
-                        ComboBox::from_id_salt("provider")
-                            .selected_text(&p.provider)
-                            .show_ui(ui, |ui| {
-                                for (id, name) in [
-                                    ("openai", "OpenAI"),
-                                    ("anthropic", "Anthropic"),
-                                    ("deepseek", "DeepSeek"),
-                                    ("zai", "Z.ai"),
-                                ] {
-                                    ui.selectable_value(&mut p.provider, id.into(), name);
-                                }
-                            });
-                        ui.end_row();
-                        if old != p.provider {
-                            p.key_ref.clear();
-                            p.model = match p.provider.as_str() {
-                                "openai" => "gpt-6-luna",
-                                "deepseek" => "deepseek-flash",
-                                "zai" => "glm-5.3-flash",
-                                _ => "claude-haiku-5-5",
-                            }
-                            .into();
-                            p.thinking.clear();
-                            p.effort.clear();
-                            self.key.clear();
-                            self.confirm_delete_key = false;
-                            coach.models.clear();
-                            coach.clear_profile_test();
-                        }
-                        let previous_model = p.model.clone();
-                        ui.label(tr(en, "모델 ID", "Model ID"));
-                        ui.text_edit_singleline(&mut p.model);
-                        ui.end_row();
-                        if !coach.models.is_empty() {
-                            ui.label(tr(en, "모델 목록", "Available models"));
-                            ComboBox::from_id_salt("remote_models")
-                                .selected_text(tr(en, "모델 선택", "Choose model"))
-                                .show_ui(ui, |ui| {
-                                    for model in &coach.models {
-                                        ui.selectable_value(&mut p.model, model.clone(), model);
-                                    }
-                                });
-                            ui.end_row();
-                        }
-                        let efforts = p.efforts();
-                        if previous_model != p.model && !efforts.contains(&p.effort.as_str()) {
-                            p.effort.clear();
-                        }
-                        if !efforts.is_empty() {
-                            ui.label(tr(en, "추론 강도", "Reasoning effort"));
-                            ComboBox::from_id_salt("effort")
-                                .selected_text(if p.effort.is_empty() {
-                                    tr(en, "모델 기본값", "Model default")
-                                } else {
-                                    &p.effort
-                                })
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(
-                                        &mut p.effort,
-                                        String::new(),
-                                        tr(en, "모델 기본값", "Model default"),
-                                    );
-                                    for &v in efforts {
-                                        ui.selectable_value(&mut p.effort, v.into(), v);
-                                    }
-                                });
-                            ui.end_row();
-                        }
-                        if p.provider == "anthropic" {
-                            ui.label(tr(en, "사고 모드", "Thinking mode"));
-                            ComboBox::from_id_salt("thinking")
-                                .selected_text(if p.thinking.is_empty() {
-                                    tr(en, "모델 기본값", "Model default")
-                                } else {
-                                    &p.thinking
-                                })
-                                .show_ui(ui, |ui| {
-                                    for v in ["", "disabled", "adaptive", "between_tools"] {
-                                        ui.selectable_value(
-                                            &mut p.thinking,
-                                            v.into(),
-                                            if v.is_empty() {
-                                                tr(en, "모델 기본값", "Model default")
-                                            } else {
-                                                v
-                                            },
-                                        );
-                                    }
-                                });
-                            ui.end_row();
-                        }
-                        ui.label(tr(en, "최대 응답 토큰", "Max output tokens"));
-                        ui.add(
-                            egui::DragValue::new(&mut p.max_tokens)
-                                .range(64..=16384)
-                                .speed(64.),
-                        );
-                        ui.end_row();
-                    });
-
-                let mut separate = !p.key_ref.is_empty() && p.key_ref != p.provider;
-                if ui
-                    .checkbox(
-                        &mut separate,
-                        tr(
-                            en,
-                            "이 프로필 전용 API 키",
-                            "Use a separate key for this profile",
-                        ),
-                    )
-                    .changed()
-                {
-                    p.key_ref = if separate {
-                        format!("{}-{}", p.provider, p.id)
-                    } else {
-                        String::new()
-                    };
-                    self.key.clear();
-                    self.confirm_delete_key = false;
-                }
-                let edited = p.clone();
-                let saved_key = coach.profile_has_key(&edited);
-                ui.label(
-                    RichText::new(if saved_key {
-                        tr(en, "API 키 저장됨", "API key saved")
-                    } else {
-                        tr(en, "API 키", "API key")
-                    })
-                    .color(if saved_key { POSITIVE } else { MUTED }),
-                );
-                let key_input = ui.add(
-                    TextEdit::singleline(&mut self.key)
-                        .password(true)
-                        .desired_width(f32::INFINITY)
-                        .hint_text(tr(
-                            en,
-                            "새 키를 입력할 때만 작성",
-                            "Enter only to replace the key",
-                        )),
-                );
-                if key_input.changed() {
-                    coach.clear_profile_test();
-                    self.notice.clear();
-                    self.confirm_delete_key = false;
-                }
-
-                let busy = matches!(
-                    coach.profile_connection,
-                    ProfileConnection::Testing | ProfileConnection::FetchingModels
-                );
-                let mut fetch = false;
-                let mut test = false;
-                let mut remove = false;
-                let mut save = false;
-                ui.horizontal_wrapped(|ui| {
-                    save = ui_button(
-                        ui,
-                        tr(en, "프로필 저장", "Save profile"),
-                        FrameTone::Gold,
-                        true,
-                    )
-                    .clicked();
-                    fetch = ui_button(
-                        ui,
-                        tr(en, "모델 목록 조회", "Fetch models"),
-                        FrameTone::Iron,
-                        !busy,
-                    )
-                    .clicked();
-                    test = ui_button(
-                        ui,
-                        tr(en, "연결 테스트", "Test connection"),
-                        FrameTone::Iron,
-                        !busy,
-                    )
-                    .clicked();
-                    if saved_key
-                        && ui_button(
-                            ui,
-                            if self.confirm_delete_key {
-                                tr(en, "키 삭제 확인", "Confirm deletion")
-                            } else {
-                                tr(en, "키 삭제", "Delete key")
-                            },
-                            FrameTone::Crimson,
-                            true,
-                        )
-                        .clicked()
-                    {
-                        if self.confirm_delete_key {
-                            remove = true;
-                        } else {
-                            self.confirm_delete_key = true;
-                        }
-                    }
-                });
-                if remove {
-                    self.confirm_delete_key = false;
-                    coach.clear_profile_test();
-                    self.notice = coach
-                        .remove_profile_key(&edited)
-                        .map(|_| tr(en, "키를 삭제했습니다.", "Key deleted.").into())
-                        .unwrap_or_else(|e| e);
-                }
-                if save {
-                    self.save(coach, en);
-                }
-                if fetch || test {
-                    self.notice.clear();
-                    let _ = if fetch {
-                        coach.list_draft(&edited, &self.key)
-                    } else {
-                        coach.test_draft(&edited, &self.key)
-                    };
-                }
-                match &coach.profile_connection {
-                    ProfileConnection::Idle => {}
-                    ProfileConnection::Testing => {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label(tr(en, "AI 연결 테스트 중…", "Testing AI connection…"));
-                        });
-                    }
-                    ProfileConnection::FetchingModels => {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label(tr(en, "모델 목록 조회 중…", "Fetching model list…"));
-                        });
-                    }
-                    ProfileConnection::Finished(Ok(message)) => {
-                        ui.colored_label(POSITIVE, message);
-                    }
-                    ProfileConnection::Finished(Err(message)) => {
                         ui.colored_label(CAUTION, message);
                     }
                 }

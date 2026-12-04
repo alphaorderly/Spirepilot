@@ -81,5 +81,8 @@ internal static class FeatureRouter {
             capabilities.Remove("event");
             capabilities.Remove("ancient");
         }
+        if (Equals(frame["screen"], "ancient")) {
+            guard("ancientMap", () => MapReader.AttachGraph(frame, state, player));
+        }
     }
 }

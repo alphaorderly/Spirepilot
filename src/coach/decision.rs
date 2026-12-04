@@ -219,6 +219,16 @@ const ITEM_FIELDS: &[&str] = &[
     "upgradeLevel",
     "upgraded",
     "damage",
+    "damageByTarget",
+    "damageModel",
+    "powered",
+    "selfHpLoss",
+    "xHits",
+    "xBonus",
+    "effectsIncomplete",
+    "starGain",
+    "applies",
+    "energyGain",
     "baseDamage",
     "hits",
     "block",
@@ -257,6 +267,9 @@ const ITEM_FIELDS: &[&str] = &[
     "hand",
     "character",
     "stars",
+    "usesBoots",
+    "quests",
+    "votes",
 ];
 pub fn semantic(frame: &Value) -> Value {
     let mut out = only(
@@ -301,6 +314,9 @@ pub fn semantic(frame: &Value) -> Value {
             "discardPile",
             "exhaustPile",
             "stars",
+            "endTurnBlock",
+            "enemyWeakMultiplier",
+            "enemyVulnerableMultiplier",
             "potionCapacity",
             "ascension",
             "runStartTime",
@@ -354,12 +370,18 @@ pub fn semantic(frame: &Value) -> Value {
     if s(frame, "screen") == "map" || s(frame, "screen") == "ancient" {
         out["map"] = only(
             &frame["map"],
-            &["current", "boots", "act", "col", "row", "visited"],
+            &["current", "boots", "act", "col", "row", "visited", "unknownOdds"],
         );
         out["map"]["nodes"] = items(&frame["map"], "nodes")
             .iter()
-            .map(|n| only(n, &["col", "row", "kind", "available", "children"]))
+            .map(|n| only(n, &["col", "row", "kind", "available", "children", "quests"]))
             .collect();
+        if s(frame, "screen") == "map" && !items(frame, "allies").is_empty() {
+            out["allies"] = items(frame, "allies")
+                .iter()
+                .map(|v| only(v, &["id", "character", "isSelf", "hp", "maxHp", "gold"]))
+                .collect();
+        }
     }
     out
 }

@@ -80,6 +80,18 @@ impl Client {
         advice: Option<&Advice>,
         hidden: bool,
     ) -> Value {
+        self.reply_with_route(frame, settings, live, advice, hidden, None)
+    }
+
+    pub fn reply_with_route(
+        &self,
+        frame: &Value,
+        settings: &Settings,
+        live: &LiveState,
+        advice: Option<&Advice>,
+        hidden: bool,
+        selected_route: Option<&str>,
+    ) -> Value {
         let status = match live {
             // A statistics preview has no model judgement, so the scene keeps its own title.
             LiveState::Idle
@@ -103,13 +115,32 @@ impl Client {
             .filter(|_| frame["combatTurn"]["ready"] != false)
             .and_then(|t| t.safety_warning.clone());
         let combat_tactics = tactics.as_ref().map(|t| t.to_hud_json());
+        // A verified local kill line outranks the model's pick, so card and target highlights agree with it.
+        let lethal_first = tactics
+            .as_ref()
+            .and_then(|t| t.lethal_plan.as_ref())
+            .and_then(|plan| plan.steps.first());
+        // The play target belongs to the highlighted card; the briefing's focus enemy travels separately.
+        let focus_target = advice.and_then(Advice::combat_focus);
+        let (choice, target) = match lethal_first {
+            Some(step) => (
+                Some(step.key.as_str()),
+                (!step.target.is_empty()).then_some(step.target.as_str()),
+            ),
+            None => (
+                advice.and_then(|a| a.choice.as_deref()),
+                advice.and_then(Advice::combat_target),
+            ),
+        };
         json!({
             "protocol": 2, "client": self.id, "session": frame["session"],
             "screen": frame["screen"], "revision": frame["hudRevision"], "request": frame["hudRequest"]["number"],
             "status": status, "hidden": hidden,
-            "choice": advice.and_then(|a| a.choice.as_deref()), "target": advice.and_then(Advice::combat_target),
+            "choice": choice, "target": target, "focusTarget": focus_target,
+            "selectedRoute": (frame["screen"] == "map").then_some(selected_route).flatten(),
             "combatGuard": combat_guard,
             "combatTactics": combat_tactics,
+            "combatState": frame["combatState"],
             "presentation": advice.map(|a| super::hud_presentation::presentation(frame, a, settings.language == "en"))
         })
     }

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Godot;
 
 namespace SpirepilotBridge;
@@ -24,6 +25,7 @@ internal sealed class InfoHoverTooltip : IDisposable {
     private bool placeRight = true;
     private bool placeLeft;
     private int fontSize = 14;
+    private readonly List<Rect2> avoid = new();
 
     public InfoHoverTooltip(Control hudRoot) {
         root = hudRoot;
@@ -69,13 +71,17 @@ internal sealed class InfoHoverTooltip : IDisposable {
     public bool IsOwnedByOther(object key) =>
         GodotObject.IsInstanceValid(box) && box.Visible && ownerKey != null && !Equals(ownerKey, key);
 
-    public void Show(object key, Texture2D? icon, string title, string badge, string body, Color accent, Control anchorControl, bool rightOfDock, float dockRightX = 0f, bool preferLeft = false) {
+    public void Show(object key, Texture2D? icon, string title, string badge, string body, Color accent, Control anchorControl, bool rightOfDock, float dockRightX = 0f, bool preferLeft = false, IReadOnlyList<Rect2>? avoidRects = null) {
         if (!GodotObject.IsInstanceValid(box) || !GodotObject.IsInstanceValid(root)) return;
         ownerKey = key;
         anchor = anchorControl;
         placeRight = rightOfDock;
         placeLeft = preferLeft;
         rightEdgeHint = dockRightX;
+        avoid.Clear();
+        if (avoidRects != null) {
+            for (int i = 0; i < avoidRects.Count; i++) avoid.Add(avoidRects[i]);
+        }
 
         box.AddThemeStyleboxOverride("panel", HudStyle.StsCard(HudStyle.StsTealDeep, accent, 12, 10, 8, 2));
         iconRect.Visible = icon != null;
@@ -95,6 +101,7 @@ internal sealed class InfoHoverTooltip : IDisposable {
         if (onlyIfKey != null && !Equals(ownerKey, onlyIfKey)) return;
         ownerKey = null;
         anchor = null;
+        avoid.Clear();
         if (GodotObject.IsInstanceValid(box)) box.Visible = false;
     }
 
@@ -134,6 +141,36 @@ internal sealed class InfoHoverTooltip : IDisposable {
                 x = rect.GetCenter().X - size.X * 0.5f;
                 y = rect.Position.Y - size.Y - 16f;
                 if (y < margin) y = rect.End.Y + 14f;
+            }
+        } else if (avoid.Count > 0) {
+            // Avoid covering shop prices or the HUD panel when showing an item hover tooltip.
+            float ownPriceEndY = rect.End.Y;
+            for (int i = 0; i < avoid.Count; i++) {
+                var a = avoid[i];
+                if (a.Position.X < rect.End.X && a.End.X > rect.Position.X && a.Position.Y >= rect.GetCenter().Y && a.Position.Y <= rect.End.Y + 56f)
+                    ownPriceEndY = Math.Max(ownPriceEndY, a.End.Y);
+            }
+            var candidates = new[] {
+                new Vector2(rect.Position.X - size.X - 16f, rect.GetCenter().Y - size.Y * 0.5f),
+                new Vector2(rect.End.X + 16f, rect.GetCenter().Y - size.Y * 0.5f),
+                new Vector2(rect.GetCenter().X - size.X * 0.5f, rect.Position.Y - size.Y - 34f),
+                new Vector2(rect.GetCenter().X - size.X * 0.5f, ownPriceEndY + 12f),
+            };
+            float bestLoss = float.MaxValue;
+            x = rect.GetCenter().X - size.X * 0.5f;
+            y = ownPriceEndY + 12f;
+            foreach (var cand in candidates) {
+                float cx = Math.Clamp(cand.X, margin, Math.Max(margin, viewport.X - size.X - margin));
+                float cy = Math.Clamp(cand.Y, margin, Math.Max(margin, viewport.Y - size.Y - margin));
+                var candidateRect = new Rect2(cx, cy, size.X, size.Y);
+                float loss = candidateRect.Intersection(rect).Area;
+                for (int i = 0; i < avoid.Count; i++) loss += candidateRect.Intersection(avoid[i]).Area * 4f;
+                if (loss < bestLoss) {
+                    bestLoss = loss;
+                    x = cx;
+                    y = cy;
+                    if (loss <= 0f) break;
+                }
             }
         } else {
             // Place cleanly below the hovered element (clear of card stat pill when hovering large cards).

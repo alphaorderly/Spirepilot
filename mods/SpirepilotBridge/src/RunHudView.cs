@@ -39,7 +39,12 @@ internal sealed class RunHudView : IDisposable {
     private readonly ScrollContainer comparison = new() { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
     private readonly Label comparisonText = HudStyle.Label();
 
+    public readonly Button RouteCycle = new();
     public readonly Button Guide = new();
+    // Map only: draw the shown route with the game's pen, or erase all of the player's map lines.
+    private readonly HBoxContainer drawRow = new() { Visible = false };
+    public readonly Button DrawRoute = new() { FocusMode = Control.FocusModeEnum.None, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+    public readonly Button ClearDrawing = new() { FocusMode = Control.FocusModeEnum.None };
 
     // Right-side details drawer
     private readonly PanelContainer drawer = new();
@@ -131,6 +136,15 @@ internal sealed class RunHudView : IDisposable {
         comparisonText.AddThemeColorOverride("font_color", HudStyle.Ink.Darkened(.08f));
         comparison.Hide();
 
+        RouteCycle.Pressed += routeClick;
+        RouteCycle.Hide();
+        dock.AddChild(RouteCycle);
+
+        drawRow.AddThemeConstantOverride("separation", 5);
+        drawRow.AddChild(DrawRoute);
+        drawRow.AddChild(ClearDrawing);
+        dock.AddChild(drawRow);
+
         Guide.Pressed += guideClick;
         dock.AddChild(Guide);
 
@@ -189,12 +203,36 @@ internal sealed class RunHudView : IDisposable {
         InfoTooltip.SetFontSize(desired);
     }
 
-    public void Shortcuts(bool ko, bool ready, bool retry, string model) {
+    public void Shortcuts(bool ko, bool ready, bool retry, string model, bool hasRoutes = false) {
         string mods = OperatingSystem.IsMacOS() ? "⌥⇧ " : "Alt+Shift ";
         string action = ready ? (ko ? "R 요청 · " : "R Plan · ") : retry ? (ko ? "R 재시도 · " : "R Retry · ") : "";
-        string keys = mods + action + (ko ? "D 상세 · G 숨김" : "D Details · G Hide");
+        string routeKey = hasRoutes ? (ko ? "T 경로 전환 · " : "T Next route · ") : "";
+        string keys = mods + action + routeKey + (ko ? "D 상세 · G 숨김" : "D Details · G Hide");
         Guide.TooltipText = model.Length > 0 ? model + "\n" + keys : keys;
     }
+
+    public void SetMapDrawing(bool visible, bool canDraw, bool ko) {
+        drawRow.Visible = visible;
+        if (!visible) return;
+        DrawRoute.Disabled = !canDraw;
+        string draw = ko ? "✎ 경로 그리기" : "✎ Draw route";
+        string clear = ko ? "지우기" : "Clear";
+        if (DrawRoute.Text != draw) DrawRoute.Text = draw;
+        if (ClearDrawing.Text != clear) ClearDrawing.Text = clear;
+        DrawRoute.TooltipText = ko ? "표시된 경로를 지도에 펜으로 그립니다" : "Draw the shown route on the map with the pen";
+        ClearDrawing.TooltipText = ko ? "지도에 그린 내 선을 모두 지웁니다" : "Erase all of your lines on the map";
+    }
+
+    public void SetRouteSwitcher(bool visible, int index, int total, bool ko) {
+        RouteCycle.Visible = visible && total > 1;
+        string label = total > 1
+            ? (ko ? $"다른 경로 보기 ({index + 1}/{total}) ▸" : $"Next route ({index + 1}/{total}) ▸")
+            : (ko ? "다른 출발점 보기" : "Preview next start");
+        if (RouteCycle.Visible && RouteCycle.Text != label) RouteCycle.Text = label;
+        if (cycle.Text != label) cycle.Text = label;
+    }
+
+    public float TopBarBottom => MeasureTopBarBottom(Root.GetViewportRect().Size);
 
     public void Portrait(Texture2D? texture, string energyCost) {
         artFrame.Visible = texture != null;
@@ -263,7 +301,6 @@ internal sealed class RunHudView : IDisposable {
         evidence.Set(rows);
         close.Text = ko ? "닫기" : "Close";
         cycle.Visible = routes;
-        cycle.Text = ko ? "다른 출발점 보기" : "Preview next start";
     }
 
     public bool NextPage() {
@@ -288,13 +325,18 @@ internal sealed class RunHudView : IDisposable {
         }
     }
 
-    public void Place(string? position, List<Control> anchors) {
+    public void Place(string? position, List<Control> anchors, bool map = false) {
         var size = Root.GetViewportRect().Size;
         Root.Size = size;
         bool right = position is "top-right" or "bottom-right";
         bool bottom = position is "bottom-left" or "bottom-right";
         const float margin = 12f, gap = 10f;
         float topY = MeasureTopBarBottom(size) + 8f;
+        if (map) {
+            // On the map the panel sits right under the relic row and never covers the pen / eraser tools.
+            topY = Math.Max(topY, MeasureRelicBottom(size) + 8f);
+            anchors = anchors.Concat(MapRouteDrawer.ToolControls()).ToList();
+        }
         float width = Math.Min(Math.Clamp(size.X * .21f + (fontSize - 14) * 5f, 250f, 330f), size.X * .34f);
         float baseline = size.Y - margin;
 
@@ -334,6 +376,16 @@ internal sealed class RunHudView : IDisposable {
                 Math.Clamp(panel.Position.Y, topY, Math.Max(topY, baseline - drawer.Size.Y)));
         }
         InfoTooltip.RefreshPosition();
+    }
+
+    private static float MeasureRelicBottom(Vector2 viewport) {
+        try {
+            if (NRun.Instance?.GlobalUi?.RelicInventory is { } relics && GodotObject.IsInstanceValid(relics) && relics.IsVisibleInTree()) {
+                var rect = relics.GetGlobalRect();
+                if (rect.Size.Y > 4f && rect.End.Y < viewport.Y * .4f) return rect.End.Y;
+            }
+        } catch (Exception) { }
+        return 0f;
     }
 
     private float MeasureTopBarBottom(Vector2 viewport) {

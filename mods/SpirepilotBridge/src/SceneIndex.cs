@@ -92,7 +92,8 @@ internal static class HudBindings {
     // Ephemeral bindings stay on the game thread. The publisher only sees copied fields.
     private static readonly Dictionary<Fields, Control> anchors = new();
     private static readonly Dictionary<Fields, Func<Texture2D?>> portraits = new();
-    internal static void BeginSample() { anchors.Clear(); portraits.Clear(); }
+    private static readonly List<Control> protectedControls = new();
+    internal static void BeginSample() { anchors.Clear(); portraits.Clear(); protectedControls.Clear(); }
     internal static void Artwork(Fields row, Func<Texture2D?> fetch) => portraits[row] = fetch;
     internal static Texture2D? Portrait(Fields row) {
         // Modded cards and transitioning holders may have no loadable art.
@@ -101,4 +102,8 @@ internal static class HudBindings {
     }
     internal static Control? Bound(Fields row) => anchors.GetValueOrDefault(row);
     internal static void Anchor(Fields row, Control control) => anchors[row] = control;
+    internal static void Protect(Control control) {
+        if (!protectedControls.Contains(control)) protectedControls.Add(control);
+    }
+    internal static IReadOnlyList<Control> Protected() => protectedControls;
 }

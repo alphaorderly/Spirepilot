@@ -51,7 +51,10 @@ internal sealed record EnemyPatternSnapshot(
     string? ThreatBadgeKo,
     string? ThreatBadgeEn,
     string[] ExpandedLinesKo,
-    string[] ExpandedLinesEn
+    string[] ExpandedLinesEn,
+    /// Some rounds of this enemy's moves were not observed (mod attached mid-fight, skipped frames):
+    /// repeat rules cannot be checked, so every candidate is listed without probabilities.
+    bool HistoryGap = false
 );
 
 // Zero-hook runtime inspector for STS2's MonsterMoveStateMachine.
@@ -63,10 +66,12 @@ internal static class MonsterPatternReader {
         public int LastRound = -1;
         public string LastMoveId = "";
         public readonly List<string> Moves = new();
+        public bool Gap;
     }
 
     private sealed record RawMoveDetail(bool IsCard, Type ModelType, int? Amount);
-    private sealed record IlInstr(OpCode OpCode, object? Operand);
+    /// <summary>One decoded IL instruction; Target is the absolute offset a branch jumps to.</summary>
+    internal sealed record IlInstr(OpCode OpCode, object? Operand, int Offset = 0, int? Target = null);
 
     private static readonly FieldInfo? InitialStateField =
         typeof(MonsterMoveStateMachine).GetField("_initialState", BindingFlags.NonPublic | BindingFlags.Instance);
@@ -140,6 +145,8 @@ internal static class MonsterPatternReader {
             // Record move transitions cleanly on round changes without Harmony hooks.
             int round = state.RoundNumber;
             if (currentMove != null && (round != history.LastRound || history.Moves.Count == 0)) {
+                // First seen after round 1, or a round was skipped: earlier moves are unknown.
+                if (history.Moves.Count == 0 ? round > 1 : round > history.LastRound + 1) history.Gap = true;
                 history.LastRound = round;
                 history.LastMoveId = currentMove.Id;
                 history.Moves.Add(currentMove.Id);
@@ -152,6 +159,7 @@ internal static class MonsterPatternReader {
 
             string monsterTypeName = monster.GetType().Name;
             var nextMoves = ResolveNextMoves(enemy, state, sm, monsterTypeName, currentMove ?? currentState, history, depth: 0);
+            if (history.Gap) nextMoves = nextMoves.Select(m => m with { Prob = null }).ToList();
             var cycle = currentMove != null ? DetectCycle(enemy, state, sm, currentMove) : null;
 
             int nextMaxDamage = 0;
@@ -219,7 +227,8 @@ internal static class MonsterPatternReader {
                 ThreatBadgeKo: threatKo,
                 ThreatBadgeEn: threatEn,
                 ExpandedLinesKo: expKo,
-                ExpandedLinesEn: expEn
+                ExpandedLinesEn: expEn,
+                HistoryGap: history.Gap
             );
             LiveSnapshots[enemyId] = snap;
             return ToFields(snap);
@@ -252,6 +261,9 @@ internal static class MonsterPatternReader {
             ["nextNoAttack"] = snap.NextNoAttack,
             ["nextHeavyDebuff"] = snap.NextHeavyDebuff,
             ["hasConditionalBranch"] = snap.HasConditionalBranch,
+            // Single source of the heavy-threat rule: the coach uses this instead of its own threshold.
+            ["heavy"] = snap.ThreatBadgeEn != null,
+            ["historyGap"] = snap.HistoryGap,
         };
 
         var root = new Fields {
@@ -347,7 +359,7 @@ internal static class MonsterPatternReader {
     }
 
     private static bool IsBranchEligible(string stateId, MoveRepeatType repeatType, int maxTimes, int cooldown, MoveHistory history) {
-        if (history.Moves.Count == 0) return true;
+        if (history.Moves.Count == 0 || history.Gap) return true;
         if (repeatType == MoveRepeatType.UseOnlyOnce && history.Moves.Contains(stateId))
             return false;
 
@@ -801,7 +813,7 @@ internal static class MonsterPatternReader {
         return false;
     }
 
-    private static List<IlInstr> ReadIl(MethodInfo method) {
+    internal static List<IlInstr> ReadIl(MethodInfo method) {
         var il = method.GetMethodBody()?.GetILAsByteArray();
         var list = new List<IlInstr>();
         if (il == null) return list;
@@ -809,6 +821,8 @@ internal static class MonsterPatternReader {
         var methodArgs = method.IsGenericMethod ? method.GetGenericArguments() : Type.EmptyTypes;
         int offset = 0;
         while (offset < il.Length) {
+            int start = offset;
+            int? branchTarget = null;
             byte b = il[offset++];
             OpCode op;
             if (b == 0xfe) {
@@ -822,10 +836,16 @@ internal static class MonsterPatternReader {
                 switch (op.OperandType) {
                     case OperandType.InlineNone: break;
                     case OperandType.ShortInlineBrTarget:
-                    case OperandType.ShortInlineVar: offset += 1; break;
+                        branchTarget = offset + 1 + (sbyte)il[offset];
+                        offset += 1;
+                        break;
+                    case OperandType.ShortInlineVar: operand = (int)il[offset++]; break;
                     case OperandType.ShortInlineI: operand = (int)(sbyte)il[offset++]; break;
-                    case OperandType.InlineVar: offset += 2; break;
+                    case OperandType.InlineVar: operand = (int)BitConverter.ToUInt16(il, offset); offset += 2; break;
                     case OperandType.InlineBrTarget:
+                        branchTarget = offset + 4 + BitConverter.ToInt32(il, offset);
+                        offset += 4;
+                        break;
                     case OperandType.ShortInlineR: offset += 4; break;
                     case OperandType.InlineI: operand = BitConverter.ToInt32(il, offset); offset += 4; break;
                     case OperandType.InlineI8:
@@ -854,7 +874,7 @@ internal static class MonsterPatternReader {
                         break;
                 }
             } catch (Exception) { break; }
-            list.Add(new IlInstr(op, operand));
+            list.Add(new IlInstr(op, operand, start, branchTarget));
         }
         return list;
     }
@@ -874,11 +894,13 @@ internal static class MonsterPatternReader {
             var m = snap.Next[0];
             lines.Add(L("다음 턴 (확정): ", "Next turn (100%): ") + FormatMoveEntry(m, ko));
         } else {
-            lines.Add(L("다음 턴 예상:", "Next turn:"));
+            lines.Add(snap.HistoryGap
+                ? L("다음 턴 후보 (기록 불완전, 확률 미표시):", "Next turn candidates (incomplete history, no odds):")
+                : L("다음 턴 예상:", "Next turn:"));
             foreach (var m in snap.Next.Take(4)) {
                 string tag = m.ConditionEn != null
                     ? (ko ? m.ConditionKo! : m.ConditionEn!)
-                    : $"{m.Prob ?? 0}%";
+                    : m.Prob is int prob ? $"{prob}%" : L("후보", "maybe");
                 string rule = ko ? (m.RuleKo ?? "") : (m.RuleEn ?? "");
                 string rulePart = rule.Length > 0 ? $" ({rule})" : "";
                 lines.Add($"• {tag}{rulePart} — {FormatMoveEntry(m, ko)}");

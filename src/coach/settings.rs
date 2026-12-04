@@ -173,14 +173,18 @@ impl Profile {
         }
         Ok(())
     }
-    fn legacy(v: &Value) -> Self {
-        let provider = v["provider"].as_str().unwrap_or("anthropic");
-        let default_model = match provider {
+    /// The fast model a new profile of `provider` starts with.
+    pub fn default_model(provider: &str) -> &'static str {
+        match provider {
             "openai" => "gpt-6-luna",
             "deepseek" => "deepseek-flash",
             "zai" => "glm-5.3-flash",
             _ => "claude-haiku-5-5",
-        };
+        }
+    }
+    fn legacy(v: &Value) -> Self {
+        let provider = v["provider"].as_str().unwrap_or("anthropic");
+        let default_model = Self::default_model(provider);
         Self {
             id: v["id"].as_str().unwrap_or("default").into(),
             name: v["name"].as_str().unwrap_or("기본 프로필").into(),
@@ -201,6 +205,26 @@ fn safe_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+/// When the coach calls a model during combat without being asked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AutoMode {
+    /// No model calls in combat; local analysis and statistics only.
+    Off,
+    /// Only the player's button calls the model (draw continuation still follows its own toggle).
+    Manual,
+    /// Turn start fires only on dangerous turns; mid-turn reanalysis follows the toggles.
+    Danger,
+    /// Every turn start fires; mid-turn reanalysis follows the toggles.
+    #[default]
+    Always,
+}
+impl AutoMode {
+    pub fn automatic(self) -> bool {
+        matches!(self, Self::Danger | Self::Always)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -210,10 +234,23 @@ pub struct Settings {
     pub position: String,
     pub font_size: f32,
     pub ai_enabled: bool,
-    pub combat_auto_mode: String,
+    pub combat_auto_mode: AutoMode,
     pub combat_auto_continue: bool,
     pub profiles: Vec<Profile>,
+    /// Realtime role: per-turn combat briefings, and every other decision unless routed to analysis.
     pub live_profile: String,
+    /// Analysis role: whole-combat strategy. Empty runs the coach on the realtime profile alone.
+    pub analysis_profile: String,
+    /// Send map, reward, shop and event decisions to the analysis profile.
+    pub decisions_use_analysis: bool,
+    /// Ask the analysis profile for a strategy when a combat starts or new enemies join.
+    pub auto_strategy: bool,
+    /// Re-brief after ally actions break the plan (multiplayer).
+    pub auto_reanalyze_allies: bool,
+    /// Automatic briefings allowed per player turn; 0 disables them.
+    pub auto_turn_budget: u8,
+    /// Strategy requests allowed per combat; 0 disables them.
+    pub auto_combat_budget: u8,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -224,10 +261,16 @@ impl Default for Settings {
             position: "bottom-left".into(),
             font_size: 14.,
             ai_enabled: false,
-            combat_auto_mode: "manual".into(),
-            combat_auto_continue: false,
+            combat_auto_mode: AutoMode::Always,
+            combat_auto_continue: true,
             profiles: vec![Profile::default()],
             live_profile: "default".into(),
+            analysis_profile: String::new(),
+            decisions_use_analysis: false,
+            auto_strategy: true,
+            auto_reanalyze_allies: true,
+            auto_turn_budget: 3,
+            auto_combat_budget: 3,
         }
     }
 }
@@ -247,6 +290,23 @@ impl Settings {
             .find(|p| p.id == id)
             .ok_or_else(|| "Profile not found".into())
     }
+    /// The analysis-role profile, when one is assigned.
+    pub fn analysis(&self) -> Option<&Profile> {
+        (!self.analysis_profile.is_empty())
+            .then(|| self.profile(&self.analysis_profile).ok())
+            .flatten()
+    }
+    /// Profile that answers non-combat decisions.
+    pub fn decision_profile_id(&self) -> &str {
+        match self.analysis() {
+            Some(p) if self.decisions_use_analysis => &p.id,
+            _ => &self.live_profile,
+        }
+    }
+    /// Profiles that read the stored key `name` (a provider's shared key or a dedicated one).
+    pub fn key_users(&self, name: &str) -> Vec<&Profile> {
+        self.profiles.iter().filter(|p| p.key_name() == name).collect()
+    }
     pub fn validate(&self) -> Result<(), String> {
         if self.profiles.is_empty() || self.profiles.len() > 64 {
             return Err("Expected 1–64 profiles".into());
@@ -259,8 +319,13 @@ impl Settings {
             }
         }
         self.profile(&self.live_profile)?;
+        if !self.analysis_profile.is_empty() {
+            self.profile(&self.analysis_profile)?;
+        }
+        if self.auto_turn_budget > 10 || self.auto_combat_budget > 10 {
+            return Err("Automatic call budgets must be between 0 and 10".into());
+        }
         if !matches!(self.language.as_str(), "en" | "ko")
-            || !matches!(self.combat_auto_mode.as_str(), "manual" | "danger" | "always")
             || !matches!(
                 self.position.as_str(),
                 "bottom-left" | "bottom-right" | "top-left" | "top-right" | "left" | "right" | "bottom"
@@ -312,10 +377,11 @@ impl Settings {
                 .as_bool()
                 .or_else(|| saved["enabled"].as_bool())
                 .unwrap_or(false),
-            combat_auto_mode: "manual".into(),
+            combat_auto_mode: AutoMode::Manual,
             combat_auto_continue: false,
             live_profile: saved["liveId"].as_str().unwrap_or(&fallback).into(),
             profiles,
+            ..Self::default()
         };
         s.validate()?;
         Ok(s)
@@ -332,6 +398,27 @@ pub fn optional_key(dir: &Path, p: &Profile) -> Result<Option<String>, String> {
 pub fn write_key(dir: &Path, p: &Profile, key: &str) -> Result<(), String> {
     p.validate()?;
     write_named_key(dir, p.key_name(), key)
+}
+/// Providers a shared key can be stored for, as (id, display name).
+pub const PROVIDERS: [(&str, &str); 4] = [
+    ("openai", "OpenAI"),
+    ("anthropic", "Anthropic"),
+    ("deepseek", "DeepSeek"),
+    ("zai", "Z.ai"),
+];
+fn shared_key_name(provider: &str) -> Result<&str, String> {
+    PROVIDERS
+        .iter()
+        .find(|(id, _)| *id == provider)
+        .map(|(id, _)| *id)
+        .ok_or_else(|| "Unknown AI provider".into())
+}
+pub fn optional_provider_key(dir: &Path, provider: &str) -> Result<Option<String>, String> {
+    optional_named_key(dir, shared_key_name(provider)?)
+}
+/// Store (or, with an empty key, delete) the key every profile of `provider` shares by default.
+pub fn write_provider_key(dir: &Path, provider: &str, key: &str) -> Result<(), String> {
+    write_named_key(dir, shared_key_name(provider)?, key)
 }
 pub fn optional_codex_key(dir: &Path) -> Result<Option<String>, String> {
     optional_named_key(dir, "spire-codex")
@@ -416,5 +503,37 @@ mod position_tests {
             assert!(s.validate().is_ok());
             assert_eq!(s.normalized_position(), expected);
         }
+    }
+
+    #[test]
+    fn saved_settings_from_before_ai_roles_keep_their_combat_mode() {
+        let mut old = serde_json::to_value(Settings::default()).unwrap();
+        let obj = old.as_object_mut().unwrap();
+        for field in ["analysis_profile", "decisions_use_analysis", "auto_strategy", "auto_reanalyze_allies", "auto_turn_budget", "auto_combat_budget"] {
+            obj.remove(field);
+        }
+        obj.insert("combat_auto_mode".into(), "manual".into());
+        let s: Settings = serde_json::from_value(old).unwrap();
+        assert!(s.validate().is_ok());
+        assert_eq!(s.combat_auto_mode, AutoMode::Manual);
+        assert!(s.analysis().is_none());
+        assert_eq!(s.decision_profile_id(), "default");
+    }
+
+    #[test]
+    fn one_shared_provider_key_serves_every_profile_without_a_dedicated_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Settings::default();
+        let mut second = Profile::new();
+        second.model = "claude-opus-5-5".into();
+        let mut dedicated = Profile::new();
+        dedicated.key_ref = format!("anthropic-{}", dedicated.id);
+        s.profiles.extend([second.clone(), dedicated.clone()]);
+        write_provider_key(dir.path(), "anthropic", "shared-secret").unwrap();
+        assert_eq!(read_key(dir.path(), &s.profiles[0]).unwrap(), "shared-secret");
+        assert_eq!(read_key(dir.path(), &second).unwrap(), "shared-secret");
+        assert!(optional_key(dir.path(), &dedicated).unwrap().is_none());
+        assert_eq!(s.key_users("anthropic").len(), 2);
+        assert!(write_provider_key(dir.path(), "nope", "x-secret-key").is_err());
     }
 }

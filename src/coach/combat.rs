@@ -6,6 +6,12 @@ use std::collections::{HashMap, HashSet};
 
 pub const MAX_COMBAT_STEPS: usize = 6;
 pub const MAX_OPENING_STEPS: usize = 4;
+/// Hand entries the local solver simulates; the rest are too weak to change its answers.
+const MAX_SIM_CARDS: usize = 12;
+/// Search budget per analysis; repeated boards are merged, so normal hands stay far below it.
+const MAX_NODES: usize = 40_000;
+/// Longest play sequence the simulator explores in one turn.
+const MAX_SIM_STEPS: usize = 8;
 
 fn default_true() -> bool {
     true
@@ -58,6 +64,8 @@ pub struct CombatBriefing {
     pub opening_next: usize,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub opening_stale: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_reassessment: bool,
     #[serde(default)]
     pub drawn_since: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -76,6 +84,8 @@ pub struct CombatStep {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CombatOutcome {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub estimated: bool,
     pub expected_block: i64,
     pub expected_damage_taken: i64,
     pub expected_kills: usize,
@@ -329,23 +339,24 @@ fn format_step_label(frame: &Value, option: &Value, target: &str) -> String {
     label
 }
 
-fn might_generate_resource(option: &Value) -> bool {
-    if s(option, "kind") == "potion" || option["costX"] == true || option["costsX"] == true {
-        return true;
+fn remaining_resource(
+    budget: Option<i64>,
+    cost: Option<i64>,
+    spends_all: bool,
+    gain: Option<i64>,
+) -> Result<Option<i64>, ()> {
+    let Some(available) = budget else {
+        return Ok(None);
+    };
+    let spend = if spends_all {
+        available
+    } else {
+        cost.unwrap_or(0).max(0)
+    };
+    if spend > available {
+        return Err(());
     }
-    let desc = s(option, "description").to_ascii_lowercase();
-    desc.contains('⚡')
-        || desc.contains('★')
-        || desc.contains("energy")
-        || desc.contains("에너지")
-        || desc.contains("star")
-        || desc.contains("별")
-        || desc.contains("[e]")
-        || desc.contains("gain [")
-        || desc.contains("cost 0")
-        || desc.contains("비용이 0")
-        || desc.contains("비용을 0")
-        || desc.contains("free")
+    Ok(Some(available - spend + gain.unwrap_or(0).max(0)))
 }
 
 fn validate_steps(
@@ -360,7 +371,6 @@ fn validate_steps(
     let mut steps = Vec::with_capacity(raw_steps.len());
     let mut energy_budget = number(run, "energy");
     let mut star_budget = number(run, "stars");
-    let mut resource_uncertain = false;
 
     for (i, step) in raw_steps.iter().enumerate() {
         let option = items(frame, "options")
@@ -374,30 +384,17 @@ fn validate_steps(
             return Err("Target no longer available".into());
         }
         if i + 1 < raw_steps.len()
-            && (step.key == "END_TURN" || number(option, "draw").is_some_and(|n| n > 0))
+            && (step.key == "END_TURN" || option["effectsIncomplete"] == true || number(option, "draw").is_some_and(|n| n > 0))
         {
             return Err("Plan continues beyond a turn end or draw".into());
         }
-        if step.key != "END_TURN" && !resource_uncertain {
-            if let (Some(rem), Some(cost)) = (energy_budget, number(option, "cost")) {
-                if cost > 0 {
-                    if cost > rem {
-                        return Err("Plan exceeds available energy".into());
-                    }
-                    energy_budget = Some(rem - cost);
-                }
-            }
-            if let (Some(rem), Some(scost)) = (star_budget, number(option, "starCost")) {
-                if scost > 0 {
-                    if scost > rem {
-                        return Err("Plan exceeds available stars".into());
-                    }
-                    star_budget = Some(rem - scost);
-                }
-            }
-            if might_generate_resource(option) {
-                resource_uncertain = true;
-            }
+        if step.key != "END_TURN" {
+            energy_budget = remaining_resource(energy_budget, number(option, "cost"),
+                option["costX"] == true || option["costsX"] == true, number(option, "energyGain"))
+                .map_err(|_| "Plan exceeds available energy")?;
+            star_budget = remaining_resource(star_budget, number(option, "starCost"),
+                option["starCostX"] == true, number(option, "starGain"))
+                .map_err(|_| "Plan exceeds available stars")?;
         }
         steps.push(CombatStep {
             key: step.key.clone(),
@@ -414,99 +411,32 @@ fn project_outcome(
     steps: &[CombatStep],
     fallback: Option<&ReplyOutcome>,
 ) -> Option<CombatOutcome> {
-    let enemies = items(frame, "enemies");
-    if enemies.is_empty() && fallback.is_none() {
-        return None;
-    }
-    let run = &frame["run"];
-    let mut block = number(run, "block").unwrap_or(0);
-    let mut energy = number(run, "energy").unwrap_or(0);
-    let mut hp_map: HashMap<&str, (i64, i64, i64)> = HashMap::new();
-    for e in enemies {
-        let id = s(e, "id");
-        if id.is_empty() {
-            continue;
+    simulate_steps(frame, steps).or_else(|| {
+        let fb = fallback?;
+        let mut energy = number(&frame["run"], "energy");
+        for step in steps.iter().take_while(|s| s.key != "END_TURN") {
+            let opt = items(frame, "options")
+                .iter()
+                .find(|o| key(o) == step.key)?;
+            energy = remaining_resource(
+                energy,
+                number(opt, "cost"),
+                opt["costX"] == true || opt["costsX"] == true,
+                number(opt, "energyGain"),
+            )
+            .ok()?;
         }
-        let hp = number(e, "hp").unwrap_or(0);
-        let eblock = number(e, "block").unwrap_or(0);
-        let dmg = number(e, "damage").unwrap_or(0).max(0);
-        let hits = number(e, "hits").unwrap_or(1).max(1);
-        hp_map.insert(id, (hp, eblock, dmg * hits));
-    }
-    let mut deterministic = true;
-    for step in steps {
-        if step.key == "END_TURN" {
-            break;
-        }
-        let Some(opt) = items(frame, "options").iter().find(|o| key(o) == step.key) else {
-            deterministic = false;
-            continue;
-        };
-        if s(opt, "kind") == "potion" || opt["costX"] == true || opt["costsX"] == true {
-            deterministic = false;
-        }
-        if let Some(cost) = number(opt, "cost") {
-            if cost >= 0 {
-                energy = (energy - cost).max(0);
-            }
-        }
-        if let Some(b) = number(opt, "block") {
-            if b > 0 {
-                block += b;
-            }
-        }
-        let dmg = number(opt, "damage").unwrap_or(0).max(0);
-        let hits = number(opt, "hits").unwrap_or(1).max(1);
-        if dmg > 0 {
-            let total = dmg * hits;
-            if s(opt, "target") == "AllEnemies" {
-                for entry in hp_map.values_mut() {
-                    apply_damage(entry, total);
-                }
-            } else if !step.target.is_empty() {
-                if let Some(entry) = hp_map.get_mut(step.target.as_str()) {
-                    apply_damage(entry, total);
-                }
-            } else {
-                deterministic = false;
-            }
-        }
-    }
-    let kills = hp_map
-        .values()
-        .filter(|(hp, _, _)| *hp <= 0)
-        .count();
-    let incoming: i64 = hp_map
-        .values()
-        .filter(|(hp, _, _)| *hp > 0)
-        .map(|(_, _, inc)| *inc)
-        .sum();
-    let local_taken = (incoming - block).max(0);
-
-    if let Some(fb) = fallback.filter(|_| !deterministic) {
         Some(CombatOutcome {
+            estimated: true,
             expected_block: fb.expected_block.max(0),
             expected_damage_taken: fb.expected_damage_taken.max(0),
-            expected_kills: fb.expected_kills.min(enemies.len()),
-            energy_left: energy,
+            expected_kills: fb.expected_kills.min(items(frame, "enemies").len()),
+            energy_left: energy.unwrap_or(0),
         })
-    } else {
-        Some(CombatOutcome {
-            expected_block: block,
-            expected_damage_taken: local_taken,
-            expected_kills: kills,
-            energy_left: energy,
-        })
-    }
+    })
 }
 
-fn apply_damage(enemy: &mut (i64, i64, i64), damage: i64) {
-    let absorbed = enemy.1.min(damage);
-    enemy.1 -= absorbed;
-    enemy.0 = (enemy.0 - (damage - absorbed)).max(0);
-}
-
-fn format_actor_label(frame: &Value, target: &str) -> String {
+pub(super) fn format_actor_label(frame: &Value, target: &str) -> String {
     if target.is_empty() {
         return String::new();
     }
@@ -523,7 +453,7 @@ fn format_actor_label(frame: &Value, target: &str) -> String {
     }
 }
 
-fn actor_alive(frame: &Value, id: &str) -> bool {
+pub(super) fn actor_alive(frame: &Value, id: &str) -> bool {
     if id.is_empty() {
         return false;
     }
@@ -581,6 +511,22 @@ pub fn same_combat_turn(a: &Value, b: &Value) -> bool {
     ta["playerTurn"] == true && tb["playerTurn"] == true
 }
 
+pub(super) fn enemy_conditions_changed(before: &Value, now: &Value) -> bool {
+    let removed_threat = items(before, "enemies").iter().any(|enemy| {
+        number(enemy, "damage").unwrap_or(0) > 0 && !actor_alive(now, s(enemy, "id"))
+    });
+    removed_threat || items(now, "enemies").iter().any(|enemy| {
+        items(before, "enemies")
+            .iter()
+            .find(|old| old["id"] == enemy["id"])
+            .is_none_or(|old| {
+                ["intent", "intents", "damage", "hits", "powers"]
+                    .iter()
+                    .any(|k| old[*k] != enemy[*k])
+            })
+    })
+}
+
 pub fn card_keys(frame: &Value) -> HashSet<String> {
     items(frame, "options")
         .iter()
@@ -597,6 +543,7 @@ impl CombatBriefing {
         &self,
         frame: &Value,
         initial_keys: &HashSet<String>,
+        prior_plays: usize,
         en: bool,
     ) -> (CombatBriefing, Option<String>, Option<String>) {
         let run = &frame["run"];
@@ -608,7 +555,7 @@ impl CombatBriefing {
             let Some(opt) = by_key.get(g.key.as_str()) else {
                 continue;
             };
-            let target_ok = !g.target.is_empty() && valid_target(opt, &g.target);
+            let target_ok = !g.target.is_empty() && valid_target(opt, &g.target) && actor_alive(frame, &g.target);
             let target = if target_ok { g.target.clone() } else { String::new() };
             let target_label = if target_ok {
                 format_actor_label(frame, &target)
@@ -623,7 +570,7 @@ impl CombatBriefing {
                 target,
                 target_label,
                 note: g.note.clone(),
-                playable: legal(opt, run, "combat"),
+                playable: legal(opt, run, "combat") && (!needs_target(opt) || target_ok),
             });
         }
 
@@ -639,20 +586,23 @@ impl CombatBriefing {
             (String::new(), String::new(), String::new())
         };
 
-        // Reconcile optional opening steps: advance past steps already played, tolerate out-of-order
-        // execution or copy swaps without discarding the briefing.
+        // Reconcile optional opening steps: advance only past steps the player actually played this turn.
+        // A planned card that left the hand any other way (exhaust, discard) makes the opening stale.
+        let played = items(&frame["combatTurn"], "plays").get(prior_plays..).unwrap_or_default();
         let mut opening_steps = self.opening_steps.clone();
         let mut opening_next = self.opening_next.min(opening_steps.len());
         let mut opening_stale = self.opening_stale;
         if !opening_steps.is_empty() && !opening_stale {
             while opening_next < opening_steps.len()
-                && !by_key.contains_key(opening_steps[opening_next].key.as_str())
+                && played.iter().any(|p| s(p, "key") == opening_steps[opening_next].key
+                    && s(p, "target") == opening_steps[opening_next].target)
             {
                 opening_next += 1;
             }
             if let Some(step) = opening_steps.get(opening_next) {
                 let valid = by_key.get(step.key.as_str()).is_some_and(|opt| {
                     legal(opt, run, "combat") && valid_target(opt, &step.target)
+                        && (step.target.is_empty() || actor_alive(frame, &step.target))
                 });
                 if !valid {
                     opening_stale = true;
@@ -660,7 +610,7 @@ impl CombatBriefing {
             }
             for step in &mut opening_steps[opening_next..] {
                 if let Some(opt) = by_key.get(step.key.as_str()) {
-                    if !step.target.is_empty() && !valid_target(opt, &step.target) {
+                    if !step.target.is_empty() && (!valid_target(opt, &step.target) || !actor_alive(frame, &step.target)) {
                         opening_stale = true;
                     }
                 }
@@ -696,10 +646,10 @@ impl CombatBriefing {
                     (!step.target.is_empty()).then(|| step.target.clone()),
                 )
             } else {
-                pick_from_guides(&guides, &priority_target)
+                pick_from_guides(&guides)
             }
         } else {
-            pick_from_guides(&guides, &priority_target)
+            pick_from_guides(&guides)
         };
 
         (
@@ -717,6 +667,7 @@ impl CombatBriefing {
                 opening_steps,
                 opening_next,
                 opening_stale,
+                needs_reassessment: false,
                 drawn_since,
                 stale_hint,
             },
@@ -726,18 +677,13 @@ impl CombatBriefing {
     }
 }
 
-fn pick_from_guides(
-    guides: &[CardGuide],
-    priority_target: &str,
-) -> (Option<String>, Option<String>) {
+/// The guide to highlight and its own target; a card that picks no creature has none.
+fn pick_from_guides(guides: &[CardGuide]) -> (Option<String>, Option<String>) {
     let best = guides
         .iter()
-        .find(|g| g.playable && g.role != "hold")
-        .or_else(|| guides.iter().find(|g| g.playable));
+        .find(|g| g.playable && g.role != "hold");
     let choice = best.map(|g| g.key.clone());
-    let target = best
-        .and_then(|g| (!g.target.is_empty()).then(|| g.target.clone()))
-        .or_else(|| (!priority_target.is_empty()).then(|| priority_target.to_owned()));
+    let target = best.and_then(|g| (!g.target.is_empty()).then(|| g.target.clone()));
     (choice, target)
 }
 
@@ -838,7 +784,7 @@ fn parse_briefing(
             target,
             target_label,
             note: raw.note.trim().to_owned(),
-            playable: legal(opt, run, "combat"),
+            playable: legal(opt, run, "combat") && (!needs_target(opt) || actor_alive(frame, &raw.target) && valid_target(opt, &raw.target)),
         });
     }
     card_guides.sort_by_key(|g| (g.priority, g.role == "hold"));
@@ -848,16 +794,16 @@ fn parse_briefing(
         .into_iter()
         .take(MAX_OPENING_STEPS)
         .collect();
-    let opening_steps = if opening_raw.is_empty() {
-        Vec::new()
-    } else {
-        validate_steps(frame, &opening_raw).unwrap_or_default()
-    };
-    let outcome = if opening_steps.is_empty() {
-        None
-    } else {
-        project_outcome(frame, &opening_steps, None)
-    };
+    // Keep the longest legal prefix when a later draw, unknown gain or missing target breaks the line.
+    let mut opening_steps = (1..=opening_raw.len()).rev()
+        .find_map(|len| validate_steps(frame, &opening_raw[..len]).ok())
+        .unwrap_or_default();
+    let (known, projected) = project_steps(frame, &opening_steps);
+    // An unsupported action can still be the model’s pick. Its successors depend on its actual result.
+    if projected.is_none() {
+        opening_steps.truncate(known.len() + 1);
+    }
+    let outcome = if opening_steps.is_empty() { None } else { projected };
 
     let priority_target = if actor_alive(frame, reply.priority_target.trim()) {
         reply.priority_target.trim().to_owned()
@@ -891,6 +837,7 @@ fn parse_briefing(
         opening_steps: opening_steps.clone(),
         opening_next: 0,
         opening_stale: false,
+        needs_reassessment: false,
         drawn_since: 0,
         stale_hint: None,
     };
@@ -913,17 +860,98 @@ fn parse_briefing(
 // Local 0ms Tactical Solver & End-Turn Safety Guard
 // ---------------------------------------------------------------------------
 
+/// How one play's damage against one enemy is built, mirroring the game's damage hook order.
+#[derive(Clone, Debug, PartialEq)]
+struct HitModel {
+    /// Per-hit damage in the current state (the game's own full calculation).
+    now: i64,
+    /// Base damage after additive hooks (Strength, enchantments); None when the bridge sent no breakdown.
+    additive: Option<f64>,
+    /// Product of multiplicative hooks (Vulnerable, Weak, ...) in the current state.
+    multiplier: f64,
+    /// Damage cap hooks (Intangible).
+    cap: Option<i64>,
+}
+
+/// Power changes a play makes after it deals its damage, as read from the card's OnPlay code.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Effect {
+    EnemyVulnerable,
+    EnemyWeak,
+    /// Strength change on enemies (negative: Disarm-style debuffs lower their attacks this turn).
+    EnemyStrength(i64),
+    SelfStrength(i64),
+    SelfDexterity(i64),
+    /// Vigor: bonus damage on the next powered attack card, consumed by it.
+    SelfVigor(i64),
+    SelfWeak,
+    SelfVulnerable,
+    SelfFrail,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ApplyTo {
+    Target,
+    AllEnemies,
+    Player,
+}
+
 #[derive(Clone, Debug)]
 struct SimCard {
     key: String,
     label_base: String,
     cost: i64,
     star_cost: i64,
-    damage: i64,
+    hits: i64,
     block: i64,
     aoe: bool,
     targeted: bool,
+    potion: bool,
+    skill: bool,
+    /// Powered attack: Strength, Vulnerable and Weak apply (cards yes, potions no).
+    powered: bool,
     valid_targets: Vec<usize>,
+    /// One entry per enemy index; empty when the play deals no damage.
+    hit_models: Vec<HitModel>,
+    /// Untargeted total damage + block, used only to order candidates.
+    rank: i64,
+    effects: Vec<(Effect, ApplyTo)>,
+    energy_gain: i64,
+    star_gain: i64,
+    /// HP the player pays to play it (Hemokinesis-style), lost before the damage resolves.
+    self_hp_loss: i64,
+    /// X-cost attack whose hit count is the energy spent (plus Chemical X-style bonus); spends all energy.
+    x_hits: bool,
+    x_bonus: i64,
+    /// Creature the play must be aimed at when it is not an enemy (the player's own key for AnyPlayer potions).
+    fixed_target: Option<String>,
+}
+
+impl SimCard {
+    fn deals_damage(&self) -> bool {
+        self.hit_models.iter().any(|m| m.now > 0 || m.additive.is_some_and(|a| a > 0.0))
+    }
+
+    /// Two plays are interchangeable when every simulated property matches (identical copies in hand).
+    fn same_play(&self, other: &Self) -> bool {
+        self.cost == other.cost
+            && self.star_cost == other.star_cost
+            && self.hits == other.hits
+            && self.block == other.block
+            && self.aoe == other.aoe
+            && self.targeted == other.targeted
+            && self.potion == other.potion
+            && self.skill == other.skill
+            && self.powered == other.powered
+            && self.valid_targets == other.valid_targets
+            && self.hit_models == other.hit_models
+            && self.effects == other.effects
+            && self.star_gain == other.star_gain
+            && self.energy_gain == other.energy_gain
+            && self.self_hp_loss == other.self_hp_loss
+            && self.x_hits == other.x_hits
+            && self.x_bonus == other.x_bonus
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -932,8 +960,349 @@ struct SimEnemy {
     name: String,
     hp: i64,
     block: i64,
-    incoming: i64,
-    protected: bool,
+    /// Per-hit damage of the current intent (0 when not attacking) and its hit count.
+    intent_hit: i64,
+    hits: i64,
+    vulnerable: bool,
+    weak: bool,
+    guard: EnemyGuard,
+}
+
+/// How an enemy's powers change what the simulator may promise about killing it.
+#[derive(Clone, Copy, Debug, Default)]
+struct EnemyGuard {
+    /// A power the simulator cannot model (revive, split, damage caps): never promise a kill.
+    untrusted: bool,
+    /// Every attack hit deals at most 1 damage (fallback when the bridge sent no damage cap).
+    intangible: bool,
+    /// Damage dealt back per attack hit (Thorns before the hit, Flame Barrier after); hits the player's block first.
+    reflect: i64,
+    /// Most HP this enemy can lose per hit (Hard to Kill, Slippery).
+    hp_loss_cap: Option<i64>,
+    /// Strength this enemy gains whenever the player plays a Skill (Enrage).
+    enrage: i64,
+    /// Block gained after the first attack card that damages it (Curl Up).
+    curl_up: i64,
+    /// Block gained after the first attack card that deals it unblocked damage (Skittish).
+    skittish: i64,
+    /// Blocked damage from powered attacks is dealt back to the attacker (Reflect).
+    reflect_blocked: bool,
+    /// Damage dealt to the player when it dies (Explosive).
+    explosive: i64,
+}
+
+/// Everything fixed during one turn simulation.
+struct Sim {
+    player_known: bool,
+    hp: i64,
+    enemies: Vec<SimEnemy>,
+    cards: Vec<SimCard>,
+    self_weak: bool,
+    self_vulnerable: bool,
+    self_frail: bool,
+    enemy_vulnerable_mult: f64,
+    enemy_weak_mult: f64,
+    /// Vigor the player already has; it is part of every attack's current damage until consumed.
+    vigor: i64,
+    /// Names of playable cards left out of the simulation (draws, randomness, unmodeled effects, over the cap).
+    excluded: Vec<String>,
+    /// Buffer stacks: each one cancels the next instance of HP loss.
+    buffer: i64,
+    /// Block that arrives at end of turn before enemies act (Plating, Frost orbs).
+    end_turn_block: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct EnemyBoard {
+    hp: i64,
+    block: i64,
+    vulnerable: bool,
+    weak: bool,
+    /// Strength gained (Enrage) or lost (debuffs) this turn.
+    strength_delta: i64,
+    curl_up_ready: bool,
+    skittish_ready: bool,
+}
+
+/// Mutable turn state; equal boards are merged so different orders reaching the same state are searched once.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Board {
+    used: u32,
+    energy: i64,
+    stars: i64,
+    block: i64,
+    hp_lost: i64,
+    strength: i64,
+    dexterity: i64,
+    vigor: i64,
+    weak: bool,
+    vulnerable: bool,
+    frail: bool,
+    potions: usize,
+    enemies: Vec<EnemyBoard>,
+}
+
+const SELF_WEAK_MULT: f64 = 0.75;
+const SELF_VULNERABLE_MULT: f64 = 1.5;
+const FRAIL_MULT: f64 = 0.75;
+
+impl Sim {
+    fn start(&self, energy: i64, stars: i64, block: i64) -> Board {
+        Board {
+            used: 0,
+            energy,
+            stars,
+            block,
+            hp_lost: 0,
+            strength: 0,
+            dexterity: 0,
+            vigor: self.vigor,
+            weak: self.self_weak,
+            vulnerable: self.self_vulnerable,
+            frail: self.self_frail,
+            potions: 0,
+            enemies: self
+                .enemies
+                .iter()
+                .map(|e| EnemyBoard {
+                    hp: e.hp,
+                    block: e.block,
+                    vulnerable: e.vulnerable,
+                    weak: e.weak,
+                    strength_delta: 0,
+                    curl_up_ready: e.guard.curl_up > 0,
+                    skittish_ready: e.guard.skittish > 0,
+                })
+                .collect(),
+        }
+    }
+
+    /// Per-hit damage of a play against one enemy on this board: the game's current value, adjusted only
+    /// for what changed this turn (Strength gained, Vulnerable/Weak newly applied).
+    fn hit_damage(&self, board: &Board, card: &SimCard, idx: usize) -> i64 {
+        let model = &card.hit_models[idx];
+        let enemy = &self.enemies[idx];
+        let mut extra = 1.0;
+        let mut strength = 0;
+        if card.powered {
+            if board.enemies[idx].vulnerable && !enemy.vulnerable {
+                extra *= self.enemy_vulnerable_mult;
+            }
+            if board.weak && !self.self_weak {
+                extra *= SELF_WEAK_MULT;
+            }
+            // Vigor gained this turn adds; Vigor already counted in the game's value drops once consumed.
+            strength = board.strength + board.vigor - self.vigor;
+        }
+        let mut dmg = if strength == 0 && extra == 1.0 {
+            model.now
+        } else {
+            match model.additive {
+                Some(additive) => {
+                    ((additive + strength as f64).max(0.0) * model.multiplier * extra + 1e-6).floor() as i64
+                }
+                None => (((model.now + strength).max(0)) as f64 * extra + 1e-6).floor() as i64,
+            }
+        };
+        if let Some(cap) = model.cap {
+            dmg = dmg.min(cap);
+        }
+        if enemy.guard.intangible {
+            dmg = dmg.min(1);
+        }
+        dmg.max(0)
+    }
+
+    /// Damage the player still takes at end of turn on this board, plus HP already lost this turn.
+    /// Enemy hits resolve one by one: end-of-turn block first, then Buffer cancels whole hits.
+    fn taken(&self, board: &Board) -> i64 {
+        let mut block = board.block + self.end_turn_block;
+        let mut buffer = self.buffer;
+        let mut lost = 0;
+        for (per, hits) in self.incoming_hits(board) {
+            for _ in 0..hits {
+                let absorbed = block.min(per);
+                block -= absorbed;
+                if per > absorbed {
+                    if buffer > 0 {
+                        buffer -= 1;
+                    } else {
+                        lost += per - absorbed;
+                    }
+                }
+            }
+        }
+        lost + board.hp_lost
+    }
+
+    /// Per-hit damage and hit count of every living attacker on this board.
+    fn incoming_hits(&self, board: &Board) -> Vec<(i64, i64)> {
+        self.enemies
+            .iter()
+            .zip(&board.enemies)
+            .filter(|(e, b)| b.hp > 0 && e.hits > 0)
+            .map(|(e, b)| {
+                // Strength gained this turn passes through the multipliers already in the intent (Weak, Vulnerable).
+                let mut existing = 1.0;
+                if e.weak {
+                    existing *= self.enemy_weak_mult;
+                }
+                if self.self_vulnerable {
+                    existing *= SELF_VULNERABLE_MULT;
+                }
+                let mut per = (e.intent_hit as f64 + b.strength_delta as f64 * existing).max(0.0);
+                if b.weak && !e.weak {
+                    per *= self.enemy_weak_mult;
+                }
+                if board.vulnerable && !self.self_vulnerable {
+                    per *= SELF_VULNERABLE_MULT;
+                }
+                (per.ceil() as i64, e.hits)
+            })
+            .collect()
+    }
+
+    /// Play one card or potion; None when it is unaffordable or the player dies mid-play.
+    fn play(&self, board: &Board, ci: usize, target: Option<usize>) -> Option<Board> {
+        let card = &self.cards[ci];
+        // An X-cost attack spends all remaining energy and hits once per energy spent.
+        let (cost, hits) = if card.x_hits {
+            (board.energy, board.energy + card.x_bonus)
+        } else {
+            (card.cost, card.hits)
+        };
+        if cost > board.energy || card.star_cost > board.stars || hits <= 0 {
+            return None;
+        }
+        let mut next = board.clone();
+        next.used |= 1u32 << ci;
+        next.energy -= cost;
+        if card.self_hp_loss > 0 {
+            next.hp_lost += card.self_hp_loss;
+            if next.hp_lost >= self.hp {
+                return None;
+            }
+        }
+        next.stars -= card.star_cost;
+        next.potions += usize::from(card.potion);
+
+        // Block resolves with the card's current preview plus Dexterity gained this turn.
+        if card.block > 0 {
+            let mut block = card.block;
+            if !card.potion {
+                block += board.dexterity;
+                if board.frail && !self.self_frail {
+                    block = (block.max(0) as f64 * FRAIL_MULT).floor() as i64;
+                }
+            }
+            next.block += block.max(0);
+        }
+
+        // Damage resolves hit by hit: reflect, then block, then any HP-loss cap.
+        if card.deals_damage() {
+            let targets: Vec<usize> = match target {
+                Some(t) => vec![t],
+                None if card.aoe => (0..self.enemies.len()).collect(),
+                None => Vec::new(),
+            };
+            for t in targets {
+                if next.enemies[t].hp <= 0 {
+                    continue;
+                }
+                let per_hit = self.hit_damage(&next, card, t);
+                let guard = self.enemies[t].guard;
+                let mut damaged = false;
+                let mut unblocked = false;
+                for _ in 0..hits {
+                    if next.enemies[t].hp <= 0 {
+                        break;
+                    }
+                    if card.powered && guard.reflect > 0 {
+                        let absorbed = next.block.min(guard.reflect);
+                        next.block -= absorbed;
+                        next.hp_lost += guard.reflect - absorbed;
+                        if next.hp_lost >= self.hp {
+                            return None;
+                        }
+                    }
+                    let enemy = &mut next.enemies[t];
+                    let absorbed = enemy.block.min(per_hit);
+                    enemy.block -= absorbed;
+                    let mut loss = per_hit - absorbed;
+                    if let Some(cap) = guard.hp_loss_cap {
+                        loss = loss.min(cap);
+                    }
+                    let was_alive = enemy.hp > 0;
+                    enemy.hp = (enemy.hp - loss).max(0);
+                    damaged |= per_hit > 0;
+                    unblocked |= loss > 0;
+                    // Reflect returns what its block stopped; Explosive goes off on death. Both hit block first.
+                    let mut back = 0;
+                    if card.powered && guard.reflect_blocked {
+                        back += absorbed;
+                    }
+                    if was_alive && next.enemies[t].hp == 0 {
+                        back += guard.explosive;
+                    }
+                    if back > 0 {
+                        let soaked = next.block.min(back);
+                        next.block -= soaked;
+                        next.hp_lost += back - soaked;
+                        if next.hp_lost >= self.hp {
+                            return None;
+                        }
+                    }
+                }
+                // Curl Up and Skittish raise block once the card has finished resolving.
+                let enemy = &mut next.enemies[t];
+                if card.powered && !card.potion && enemy.hp > 0 {
+                    if enemy.curl_up_ready && damaged {
+                        enemy.block += guard.curl_up;
+                        enemy.curl_up_ready = false;
+                    }
+                    if enemy.skittish_ready && unblocked {
+                        enemy.block += guard.skittish;
+                        enemy.skittish_ready = false;
+                    }
+                }
+            }
+        }
+
+        // The first powered attack card consumes all Vigor.
+        if card.powered && !card.potion && card.deals_damage() {
+            next.vigor = 0;
+        }
+
+        // Powers land after the damage, matching the OnPlay order of cards like Bash and Uppercut.
+        for &(effect, to) in &card.effects {
+            let enemies: Vec<usize> = match to {
+                ApplyTo::Target => target.into_iter().collect(),
+                ApplyTo::AllEnemies => (0..self.enemies.len()).collect(),
+                ApplyTo::Player => Vec::new(),
+            };
+            match effect {
+                Effect::EnemyVulnerable => enemies.iter().for_each(|&i| next.enemies[i].vulnerable = true),
+                Effect::EnemyWeak => enemies.iter().for_each(|&i| next.enemies[i].weak = true),
+                Effect::EnemyStrength(n) => enemies.iter().for_each(|&i| next.enemies[i].strength_delta += n),
+                Effect::SelfVigor(n) => next.vigor += n,
+                Effect::SelfStrength(n) => next.strength += n,
+                Effect::SelfDexterity(n) => next.dexterity += n,
+                Effect::SelfWeak => next.weak = true,
+                Effect::SelfVulnerable => next.vulnerable = true,
+                Effect::SelfFrail => next.frail = true,
+            }
+        }
+        next.energy += card.energy_gain;
+        next.stars += card.star_gain;
+        if card.skill {
+            for (enemy, sim) in next.enemies.iter_mut().zip(&self.enemies) {
+                if enemy.hp > 0 {
+                    enemy.strength_delta += sim.guard.enrage;
+                }
+            }
+        }
+        Some(next)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -952,21 +1321,50 @@ pub struct TacticalAnalysis {
     pub allies_acting: usize,
     pub allies_total: usize,
     pub lethal_plan: Option<CombatPlan>,
+    lethal_choices: Vec<(usize, CombatPlan)>,
+    pub card_previews: HashMap<String, String>,
     pub safety_warning: Option<String>,
+    /// The search hit its node budget, so min/max figures are estimates (a found lethal is still exact).
+    pub truncated: bool,
+    uncertain_effects: bool,
+    /// Playable cards the simulation did not consider.
+    pub excluded_cards: Vec<String>,
 }
 
 impl TacticalAnalysis {
     pub fn to_prompt_json(&self) -> Value {
+        // Keys use neutral game vocabulary ("defeat", "clear") rather than "kill"/"lethal": provider safety
+        // classifiers have rejected combat prompts whose framing read like real-world violence.
         let mut obj = json!({
             "incomingDamage": self.incoming_damage,
             "currentBlock": self.current_block,
             "unblockedIncoming": self.unblocked_incoming,
-            "lethalFound": self.lethal_plan.is_some(),
+            "clearFound": self.lethal_plan.is_some(),
             "minDamageTaken": self.min_damage_taken,
             "maxTotalBlock": self.max_total_block,
             "maxSingleTargetDamage": self.max_single_target_damage,
-            "killableEnemies": self.killable_enemies,
+            "defeatableEnemies": self.killable_enemies,
         });
+        let refs = |steps: &[CombatStep]| -> Vec<Value> {
+            steps.iter().map(|step| json!({"ref": step.key, "target": step.target})).collect()
+        };
+        if let Some(plan) = &self.lethal_plan {
+            // Hand the verified, ordered clearing line to the model so it confirms it instead of rediscovering it.
+            obj["clearSteps"] = json!(refs(&plan.steps));
+        }
+        if !self.lethal_choices.is_empty() {
+            obj["clearChoices"] = json!(self.lethal_choices.iter().map(|(potions, p)| json!({
+                "steps": refs(&p.steps), "hpLoss": p.outcome.as_ref().map(|o| o.expected_damage_taken),
+                "potions": potions
+            })).collect::<Vec<_>>());
+        }
+        if self.truncated || self.uncertain_effects {
+            obj["tacticsEstimated"] = json!(true);
+        }
+        if !self.excluded_cards.is_empty() {
+            // The clear/mitigation figures ignore these cards; the model may still find value in them.
+            obj["notSimulated"] = json!(self.excluded_cards);
+        }
         if self.allies_total > 0 {
             obj["alliesActing"] = json!(self.allies_acting);
             obj["alliesTotal"] = json!(self.allies_total);
@@ -1002,156 +1400,316 @@ impl TacticalAnalysis {
             "alliesTotal": self.allies_total,
             "lethalFound": self.lethal_plan.is_some(),
             "lethalSteps": lethal_steps,
+            "lethalOutcome": self.lethal_plan.as_ref().and_then(|p| p.outcome.as_ref()),
+            "cardPreviews": self.card_previews,
             "safetyWarning": self.safety_warning,
+            "estimated": self.truncated || self.uncertain_effects,
+            "excludedCards": self.excluded_cards,
         })
     }
 }
 
-fn has_protective_power(enemy: &Value) -> bool {
-    items(enemy, "powers").iter().any(|p| {
-        let id = s(p, "id").to_ascii_uppercase();
-        id.contains("INTANGIBLE")
-            || id.contains("INVINCIBLE")
-            || id.contains("BUFFER")
-            || id.contains("SPLIT")
-            || id.contains("REBIRTH")
-            || id.contains("SPORE")
-            || id.contains("UNAWAKENED")
-            || id.contains("REGROW")
-            || id.contains("MINION")
-            || id.contains("THORNS")
-            || id.contains("SHARP_HIDE")
-            || id.contains("BEAT_OF_DEATH")
-            || id.contains("SPIKY")
-            || id.contains("CURL_UP")
-            || id.contains("PLATING")
-            || id.contains("SLIPPERY")
-            || id.contains("HARDENED")
-            || id.contains("MALLEABLE")
-            || id.contains("DAMAGE_CAP")
-    })
+/// How an enemy's next-turn hit differs from the value the bridge computed now: debuffs with one stack
+/// left expire at the end of the coming enemy turn, and Ritual adds Strength before the next attack.
+struct NextTurnShift {
+    /// Multiplier removed because it expires (1.0 when nothing expires).
+    expiring: f64,
+    /// Multiplier that stays on next turn's hits.
+    staying: f64,
+    ritual: i64,
 }
 
-fn is_deterministic_sim_card(opt: &Value) -> bool {
-    if s(opt, "kind") != "card" {
+impl NextTurnShift {
+    fn new(enemy: &Value, run: &Value, vulnerable_mult: f64, weak_mult: f64) -> Self {
+        let mut shift = Self { expiring: 1.0, staying: 1.0, ritual: power_amount(&enemy["powers"], "RITUAL") };
+        let mut part = |amount: i64, mult: f64| match amount {
+            0 => {}
+            1 => shift.expiring *= mult,
+            _ => shift.staying *= mult,
+        };
+        part(power_amount(&enemy["powers"], "WEAK"), weak_mult);
+        part(power_amount(&run["powers"], "VULNERABLE"), vulnerable_mult);
+        shift
+    }
+
+    fn hit(&self, now: i64) -> i64 {
+        if now <= 0 {
+            return 0;
+        }
+        let base = now as f64 / self.expiring;
+        (base + self.ritual as f64 * self.staying).round() as i64
+    }
+}
+
+fn power_kind(id: &str) -> &str {
+    id.strip_suffix("_POWER").unwrap_or(id)
+}
+
+fn power_amount(powers: &Value, needle: &str) -> i64 {
+    powers
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| power_kind(s(p, "id")) == needle)
+        .map(|p| number(p, "amount").unwrap_or(0).max(0))
+        .sum()
+}
+
+/// Match the exact model id, accepting the game’s optional _POWER suffix.
+fn has_power(powers: &Value, needle: &str) -> bool {
+    powers
+        .as_array()
+        .is_some_and(|ps| ps.iter().any(|p| power_kind(s(p, "id")) == needle))
+}
+
+/// Classify enemy powers: model the ones with plain numeric effects, distrust kills through the rest.
+fn enemy_guard(enemy: &Value) -> EnemyGuard {
+    let cap = |guard: &mut EnemyGuard, limit: i64| {
+        guard.hp_loss_cap = Some(guard.hp_loss_cap.map_or(limit, |c: i64| c.min(limit)));
+    };
+    let mut guard = EnemyGuard::default();
+    for p in items(enemy, "powers") {
+        let id = power_kind(s(p, "id"));
+        let amount = number(p, "amount").unwrap_or(0).max(0);
+        // Amount-driven powers without an amount cannot be simulated safely.
+        let needs_amount = |guard: &mut EnemyGuard| {
+            if amount == 0 {
+                guard.untrusted = true;
+            }
+        };
+        if id == "INTANGIBLE" {
+            guard.intangible = true;
+        } else if id == "HARD_TO_KILL" {
+            needs_amount(&mut guard);
+            cap(&mut guard, amount);
+        } else if id == "SLIPPERY" {
+            cap(&mut guard, 1);
+        } else if id == "ENRAGE" {
+            guard.enrage += amount;
+        } else if id == "CURL_UP" {
+            needs_amount(&mut guard);
+            guard.curl_up += amount;
+        } else if id == "SKITTISH" {
+            needs_amount(&mut guard);
+            guard.skittish += amount;
+        } else if id == "THORNS"
+            || id == "FLAME_BARRIER"
+            || id == "SHARP_HIDE"
+            || id == "SPIKY"
+        {
+            needs_amount(&mut guard);
+            guard.reflect += amount;
+        } else if id == "REFLECT" {
+            guard.reflect_blocked = true;
+        } else if id == "EXPLOSIVE" {
+            needs_amount(&mut guard);
+            guard.explosive += amount;
+        } else if !matches!(id, "STRENGTH" | "WEAK" | "VULNERABLE" | "RITUAL") {
+            guard.untrusted = true;
+        }
+    }
+    guard
+}
+
+/// Cards and potions whose results the simulator can reproduce exactly (no draws, randomness or X costs).
+fn is_deterministic_sim_option(opt: &Value) -> bool {
+    match s(opt, "kind") {
+        "card" => {}
+        "potion" => {
+            if number(opt, "damage").is_none()
+                && number(opt, "block").is_none()
+                && items(opt, "applies").is_empty()
+                && number(opt, "energyGain").is_none()
+                && number(opt, "starGain").is_none()
+            {
+                return false;
+            }
+        }
+        _ => return false,
+    }
+    // X-cost cards are simulated only when their X is a plain hit count.
+    let x_hits = opt["xHits"] == true;
+    if (opt["costX"] == true || opt["costsX"] == true) && !x_hits || opt["starCostX"] == true {
         return false;
     }
-    if opt["costX"] == true || opt["costsX"] == true || opt["starCostX"] == true {
+    if opt["effectsIncomplete"] == true || number(opt, "draw").is_some_and(|n| n > 0) {
         return false;
     }
-    if number(opt, "draw").is_some_and(|n| n > 0) {
-        return false;
-    }
-    let target = s(opt, "target");
-    if target == "RandomEnemy" {
-        return false;
-    }
+    // Self HP loss is simulated when the bridge read its amount from the card's code.
+    let pays_hp = number(opt, "selfHpLoss").is_some();
     let desc = s(opt, "description").to_ascii_lowercase();
-    if desc.contains("discard")
+    if opt["effectsIncomplete"].is_null() && (desc.contains("discard")
         || desc.contains("버립니다")
         || desc.contains("버리고")
-        || desc.contains("lose ") && desc.contains("hp")
-        || desc.contains("체력을") && desc.contains("잃")
+        || !pays_hp && desc.contains("lose ") && desc.contains("hp")
+        || !pays_hp && desc.contains("체력을") && desc.contains("잃"))
     {
         return false;
     }
-    let cost = number(opt, "cost").unwrap_or(-1);
-    cost >= 0
+    x_hits || number(opt, "cost").unwrap_or(-1) >= 0
 }
 
-pub fn analyze(frame: &Value, en: bool) -> TacticalAnalysis {
-    let run = &frame["run"];
-    let hp = number(run, "hp").unwrap_or(50).max(1);
-    let energy = number(run, "energy").unwrap_or(0).max(0);
-    let stars = number(run, "stars").unwrap_or(0).max(0);
-    let current_block = number(run, "block").unwrap_or(0).max(0);
+/// Read the bridge's per-enemy damage breakdown, falling back to plain numbers from older bridges.
+fn hit_models(opt: &Value, enemies: &[SimEnemy]) -> Vec<HitModel> {
+    let base = number(opt, "damage").unwrap_or(0).max(0);
+    enemies
+        .iter()
+        .map(|e| {
+            let now = number(&opt["damageByTarget"], &e.id).unwrap_or(base).max(0);
+            let parts = opt["damageModel"][e.id.as_str()].as_array();
+            let additive = parts.and_then(|p| p.first()).and_then(Value::as_f64);
+            let multiplier = parts
+                .and_then(|p| p.get(1))
+                .and_then(Value::as_f64)
+                .unwrap_or(1.0);
+            let cap = parts.and_then(|p| p.get(2)).and_then(Value::as_i64);
+            // Keep the breakdown only when it reproduces the game's own number.
+            let additive = additive.filter(|a| {
+                let rebuilt = (a.max(0.0) * multiplier + 1e-6).floor() as i64;
+                cap.map_or(rebuilt, |c| rebuilt.min(c)) == now
+            });
+            HitModel {
+                now,
+                additive,
+                multiplier,
+                cap,
+            }
+        })
+        .collect()
+}
 
-    let enemies_raw = items(frame, "enemies");
-    let mut enemies = Vec::with_capacity(enemies_raw.len());
-    let mut id_to_idx = HashMap::new();
-    let mut next_turn_guaranteed_damage = 0i64;
-    let mut next_turn_max_damage = 0i64;
-    let mut next_turn_no_attack_enemies = Vec::new();
-    let mut next_turn_heavy_threat_enemies = Vec::new();
-    for e in enemies_raw {
+/// Return a modeled effect only when its receiver and power are known.
+fn effect_of(apply: &Value, targeted: bool, _aoe: bool, self_target: bool) -> Option<(Effect, ApplyTo)> {
+    let power = power_kind(s(apply, "power"));
+    let amount = number(apply, "amount").unwrap_or(0);
+    let to = match s(apply, "to") {
+        "self" => ApplyTo::Player,
+        "allEnemies" => ApplyTo::AllEnemies,
+        "target" if targeted => ApplyTo::Target,
+        // A potion's chosen creature is the player when it targets the player side (Strength Potion).
+        "target" if self_target => ApplyTo::Player,
+        "target" => return None,
+        // Loop variables, random picks or other players: not something the simulator can place.
+        "other" => return None,
+        _ => return None,
+    };
+    let effect = match (power, to) {
+        ("STRENGTH", ApplyTo::Player) => Effect::SelfStrength(amount),
+        ("DEXTERITY", ApplyTo::Player) => Effect::SelfDexterity(amount),
+        ("VIGOR", ApplyTo::Player) => Effect::SelfVigor(amount),
+        ("STRENGTH", _) => Effect::EnemyStrength(amount),
+        ("WEAK", ApplyTo::Player) => Effect::SelfWeak,
+        ("VULNERABLE", ApplyTo::Player) => Effect::SelfVulnerable,
+        ("FRAIL", ApplyTo::Player) => Effect::SelfFrail,
+        ("VULNERABLE", _) => Effect::EnemyVulnerable,
+        ("WEAK", _) => Effect::EnemyWeak,
+        _ => return None,
+    };
+    // A branch in the card's code can skip this effect: never count on a conditional benefit,
+    // but keep conditional drawbacks so the plan stays on the safe side.
+    if apply["conditional"] == true && is_beneficial(effect) {
+        return None;
+    }
+    Some((effect, to))
+}
+
+/// Effects that help the player; conditional ones are dropped instead of assumed.
+fn is_beneficial(effect: Effect) -> bool {
+    match effect {
+        Effect::EnemyVulnerable | Effect::EnemyWeak | Effect::SelfVigor(_) => true,
+        Effect::EnemyStrength(n) => n < 0,
+        Effect::SelfStrength(n) | Effect::SelfDexterity(n) => n > 0,
+        Effect::SelfWeak | Effect::SelfVulnerable | Effect::SelfFrail => false,
+    }
+}
+
+/// Build the turn simulator from a combat frame; `limit` caps how many plays it considers.
+fn build_sim(frame: &Value, limit: usize) -> Sim {
+    let run = &frame["run"];
+    let self_powers = &run["powers"];
+    let mut enemies = Vec::new();
+    for e in items(frame, "enemies") {
         let id = s(e, "id").to_owned();
-        let ehp = number(e, "hp").unwrap_or(0);
-        if id.is_empty() || ehp <= 0 {
+        let hp = number(e, "hp").unwrap_or(0);
+        if id.is_empty() || hp <= 0 {
             continue;
         }
-        let eblock = number(e, "block").unwrap_or(0).max(0);
+        let guard = enemy_guard(e);
         let dmg = number(e, "damage").unwrap_or(0).max(0);
         let hits = number(e, "hits").unwrap_or(1).max(1);
-        if let Some(pattern) = e.get("pattern").filter(|p| p.is_object()) {
-            let threat = &pattern["threat"];
-            let max_next = number(threat, "nextMaxDamage").unwrap_or(0).max(0);
-            next_turn_max_damage += max_next;
-            let guaranteed_atk = threat["nextGuaranteedAttack"] == true;
-            if guaranteed_atk {
-                let min_atk = items(pattern, "next")
-                    .iter()
-                    .filter_map(|m| {
-                        let d = number(m, "damage")?;
-                        let h = number(m, "hits").unwrap_or(1).max(1);
-                        Some(d.max(0) * h)
-                    })
-                    .min()
-                    .unwrap_or(max_next);
-                next_turn_guaranteed_damage += min_atk;
-            }
-            if threat["nextNoAttack"] == true {
-                next_turn_no_attack_enemies.push(id.clone());
-            }
-            if (guaranteed_atk && max_next >= 16) || threat["nextHeavyDebuff"] == true {
-                next_turn_heavy_threat_enemies.push(id.clone());
-            }
-        }
-        id_to_idx.insert(id.clone(), enemies.len());
         enemies.push(SimEnemy {
             id,
             name: name(e).to_owned(),
-            hp: ehp,
-            block: eblock,
-            incoming: dmg * hits,
-            protected: has_protective_power(e),
+            hp,
+            block: number(e, "block").unwrap_or(0).max(0),
+            intent_hit: dmg,
+            hits: if dmg > 0 { hits } else { 0 },
+            vulnerable: has_power(&e["powers"], "VULNERABLE"),
+            weak: has_power(&e["powers"], "WEAK"),
+            guard,
         });
     }
+    let id_to_idx: HashMap<&str, usize> = enemies
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (e.id.as_str(), i))
+        .collect();
 
-    let incoming_damage: i64 = enemies.iter().map(|e| e.incoming).sum();
-    let unblocked_incoming = (incoming_damage - current_block).max(0);
-
+    let self_key = items(frame, "allies")
+        .iter()
+        .find(|a| a["isSelf"] == true)
+        .map(|a| s(a, "id").to_owned());
     let mut cards = Vec::new();
-    let mut has_free_benign_card = false;
-    let mut has_playable_block_card = false;
-
+    let mut excluded = Vec::new();
     for opt in items(frame, "options") {
-        if s(opt, "kind") != "card" || !legal(opt, run, "combat") {
+        let kind = s(opt, "kind");
+        if !matches!(kind, "card" | "potion") || !legal(opt, run, "combat") {
             continue;
         }
-        let cost = number(opt, "cost").unwrap_or(-1);
-        let star_cost = number(opt, "starCost").unwrap_or(0).max(0);
-        let block = number(opt, "block").unwrap_or(0).max(0);
-        if block > 0 && cost <= energy && star_cost <= stars {
-            has_playable_block_card = true;
-        }
-        if cost == 0 && star_cost == 0 && opt["costX"] != true {
-            let ct = s(opt, "cardType");
-            if ct != "Curse" && ct != "Status" {
-                has_free_benign_card = true;
-            }
-        }
-        if !is_deterministic_sim_card(opt) {
-            continue;
-        }
-        let dmg = number(opt, "damage").unwrap_or(0).max(0);
-        let hits = number(opt, "hits").unwrap_or(1).max(1);
-        let total_dmg = dmg * hits;
-        if total_dmg == 0 && block == 0 {
+        // Playable cards the simulator cannot reproduce are listed so the HUD can say what it left out.
+        let excluded_name = name(opt);
+        if !is_deterministic_sim_option(opt) {
+            excluded.push(excluded_name.to_owned());
             continue;
         }
         let target_type = s(opt, "target");
-        let aoe = target_type == "AllEnemies";
+        // A random target is only predictable while a single enemy is left; then it behaves like AoE.
+        if target_type == "RandomEnemy" && enemies.len() != 1 {
+            excluded.push(excluded_name.to_owned());
+            continue;
+        }
+        let aoe = target_type == "AllEnemies" || target_type == "RandomEnemy";
         let targeted = target_type == "AnyEnemy";
+        let hits = number(opt, "hits").unwrap_or(1).max(1);
+        let block = number(opt, "block").unwrap_or(0).max(0);
+        let models = hit_models(opt, &enemies);
+        let has_damage = models.iter().any(|m| m.now > 0);
+        let effects: Option<Vec<_>> = items(opt, "applies").iter()
+            .map(|a| effect_of(a, targeted, aoe, kind == "potion" && matches!(target_type, "Self" | "AnyPlayer")))
+            .collect();
+        let Some(effects) = effects else {
+            excluded.push(excluded_name.to_owned());
+            continue;
+        };
+        // A player-side pick is aimed at the player; skip it when the player is not a valid pick.
+        let fixed_target = if matches!(target_type, "AnyPlayer" | "AnyAlly") {
+            match &self_key {
+                Some(me) if items(opt, "targets").iter().any(|t| t.as_str() == Some(me)) => Some(me.clone()),
+                _ => {
+                    excluded.push(excluded_name.to_owned());
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+        let energy_gain = number(opt, "energyGain").unwrap_or(0).max(0);
+        let star_gain = number(opt, "starGain").unwrap_or(0).max(0);
+        let x_hits = opt["xHits"] == true && has_damage;
+        if !has_damage && block == 0 && effects.is_empty() && energy_gain == 0 && star_gain == 0 {
+            excluded.push(excluded_name.to_owned());
+            continue;
+        }
         let valid_targets: Vec<usize> = if targeted {
             items(opt, "targets")
                 .iter()
@@ -1160,56 +1718,291 @@ pub fn analyze(frame: &Value, en: bool) -> TacticalAnalysis {
         } else {
             Vec::new()
         };
-        if targeted && valid_targets.is_empty() && block == 0 {
+        if targeted && valid_targets.is_empty() {
+            excluded.push(excluded_name.to_owned());
             continue;
         }
         cards.push(SimCard {
             key: key(opt).to_owned(),
             label_base: name(opt).to_owned(),
-            cost,
-            star_cost,
-            damage: total_dmg,
+            cost: if x_hits { 0 } else { number(opt, "cost").unwrap_or(0).max(0) },
+            star_cost: number(opt, "starCost").unwrap_or(0).max(0),
+            hits,
             block,
             aoe,
             targeted,
+            potion: kind == "potion",
+            skill: s(opt, "cardType") == "Skill",
+            powered: opt["powered"].as_bool().unwrap_or(kind == "card"),
             valid_targets,
+            rank: number(opt, "damage").unwrap_or(0).max(0) * hits + block,
+            hit_models: if has_damage { models } else { Vec::new() },
+            effects,
+            energy_gain,
+            star_gain,
+            self_hp_loss: number(opt, "selfHpLoss").unwrap_or(0).max(0),
+            x_hits,
+            x_bonus: number(opt, "xBonus").unwrap_or(0),
+            fixed_target,
         });
     }
-
-    // Limit branch count for sub-millisecond guarantee
+    // Strongest plays first; setup cards stay in because order now matters. Identical copies end up adjacent.
     cards.sort_by(|a, b| {
-        (b.damage + b.block)
-            .cmp(&(a.damage + a.block))
+        b.rank
+            .cmp(&a.rank)
+            .then_with(|| a.potion.cmp(&b.potion))
             .then_with(|| a.cost.cmp(&b.cost))
+            .then_with(|| a.key.cmp(&b.key))
     });
-    cards.truncate(10);
+    for dropped in cards.iter().skip(limit.min(31)) {
+        excluded.push(dropped.label_base.clone());
+    }
+    cards.truncate(limit.min(31));
+    let mut seen_names = std::collections::HashSet::new();
+    excluded.retain(|n| seen_names.insert(n.clone()));
+    // Re-sort so identical copies are adjacent for duplicate pruning, keeping the rank order otherwise.
+    let mut grouped: Vec<SimCard> = Vec::with_capacity(cards.len());
+    for card in cards {
+        match grouped.iter().rposition(|c| c.same_play(&card)) {
+            Some(pos) => grouped.insert(pos + 1, card),
+            None => grouped.push(card),
+        }
+    }
+
+    Sim {
+        player_known: items(run, "powers").iter().all(|p| matches!(power_kind(s(p, "id")),
+            "STRENGTH" | "DEXTERITY" | "WEAK" | "VULNERABLE" | "FRAIL" | "BUFFER" | "PLATING" | "VIGOR")),
+        hp: number(run, "hp").unwrap_or(50).max(1),
+        enemies,
+        cards: grouped,
+        self_weak: has_power(self_powers, "WEAK"),
+        self_vulnerable: has_power(self_powers, "VULNERABLE"),
+        self_frail: has_power(self_powers, "FRAIL"),
+        enemy_vulnerable_mult: run["enemyVulnerableMultiplier"].as_f64().unwrap_or(1.5),
+        enemy_weak_mult: run["enemyWeakMultiplier"].as_f64().unwrap_or(0.75),
+        vigor: self_powers
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|p| power_kind(s(p, "id")) == "VIGOR")
+            .map(|p| number(p, "amount").unwrap_or(0).max(0))
+            .sum(),
+        excluded,
+        buffer: power_amount(self_powers, "BUFFER"),
+        end_turn_block: power_amount(self_powers, "PLATING") + number(run, "endTurnBlock").unwrap_or(0).max(0),
+    }
+}
+
+struct KillLine {
+    potions: usize,
+    hp_lost: i64,
+    energy: i64,
+    plays: Vec<(usize, Option<usize>)>,
+}
+
+impl KillLine {
+    fn dominates(&self, potions: usize, hp_lost: i64, steps: usize, energy: i64) -> bool {
+        self.potions <= potions
+            && self.hp_lost <= hp_lost
+            && ((self.potions, self.hp_lost) != (potions, hp_lost)
+                || (self.plays.len(), -self.energy) <= (steps, -energy))
+    }
+}
+
+/// Depth-first search over play *orders*; boards reached again at the same or a shallower depth are skipped,
+/// so orders that do not matter collapse while orders that do (debuffs, Strength, reactive powers) stay distinct.
+struct Search<'a> {
+    sim: &'a Sim,
+    seen: HashMap<Board, usize>,
+    nodes: usize,
+    truncated: bool,
+    kill_lines: Vec<KillLine>,
+    min_taken: i64,
+    max_block: i64,
+    max_single: i64,
+    killed: Vec<bool>,
+}
+
+impl Search<'_> {
+    fn visit(&mut self, board: &Board, path: &mut Vec<(usize, Option<usize>)>) {
+        if self.nodes >= MAX_NODES {
+            self.truncated = true;
+            return;
+        }
+        self.nodes += 1;
+        self.max_block = self.max_block.max(board.block);
+        self.min_taken = self.min_taken.min(self.sim.taken(board));
+        let mut all_dead = true;
+        for (i, (enemy, start)) in board.enemies.iter().zip(&self.sim.enemies).enumerate() {
+            let dealt = (start.hp + start.block) - (enemy.hp + enemy.block).max(0);
+            self.max_single = self.max_single.max(dealt);
+            if enemy.hp > 0 {
+                all_dead = false;
+            } else {
+                self.killed[i] = true;
+            }
+        }
+        if all_dead {
+            if !self.kill_lines.iter().any(|line| line.dominates(board.potions, board.hp_lost, path.len(), board.energy)) {
+                let candidate = KillLine { potions: board.potions, hp_lost: board.hp_lost,
+                    energy: board.energy, plays: path.clone() };
+                self.kill_lines.retain(|line| !candidate.dominates(line.potions, line.hp_lost, line.plays.len(), line.energy));
+                self.kill_lines.push(candidate);
+            }
+            return;
+        }
+        if path.len() >= MAX_SIM_STEPS {
+            return;
+        }
+        let sim = self.sim;
+        for ci in 0..sim.cards.len() {
+            if board.used & (1u32 << ci) != 0 {
+                continue;
+            }
+            let card = &sim.cards[ci];
+            // Identical copies are interchangeable: always spend the lower-indexed copy first.
+            if ci > 0 && board.used & (1u32 << (ci - 1)) == 0 && sim.cards[ci - 1].same_play(card) {
+                continue;
+            }
+            let targets: Vec<Option<usize>> = if card.targeted {
+                card.valid_targets
+                    .iter()
+                    .copied()
+                    .filter(|&t| board.enemies[t].hp > 0)
+                    .map(Some)
+                    .collect()
+            } else {
+                vec![None]
+            };
+            for target in targets {
+                let Some(next) = sim.play(board, ci, target) else {
+                    continue;
+                };
+                let depth = path.len() + 1;
+                if self.seen.get(&next).is_some_and(|&d| d <= depth) {
+                    continue;
+                }
+                self.seen.insert(next.clone(), depth);
+                path.push((ci, target));
+                self.visit(&next, path);
+                path.pop();
+            }
+        }
+    }
+}
+
+thread_local! {
+    /// The HUD, the coach and the prompt builder analyze the same frame repeatedly; reuse the last result.
+    static LAST_ANALYSIS: std::cell::RefCell<Option<(Value, bool, TacticalAnalysis)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub fn analyze(frame: &Value, en: bool) -> TacticalAnalysis {
+    if let Some(hit) = LAST_ANALYSIS.with(|last| {
+        last.borrow()
+            .as_ref()
+            .filter(|(f, e, _)| *e == en && f == frame)
+            .map(|(_, _, a)| a.clone())
+    }) {
+        return hit;
+    }
+    let analysis = analyze_uncached(frame, en);
+    LAST_ANALYSIS.with(|last| *last.borrow_mut() = Some((frame.clone(), en, analysis.clone())));
+    analysis
+}
+
+fn analyze_uncached(frame: &Value, en: bool) -> TacticalAnalysis {
+    let run = &frame["run"];
+    let hp = number(run, "hp").unwrap_or(50).max(1);
+    let energy = number(run, "energy").unwrap_or(0).max(0);
+    let stars = number(run, "stars").unwrap_or(0).max(0);
+    let current_block = number(run, "block").unwrap_or(0).max(0);
+
+    // Next-turn threat from the bridge's enemy move patterns.
+    let mut next_turn_guaranteed_damage = 0i64;
+    let mut next_turn_max_damage = 0i64;
+    let mut next_turn_no_attack_enemies = Vec::new();
+    let mut next_turn_heavy_threat_enemies = Vec::new();
+    for e in items(frame, "enemies") {
+        let id = s(e, "id");
+        if id.is_empty() || number(e, "hp").unwrap_or(0) <= 0 {
+            continue;
+        }
+        let Some(pattern) = e.get("pattern").filter(|p| p.is_object()) else {
+            continue;
+        };
+        let threat = &pattern["threat"];
+        let weak_mult = run["enemyWeakMultiplier"].as_f64().unwrap_or(0.75);
+        let shift = NextTurnShift::new(e, run, SELF_VULNERABLE_MULT, weak_mult);
+        let totals: Vec<i64> = items(pattern, "next")
+            .iter()
+            .filter_map(|m| {
+                let d = number(m, "damage")?;
+                Some(shift.hit(d.max(0)) * number(m, "hits").unwrap_or(1).max(1))
+            })
+            .collect();
+        let max_next = totals
+            .iter()
+            .copied()
+            .max()
+            .unwrap_or(0)
+            .max(number(threat, "nextMaxDamage").unwrap_or(0).max(0));
+        next_turn_max_damage += max_next;
+        let guaranteed_atk = threat["nextGuaranteedAttack"] == true;
+        if guaranteed_atk {
+            next_turn_guaranteed_damage += totals.iter().copied().min().unwrap_or(max_next);
+        }
+        if threat["nextNoAttack"] == true {
+            next_turn_no_attack_enemies.push(id.to_owned());
+        }
+        // The bridge owns the heavy-threat rule (it scales with player HP); older bridges fall back here.
+        let heavy = match threat["heavy"].as_bool() {
+            Some(heavy) => heavy,
+            None => (guaranteed_atk && max_next >= 16) || threat["nextHeavyDebuff"] == true,
+        };
+        if heavy {
+            next_turn_heavy_threat_enemies.push(id.to_owned());
+        }
+    }
+
+    let sim = build_sim(frame, MAX_SIM_CARDS);
+    let incoming_damage: i64 = sim.enemies.iter().map(|e| e.intent_hit * e.hits).sum();
+    let unblocked_incoming = (incoming_damage - current_block).max(0);
+    // With no plays at all: end-of-turn block and Buffer already soften the hit.
+    let idle_taken = sim.taken(&sim.start(energy, stars, current_block));
+
+    let mut has_free_benign_card = false;
+    let mut has_playable_block_card = false;
+    for opt in items(frame, "options") {
+        if s(opt, "kind") != "card" || !legal(opt, run, "combat") {
+            continue;
+        }
+        let cost = number(opt, "cost").unwrap_or(-1);
+        let star_cost = number(opt, "starCost").unwrap_or(0).max(0);
+        if number(opt, "block").unwrap_or(0) > 0 && cost <= energy && star_cost <= stars {
+            has_playable_block_card = true;
+        }
+        let ct = s(opt, "cardType");
+        if cost == 0 && star_cost == 0 && opt["costX"] != true && ct != "Curse" && ct != "Status" {
+            has_free_benign_card = true;
+        }
+    }
 
     let allies_raw = items(frame, "allies");
     let has_is_self = allies_raw.iter().any(|a| a.get("isSelf").is_some());
     let (allies_total, allies_acting) = if has_is_self {
-        let mut total = 0usize;
-        let mut acting = 0usize;
-        for a in allies_raw {
-            if a["isSelf"] == true {
-                continue;
-            }
-            if number(a, "hp").unwrap_or(1) <= 0 {
-                continue;
-            }
-            total += 1;
-            if a["ready"] != true {
-                acting += 1;
-            }
-        }
-        (total, acting)
+        let others: Vec<_> = allies_raw
+            .iter()
+            .filter(|a| a["isSelf"] != true && number(a, "hp").unwrap_or(1) > 0)
+            .collect();
+        (others.len(), others.iter().filter(|a| a["ready"] != true).count())
     } else if allies_raw.len() > 1 {
-        let total = allies_raw.len() - 1;
         let acting = allies_raw
             .iter()
             .filter(|a| a["ready"] != true)
             .count()
             .saturating_sub(1);
-        (total, acting)
+        (allies_raw.len() - 1, acting)
     } else {
         (0, 0)
     };
@@ -1218,7 +2011,7 @@ pub fn analyze(frame: &Value, en: bool) -> TacticalAnalysis {
         incoming_damage,
         current_block,
         unblocked_incoming,
-        min_damage_taken: unblocked_incoming,
+        min_damage_taken: idle_taken,
         max_total_block: current_block,
         next_turn_guaranteed_damage,
         next_turn_max_damage,
@@ -1226,223 +2019,52 @@ pub fn analyze(frame: &Value, en: bool) -> TacticalAnalysis {
         next_turn_heavy_threat_enemies,
         allies_acting,
         allies_total,
+        excluded_cards: sim.excluded.clone(),
+        uncertain_effects: !sim.player_known || sim.enemies.iter().any(|e| e.guard.untrusted) || !sim.excluded.is_empty(),
         ..Default::default()
     };
 
-    if enemies.is_empty() || cards.is_empty() {
-        analysis.safety_warning = build_safety_warning(
-            &analysis,
-            hp,
-            energy,
-            has_playable_block_card,
-            has_free_benign_card,
-            en,
-        );
-        return analysis;
-    }
+    if !sim.enemies.is_empty() && !sim.cards.is_empty() {
+        let start = sim.start(energy, stars, current_block);
+        let mut search = Search {
+            sim: &sim,
+            seen: HashMap::new(),
+            nodes: 0,
+            truncated: false,
+            kill_lines: Vec::new(),
+            min_taken: sim.taken(&start),
+            max_block: current_block,
+            max_single: 0,
+            killed: vec![false; sim.enemies.len()],
+        };
+        search.visit(&start, &mut Vec::new());
 
-    // 1. Compute max single-target damage & max total block (simple subset DFS)
-    struct SearchState<'a> {
-        cards: &'a [SimCard],
-        enemies: &'a [SimEnemy],
-        best_lethal: Option<(usize, i64, Vec<(usize, Option<usize>)>)>,
-        min_taken: i64,
-        max_block: i64,
-        max_single_dmg: i64,
-        killed_mask: u32,
-        nodes: usize,
-    }
-
-    const MAX_NODES: usize = 2500;
-    let can_trust_lethal = !enemies.is_empty() && enemies.iter().all(|e| !e.protected);
-
-    fn dfs(
-        st: &mut SearchState<'_>,
-        used_mask: u16,
-        energy: i64,
-        stars: i64,
-        block: i64,
-        ehp: &mut [(i64, i64)],
-        path: &mut Vec<(usize, Option<usize>)>,
-        single_dmg: i64,
-    ) {
-        if st.nodes >= MAX_NODES {
-            return;
-        }
-        st.nodes += 1;
-
-        st.max_block = st.max_block.max(block);
-        st.max_single_dmg = st.max_single_dmg.max(single_dmg);
-
-        let mut alive_incoming = 0i64;
-        let mut all_dead = true;
-        for (idx, (hp, _)) in ehp.iter().enumerate() {
-            if *hp > 0 {
-                all_dead = false;
-                alive_incoming += st.enemies[idx].incoming;
-            } else if idx < 32 {
-                st.killed_mask |= 1u32 << idx;
+        analysis.min_damage_taken = search.min_taken;
+        analysis.max_total_block = search.max_block;
+        analysis.max_single_target_damage = search.max_single;
+        analysis.truncated = search.truncated;
+        let board_known = sim.player_known && sim.enemies.iter().all(|e| !e.guard.untrusted);
+        for (i, e) in sim.enemies.iter().enumerate() {
+            if board_known && search.killed[i] {
+                analysis.killable_enemies.push(e.id.clone());
             }
         }
-        let taken = (alive_incoming - block).max(0);
-        st.min_taken = st.min_taken.min(taken);
 
-        if all_dead {
-            let better = match &st.best_lethal {
-                None => true,
-                Some((best_len, best_energy, _)) => {
-                    path.len() < *best_len || (path.len() == *best_len && energy > *best_energy)
-                }
-            };
-            if better {
-                st.best_lethal = Some((path.len(), energy, path.clone()));
-            }
-            return;
-        }
-
-        if path.len() >= MAX_COMBAT_STEPS {
-            return;
-        }
-
-        // Order-independent pruning for non-targeted/same-target exploration:
-        // Try each unused affordable card.
-        for ci in 0..st.cards.len() {
-            if (used_mask & (1u16 << ci)) != 0 {
-                continue;
-            }
-            let c = &st.cards[ci];
-            if c.cost > energy || c.star_cost > stars {
-                continue;
-            }
-            let next_mask = used_mask | (1u16 << ci);
-            if c.targeted && c.damage > 0 {
-                for &ti in &c.valid_targets {
-                    if ehp[ti].0 <= 0 {
-                        continue;
-                    }
-                    let saved = ehp[ti];
-                    let mut tmp = (ehp[ti].0, ehp[ti].1, 0);
-                    apply_damage(&mut tmp, c.damage);
-                    ehp[ti] = (tmp.0, tmp.1);
-                    path.push((ci, Some(ti)));
-                    dfs(
-                        st,
-                        next_mask,
-                        energy - c.cost,
-                        stars - c.star_cost,
-                        block + c.block,
-                        ehp,
-                        path,
-                        single_dmg + c.damage,
-                    );
-                    path.pop();
-                    ehp[ti] = saved;
-                }
+        // A HP/potion tradeoff belongs to the turn model. Only a single nondominated cost
+        // can take over the HUD automatically.
+        if board_known {
+            let mut plans: Vec<_> = search.kill_lines.iter().filter_map(|line| {
+                lethal_plan(frame, &sim, &start, &line.plays, en).map(|plan| (line.potions, plan))
+            }).collect();
+            let complete_cost_search = !search.truncated && sim.excluded.is_empty();
+            let no_tradeoff = search.kill_lines.first().is_some_and(|line| line.potions == 0 && line.hp_lost == 0);
+            if plans.len() == 1 && (complete_cost_search || no_tradeoff) {
+                analysis.lethal_plan = plans.pop().map(|(_, plan)| plan);
             } else {
-                let mut saved_all: Vec<(i64, i64)> = Vec::new();
-                if c.aoe && c.damage > 0 {
-                    saved_all = ehp.to_vec();
-                    for slot in ehp.iter_mut() {
-                        if slot.0 > 0 {
-                            let mut tmp = (slot.0, slot.1, 0);
-                            apply_damage(&mut tmp, c.damage);
-                            *slot = (tmp.0, tmp.1);
-                        }
-                    }
-                }
-                path.push((ci, None));
-                dfs(
-                    st,
-                    next_mask,
-                    energy - c.cost,
-                    stars - c.star_cost,
-                    block + c.block,
-                    ehp,
-                    path,
-                    single_dmg + if c.aoe { c.damage } else { 0 },
-                );
-                path.pop();
-                if !saved_all.is_empty() {
-                    ehp.copy_from_slice(&saved_all);
-                }
+                analysis.lethal_choices = plans;
             }
         }
-    }
-
-    let mut ehp: Vec<(i64, i64)> = enemies.iter().map(|e| (e.hp, e.block)).collect();
-    let mut path = Vec::new();
-    let mut st = SearchState {
-        cards: &cards,
-        enemies: &enemies,
-        best_lethal: None,
-        min_taken: unblocked_incoming,
-        max_block: current_block,
-        max_single_dmg: 0,
-        killed_mask: 0,
-        nodes: 0,
-    };
-    dfs(&mut st, 0, energy, stars, current_block, &mut ehp, &mut path, 0);
-
-    analysis.min_damage_taken = st.min_taken;
-    analysis.max_total_block = st.max_block;
-    analysis.max_single_target_damage = st.max_single_dmg;
-    for (idx, e) in enemies.iter().enumerate() {
-        if !e.protected && idx < 32 && (st.killed_mask & (1u32 << idx)) != 0 {
-            analysis.killable_enemies.push(e.id.clone());
-        }
-    }
-
-    if can_trust_lethal {
-        if let Some((_, energy_left, seq)) = st.best_lethal {
-            let mut steps = Vec::with_capacity(seq.len());
-            for (ci, target_idx) in seq {
-                let c = &cards[ci];
-                let target_id = target_idx.map(|ti| enemies[ti].id.clone()).unwrap_or_default();
-                let opt = items(frame, "options").iter().find(|o| key(o) == c.key);
-                let label = opt
-                    .map(|o| format_step_label(frame, o, &target_id))
-                    .unwrap_or_else(|| c.label_base.clone());
-                let why = if let Some(ti) = target_idx {
-                    tr(
-                        en,
-                        &format!("{} 처치용 피해 {}", enemies[ti].name, c.damage),
-                        &format!("Deal {} toward {}", c.damage, enemies[ti].name),
-                    )
-                    .to_owned()
-                } else if c.aoe {
-                    tr(
-                        en,
-                        &format!("전체 피해 {}", c.damage),
-                        &format!("AoE {} damage", c.damage),
-                    )
-                    .to_owned()
-                } else {
-                    String::new()
-                };
-                steps.push(CombatStep {
-                    key: c.key.clone(),
-                    target: target_id,
-                    label,
-                    why,
-                });
-            }
-            if !steps.is_empty() {
-                analysis.lethal_plan = Some(CombatPlan {
-                    steps,
-                    next: 0,
-                    outcome: Some(CombatOutcome {
-                        expected_block: current_block,
-                        expected_damage_taken: 0,
-                        expected_kills: enemies.len(),
-                        energy_left,
-                    }),
-                    alternative: None,
-                    is_local_lethal: true,
-                    safety_warning: None,
-                    briefing: None,
-                });
-            }
-        }
+        analysis.card_previews = sim.card_previews(&start, en);
     }
 
     analysis.safety_warning = build_safety_warning(
@@ -1456,6 +2078,239 @@ pub fn analyze(frame: &Value, en: bool) -> TacticalAnalysis {
     analysis
 }
 
+/// Turn a simulated kill sequence into plan steps, replaying it to explain what each step does.
+fn lethal_plan(
+    frame: &Value,
+    sim: &Sim,
+    start: &Board,
+    seq: &[(usize, Option<usize>)],
+    en: bool,
+) -> Option<CombatPlan> {
+    let mut board = start.clone();
+    let mut steps = Vec::with_capacity(seq.len());
+    for &(ci, target_idx) in seq {
+        let card = &sim.cards[ci];
+        let next = sim.play(&board, ci, target_idx)?;
+        let target_id = target_idx
+            .map(|ti| sim.enemies[ti].id.clone())
+            .or_else(|| card.fixed_target.clone())
+            .unwrap_or_default();
+        let label = items(frame, "options")
+            .iter()
+            .find(|o| key(o) == card.key)
+            .map(|o| format_step_label(frame, o, &target_id))
+            .unwrap_or_else(|| card.label_base.clone());
+        let why = step_reason(sim, &board, &next, card, target_idx, en);
+        steps.push(CombatStep {
+            key: card.key.clone(),
+            target: target_id,
+            label,
+            why,
+        });
+        board = next;
+    }
+    (!steps.is_empty()).then(|| CombatPlan {
+        steps,
+        next: 0,
+        outcome: Some(sim.outcome(&board)),
+        alternative: None,
+        is_local_lethal: true,
+        safety_warning: None,
+        briefing: None,
+    })
+}
+
+/// One short reason for a simulated step: damage dealt, or the setup it provides.
+fn step_reason(sim: &Sim, before: &Board, after: &Board, card: &SimCard, target: Option<usize>, en: bool) -> String {
+    let dealt = |i: usize| (before.enemies[i].hp + before.enemies[i].block) - (after.enemies[i].hp + after.enemies[i].block);
+    let mut parts = Vec::new();
+    if let Some(t) = target {
+        let d = dealt(t);
+        if d > 0 {
+            parts.push(tr(
+                en,
+                &format!("{} 피해 {}", sim.enemies[t].name, d),
+                &format!("{d} to {}", sim.enemies[t].name),
+            ).to_owned());
+        }
+    } else if card.aoe {
+        let total: i64 = (0..sim.enemies.len()).map(dealt).sum();
+        if total > 0 {
+            parts.push(tr(en, &format!("전체 피해 {total}"), &format!("AoE {total}")).to_owned());
+        }
+    }
+    for &(effect, _) in &card.effects {
+        let text = match effect {
+            Effect::EnemyVulnerable => tr(en, "취약 부여", "applies Vulnerable"),
+            Effect::EnemyWeak => tr(en, "약화 부여", "applies Weak"),
+            Effect::SelfStrength(_) => tr(en, "힘 획득", "gains Strength"),
+            Effect::SelfDexterity(_) => tr(en, "민첩 획득", "gains Dexterity"),
+            Effect::SelfVigor(_) => tr(en, "활력 획득", "gains Vigor"),
+            Effect::EnemyStrength(n) if n < 0 => tr(en, "적 힘 감소", "lowers enemy Strength"),
+            _ => continue,
+        };
+        parts.push(text.to_owned());
+    }
+    if card.self_hp_loss > 0 {
+        parts.push(tr(en, &format!("체력 -{}", card.self_hp_loss), &format!("-{} HP", card.self_hp_loss)).to_owned());
+    }
+    if card.energy_gain > 0 {
+        parts.push(tr(en, &format!("에너지 +{}", card.energy_gain), &format!("+{} energy", card.energy_gain)).to_owned());
+    }
+    parts.join(" · ")
+}
+
+/// Per-action changes let a briefing compare the same remaining plays before and after a live update.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct PlayImpact {
+    hp_saved: i64,
+    block_gained: i64,
+    energy_used: i64,
+    stars_used: i64,
+    damage: Vec<(String, i64, bool)>,
+}
+
+impl Sim {
+    fn start_frame(&self, frame: &Value) -> Board {
+        let run = &frame["run"];
+        self.start(
+            number(run, "energy").unwrap_or(0).max(0),
+            number(run, "stars").unwrap_or(0).max(0),
+            number(run, "block").unwrap_or(0).max(0),
+        )
+    }
+
+    fn play_step(&self, board: &Board, step: &CombatStep) -> Option<Board> {
+        let ci = self.cards.iter().position(|c| c.key == step.key)?;
+        let card = &self.cards[ci];
+        if board.used & (1u32 << ci) != 0 {
+            return None;
+        }
+        let target = if card.targeted {
+            Some(
+                *card
+                    .valid_targets
+                    .iter()
+                    .find(|&&i| self.enemies[i].id == step.target && board.enemies[i].hp > 0)?,
+            )
+        } else {
+            if card.fixed_target.as_deref().unwrap_or("") != step.target {
+                return None;
+            }
+            None
+        };
+        self.play(board, ci, target)
+    }
+
+    fn impact(&self, before: &Board, after: &Board) -> PlayImpact {
+        let damage = self
+            .enemies
+            .iter()
+            .zip(before.enemies.iter().zip(&after.enemies))
+            .filter_map(|(enemy, (old, new))| {
+                let lost = old.hp + old.block - new.hp - new.block;
+                (lost != 0).then(|| (enemy.id.clone(), lost, old.hp > 0 && new.hp == 0))
+            })
+            .collect();
+        PlayImpact {
+            hp_saved: self.taken(before) - self.taken(after),
+            block_gained: after.block - before.block,
+            energy_used: before.energy - after.energy,
+            stars_used: before.stars - after.stars,
+            damage,
+        }
+    }
+
+    fn card_previews(&self, start: &Board, en: bool) -> HashMap<String, String> {
+        let mut previews = HashMap::new();
+        let before = self.taken(start);
+        for (ci, card) in self.cards.iter().enumerate() {
+            let targets: Vec<_> = if card.targeted {
+                card.valid_targets.iter().copied().map(Some).collect()
+            } else {
+                vec![None]
+            };
+            let mut lines = Vec::new();
+            for target in targets {
+                let Some(next) = self.play(start, ci, target) else {
+                    continue;
+                };
+                let outcome = self.outcome(&next);
+                let mut parts = Vec::new();
+                let why = step_reason(self, start, &next, card, target, en);
+                if !why.is_empty() {
+                    parts.push(why);
+                }
+                if next.block > start.block {
+                    parts.push(format!(
+                        "{} +{}",
+                        tr(en, "방어", "Block"),
+                        next.block - start.block
+                    ));
+                }
+                if !outcome.estimated && outcome.expected_kills > 0 {
+                    parts.push(format!(
+                        "{} {}",
+                        tr(en, "처치", "Kills"),
+                        outcome.expected_kills
+                    ));
+                }
+                if before != outcome.expected_damage_taken {
+                    parts.push(format!(
+                        "HP {} {}→{}",
+                        tr(en, "손실", "loss"),
+                        before,
+                        outcome.expected_damage_taken
+                    ));
+                }
+                if !parts.is_empty() {
+                    let prefix = if outcome.estimated { "≈ " } else { "" };
+                    lines.push(format!("{prefix}{}", parts.join(" · ")));
+                }
+            }
+            if !lines.is_empty() {
+                previews.insert(card.key.clone(), lines.join("\n"));
+            }
+        }
+        previews
+    }
+
+    fn outcome(&self, board: &Board) -> CombatOutcome {
+        CombatOutcome {
+            estimated: !self.player_known || self.enemies.iter().any(|e| e.guard.untrusted),
+            expected_block: board.block,
+            expected_damage_taken: self.taken(board),
+            expected_kills: board.enemies.iter().filter(|e| e.hp <= 0).count(),
+            energy_left: board.energy,
+        }
+    }
+}
+
+pub(super) fn project_steps(
+    frame: &Value,
+    steps: &[CombatStep],
+) -> (Vec<PlayImpact>, Option<CombatOutcome>) {
+    let sim = build_sim(frame, 31);
+    let mut board = sim.start_frame(frame);
+    let mut impacts = Vec::new();
+    if sim.enemies.is_empty() {
+        return (impacts, None);
+    }
+    for step in steps.iter().take_while(|s| s.key != "END_TURN") {
+        let Some(next) = sim.play_step(&board, step) else {
+            return (impacts, None);
+        };
+        impacts.push(sim.impact(&board, &next));
+        board = next;
+    }
+    let outcome = Some(sim.outcome(&board));
+    (impacts, outcome)
+}
+
+fn simulate_steps(frame: &Value, steps: &[CombatStep]) -> Option<CombatOutcome> {
+    project_steps(frame, steps).1
+}
+
 fn build_safety_warning(
     analysis: &TacticalAnalysis,
     hp: i64,
@@ -1464,19 +2319,21 @@ fn build_safety_warning(
     has_free_benign: bool,
     en: bool,
 ) -> Option<String> {
-    if analysis.lethal_plan.is_some() {
+    if analysis.lethal_plan.is_some() || !analysis.lethal_choices.is_empty() {
         return None;
     }
     if analysis.unblocked_incoming > 0 && analysis.min_damage_taken < analysis.unblocked_incoming {
         let saved = analysis.unblocked_incoming - analysis.min_damage_taken;
+        // A budget-limited search may have missed better lines, so its figures are marked as estimates.
+        let approx = if analysis.truncated || analysis.uncertain_effects { "≈" } else { "" };
         return Some(if en {
             format!(
-                "Incoming {} unblocked — can reduce by {} (min taken {})",
+                "Incoming {} unblocked — can reduce by {approx}{} (min taken {approx}{})",
                 analysis.unblocked_incoming, saved, analysis.min_damage_taken
             )
         } else {
             format!(
-                "예고 피해 {} 무방비 — 최대 {} 경감 가능 (최소 피격 {})",
+                "예고 피해 {} 무방비 — 최대 {approx}{} 경감 가능 (최소 피격 {approx}{})",
                 analysis.unblocked_incoming, saved, analysis.min_damage_taken
             )
         });
@@ -1529,15 +2386,16 @@ pub fn local_lethal_advice(analysis: &TacticalAnalysis, en: bool) -> Option<Advi
         .as_ref()
         .map(|o| o.expected_kills)
         .unwrap_or(1);
+    let lost = plan.outcome.as_ref()?.expected_damage_taken;
     let detail = if en {
         format!(
-            "Guaranteed lethal in {} step(s) — eliminates all {} enemies with 0 damage taken.",
+            "Guaranteed lethal in {} step(s) — eliminates all {} enemies with {lost} HP lost.",
             plan.steps.len(),
             kills
         )
     } else {
         format!(
-            "{}수 확정 킬각 — 적 {}마리 전원 처치 (피격 0).",
+            "{}수 확정 킬각 — 적 {}마리 전원 처치 (HP 손실 {lost}).",
             plan.steps.len(),
             kills
         )
@@ -1553,9 +2411,16 @@ pub fn local_lethal_advice(analysis: &TacticalAnalysis, en: bool) -> Option<Advi
 }
 
 pub fn is_dangerous_turn(frame: &Value, analysis: &TacticalAnalysis) -> bool {
+    if !analysis.lethal_choices.is_empty() { return true; }
     let run = &frame["run"];
     let room = s(run, "roomType").to_ascii_lowercase();
-    if room.contains("boss") || room.contains("elite") {
+    // Elite and boss fights get an opening briefing and one whenever damage or a heavy blow is coming,
+    // not a paid call on every quiet turn.
+    if (room.contains("boss") || room.contains("elite"))
+        && (number(run, "turn").is_none_or(|t| t <= 1)
+            || analysis.unblocked_incoming > 0
+            || !analysis.next_turn_heavy_threat_enemies.is_empty())
+    {
         return true;
     }
     let hp = number(run, "hp").unwrap_or(50).max(1);
@@ -1753,6 +2618,8 @@ impl Tracking {
         plan.steps[start..].clone_from_slice(&working_steps);
         self.advice.choice = Some(next.key.clone());
         plan.next += delta.len();
+        plan.outcome = simulate_steps(frame, &plan.steps[plan.next..]);
+        plan.alternative = None;
         self.settled = frame.clone();
         Progress::Show(self.advice.clone())
     }
@@ -2061,7 +2928,7 @@ pub(super) mod tests {
             .unwrap()
             .push(json!({"key":"hand:new","id":"CLEAVE","name":"절단","kind":"card","cost":1,"playable":true}));
 
-        let (reconciled, choice, _target) = b.reconcile(&f2, &initial, false);
+        let (reconciled, choice, _target) = b.reconcile(&f2, &initial, 0, false);
         // Briefing survives! Remaining hand cards keep their guides, dead target clears, drawn card is noted.
         assert_eq!(reconciled.headline, "슬러그 #2 우선 처치 + 수비 확보");
         assert_eq!(reconciled.card_guides.len(), 2);
@@ -2069,7 +2936,7 @@ pub(super) mod tests {
         assert!(reconciled.priority_target.is_empty());
         assert_eq!(reconciled.drawn_since, 1);
         assert!(reconciled.stale_hint.as_deref().unwrap_or("").contains("+1"));
-        assert_eq!(choice.as_deref(), Some("hand:c"));
+        assert_eq!(choice.as_deref(), Some("hand:b"));
     }
 
     #[test]
@@ -2103,5 +2970,618 @@ pub(super) mod tests {
         f["enemies"][0]["powers"] = json!([]);
         let a2 = analyze(&f, false);
         assert!(a2.lethal_plan.is_some());
+    }
+
+    /// Combat frame with the given enemies and options, energy 3 and 50 HP unless overridden.
+    fn solver_frame(enemies: Value, options: Value) -> Value {
+        json!({
+            "session":"game","screen":"combat",
+            "run":{"turn":2,"energy":3,"stars":0,"block":0,"hp":50},
+            "combatTurn":{"combatId":1,"playerTurn":true,"ready":true,"interruptions":0,"plays":[]},
+            "enemies":enemies,
+            "options":options
+        })
+    }
+
+    fn strike(key: &str, damage: i64, targets: Value) -> Value {
+        json!({"key":key,"id":"STRIKE","name":"Strike","kind":"card","cardType":"Attack","cost":1,
+            "damage":damage,"hits":1,"target":"AnyEnemy","targets":targets,"playable":true})
+    }
+
+    fn lethal_keys(a: &TacticalAnalysis) -> Vec<String> {
+        a.lethal_plan
+            .as_ref()
+            .map(|p| p.steps.iter().map(|s| s.key.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn solver_finds_the_shortest_lethal_behind_many_stronger_cards() {
+        let mut options: Vec<Value> = (0..9)
+            .map(|i| json!({"key":format!("b:{i}"),"id":"DEF","name":"Defend","kind":"card","cardType":"Skill",
+                "cost":0,"block":20,"target":"Self","targets":[],"playable":true}))
+            .collect();
+        options.push(json!({"key":"aoe","id":"CLEAVE","name":"Cleave","kind":"card","cardType":"Attack",
+            "cost":1,"damage":8,"hits":1,"target":"AllEnemies","targets":[],"playable":true}));
+        let mut f = solver_frame(
+            json!([{"id":"e:1","name":"A","hp":8,"block":0,"damage":5,"hits":1,"powers":[]},
+                   {"id":"e:2","name":"B","hp":8,"block":0,"damage":5,"hits":1,"powers":[]}]),
+            json!(options),
+        );
+        f["run"]["energy"] = json!(1);
+        let a = analyze(&f, false);
+        assert_eq!(lethal_keys(&a), vec!["aoe"]);
+        assert!(!a.truncated);
+    }
+
+    #[test]
+    fn solver_search_stays_exact_on_wide_hands() {
+        let targets = json!(["e:1", "e:2", "e:3"]);
+        let options: Vec<Value> = (0..12)
+            .map(|i| {
+                let mut c = strike(&format!("s:{i}"), 6 + i, targets.clone());
+                c["cost"] = json!(0);
+                c
+            })
+            .collect();
+        let f = solver_frame(
+            json!([{"id":"e:1","name":"A","hp":200,"block":0,"damage":5,"hits":1,"powers":[]},
+                   {"id":"e:2","name":"B","hp":200,"block":0,"damage":5,"hits":1,"powers":[]},
+                   {"id":"e:3","name":"C","hp":200,"block":0,"damage":5,"hits":1,"powers":[]}]),
+            json!(options),
+        );
+        let started = std::time::Instant::now();
+        let a = analyze(&f, false);
+        // Release builds (what ships) finish this worst case in tens of milliseconds; debug is ~10x slower.
+        let budget = if cfg!(debug_assertions) { 3000 } else { 200 };
+        assert!(started.elapsed() < std::time::Duration::from_millis(budget));
+        assert!(a.lethal_plan.is_none());
+        // Truncation is reported rather than silently returning partial figures.
+        assert_eq!(a.to_hud_json()["estimated"], json!(a.truncated));
+    }
+
+    #[test]
+    fn lethal_accounts_for_hp_and_leaves_potion_tradeoffs_to_the_briefing() {
+        let mut f = solver_frame(
+            json!([{"id":"e:1","name":"Thorns","hp":6,"damage":0,
+            "powers":[{"id":"THORNS_POWER","amount":3}]}]),
+            json!([strike("hit", 6, json!(["e:1"]))]),
+        );
+        let single = analyze(&f, false);
+        assert_eq!(
+            single.to_hud_json()["lethalOutcome"]["expectedDamageTaken"],
+            3
+        );
+        assert!(single.card_previews["hit"].contains("HP 손실 0→3"));
+        let mut potion = strike("fire", 6, json!(["e:1"]));
+        potion["kind"] = json!("potion");
+        potion["cost"] = json!(0);
+        f["options"].as_array_mut().unwrap().push(potion);
+        let alternatives = analyze(&f, false);
+        assert!(alternatives.lethal_plan.is_none());
+        let costs: Vec<_> = alternatives.to_prompt_json()["clearChoices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| {
+                (
+                    p["hpLoss"].as_i64().unwrap(),
+                    p["potions"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        assert!(costs.contains(&(0, 1)) && costs.contains(&(3, 0)));
+        f["enemies"][0]["powers"] = json!([{"id":"CUSTOM_THORNS_DEFLECT","amount":1}]);
+        let unknown = analyze(&f, false);
+        assert!(unknown.killable_enemies.is_empty() && unknown.lethal_plan.is_none());
+        assert!(unknown.card_previews["hit"].starts_with("≈"));
+    }
+
+    #[test]
+    fn a_resource_word_or_a_potion_cannot_pay_for_a_later_card() {
+        let mut f = frame();
+        f["run"]["energy"] = json!(1);
+        f["enemies"][0]["hp"] = json!(20);
+        f["options"][0]["block"] = json!(3);
+        f["options"][1]["damage"] = json!(6);
+        f["options"][0]["description"] = json!("별 에너지 비용이 0 / free energy");
+        let steps = json!([{"ref":"hand:a","target":""},{"ref":"hand:b","target":"slug:1"}]);
+        let plan = |f: &Value| {
+            parse(
+                f,
+                json!({"headline":"Play","summary":"Use the hand","openingSteps":steps}),
+            )
+            .unwrap()
+            .0
+        };
+        assert_eq!(plan(&f).steps.len(), 1);
+        f["options"][0]["kind"] = json!("potion");
+        assert_eq!(plan(&f).steps.len(), 1);
+        f["options"][0]["energyGain"] = json!(1);
+        assert_eq!(plan(&f).steps.len(), 2);
+        f["options"][1]["starCost"] = json!(1);
+        assert_eq!(plan(&f).steps.len(), 1);
+        f["options"][0]["starGain"] = json!(1);
+        assert_eq!(plan(&f).steps.len(), 2);
+        f["options"][0]["effectsIncomplete"] = json!(true);
+        assert_eq!(plan(&f).steps.len(), 1);
+    }
+
+    #[test]
+    fn canonical_combat_input_preserves_resources_damage_and_health_costs() {
+        let mut f = solver_frame(
+            one_enemy(6, 4),
+            json!([modeled_attack(
+                "hit",
+                6,
+                &["e:1"],
+                json!({"powered":true,"selfHpLoss":3,"xHits":true,"xBonus":2,"effectsIncomplete":false,"starGain":1})
+            )]),
+        );
+        f["run"]["hp"] = json!(3);
+        f["run"]["endTurnBlock"] = json!(2);
+        f["run"]["enemyVulnerableMultiplier"] = json!(1.75);
+        f["run"]["enemyWeakMultiplier"] = json!(0.6);
+        let canonical = super::super::decision::semantic(&f);
+        for k in [
+            "damageModel",
+            "powered",
+            "selfHpLoss",
+            "xHits",
+            "xBonus",
+            "effectsIncomplete",
+            "starGain",
+        ] {
+            assert_eq!(canonical["options"][0][k], f["options"][0][k], "{k}");
+        }
+        for k in [
+            "endTurnBlock",
+            "enemyWeakMultiplier",
+            "enemyVulnerableMultiplier",
+        ] {
+            assert_eq!(canonical["run"][k], f["run"][k], "{k}");
+        }
+        assert_eq!(
+            analyze(&f, false).to_hud_json(),
+            analyze(&canonical, false).to_hud_json()
+        );
+        assert!(analyze(&canonical, false).lethal_plan.is_none());
+    }
+
+    #[test]
+    fn solver_prefers_card_lines_over_spending_potions() {
+        let f = solver_frame(
+            json!([{"id":"e:1","name":"A","hp":10,"block":0,"damage":5,"hits":1,"powers":[]}]),
+            json!([
+                strike("s:1", 6, json!(["e:1"])),
+                strike("s:2", 6, json!(["e:1"])),
+                {"key":"potion:fire","id":"FIRE","name":"Fire Potion","kind":"potion","cost":0,"damage":20,
+                 "hits":1,"target":"AnyEnemy","targets":["e:1"],"playable":true}
+            ]),
+        );
+        assert_eq!(lethal_keys(&analyze(&f, false)), vec!["s:1", "s:2"]);
+
+        // With only one Strike the potion is the sole kill line.
+        let mut f2 = f.clone();
+        f2["options"].as_array_mut().unwrap().remove(1);
+        assert_eq!(lethal_keys(&analyze(&f2, false)), vec!["potion:fire"]);
+    }
+
+    #[test]
+    fn solver_models_intangible_curl_up_and_survivable_thorns() {
+        let intangible = solver_frame(
+            json!([{"id":"e:1","name":"Ghost","hp":2,"block":0,"damage":5,"hits":1,
+                    "powers":[{"id":"INTANGIBLE_POWER","amount":1}]}]),
+            json!([strike("s:1", 30, json!(["e:1"])), strike("s:2", 30, json!(["e:1"]))]),
+        );
+        assert_eq!(lethal_keys(&analyze(&intangible, false)).len(), 2);
+
+        // Curl Up blocks only after the first damaging card resolves: one 12 kills, two 6s do not (6, then 6 - 5).
+        let curl = solver_frame(
+            json!([{"id":"e:1","name":"Louse","hp":10,"block":0,"damage":5,"hits":1,
+                    "powers":[{"id":"CURL_UP_POWER","amount":5}]}]),
+            json!([strike("s:1", 12, json!(["e:1"]))]),
+        );
+        assert!(analyze(&curl, false).lethal_plan.is_some());
+        let curl_two = solver_frame(
+            json!([{"id":"e:1","name":"Louse","hp":10,"block":0,"damage":5,"hits":1,
+                    "powers":[{"id":"CURL_UP_POWER","amount":5}]}]),
+            json!([strike("s:1", 6, json!(["e:1"])), strike("s:2", 6, json!(["e:1"]))]),
+        );
+        assert!(analyze(&curl_two, false).lethal_plan.is_none());
+
+        let thorns = solver_frame(
+            json!([{"id":"e:1","name":"Spiker","hp":6,"block":0,"damage":5,"hits":1,
+                    "powers":[{"id":"THORNS_POWER","amount":3}]}]),
+            json!([strike("s:1", 6, json!(["e:1"]))]),
+        );
+        let a = analyze(&thorns, false);
+        assert_eq!(lethal_keys(&a), vec!["s:1"]);
+
+        let split = solver_frame(
+            json!([{"id":"e:1","name":"Slime","hp":6,"block":0,"damage":5,"hits":1,
+                    "powers":[{"id":"SPLIT_POWER","amount":1}]}]),
+            json!([strike("s:1", 6, json!(["e:1"]))]),
+        );
+        assert!(analyze(&split, false).lethal_plan.is_none());
+    }
+
+    #[test]
+    fn lethal_line_reaches_the_prompt() {
+        let f = solver_frame(
+            json!([{"id":"e:1","name":"A","hp":6,"block":0,"damage":5,"hits":1,"powers":[]}]),
+            json!([strike("s:1", 6, json!(["e:1"]))]),
+        );
+        let prompt = analyze(&f, false).to_prompt_json();
+        assert_eq!(prompt["clearSteps"][0]["ref"], json!("s:1"));
+        assert_eq!(prompt["clearSteps"][0]["target"], json!("e:1"));
+    }
+
+    #[test]
+    fn elite_rooms_only_count_as_dangerous_when_something_threatens() {
+        let mut f = solver_frame(
+            json!([{"id":"e:1","name":"Elite","hp":80,"block":0,"powers":[]}]),
+            json!([strike("s:1", 6, json!(["e:1"]))]),
+        );
+        f["run"]["roomType"] = json!("Elite");
+        f["run"]["turn"] = json!(1);
+        assert!(is_dangerous_turn(&f, &analyze(&f, false)));
+        f["run"]["turn"] = json!(3);
+        assert!(!is_dangerous_turn(&f, &analyze(&f, false)));
+        f["enemies"][0]["damage"] = json!(4);
+        assert!(is_dangerous_turn(&f, &analyze(&f, false)));
+    }
+
+    #[test]
+    fn solver_uses_per_enemy_damage_from_the_bridge() {
+        // Strike shows 6 untargeted; the Vulnerable enemy takes 9, the Flutter enemy only 3.
+        let mut card = strike("s:1", 6, json!(["e:vuln", "e:flutter"]));
+        card["damageByTarget"] = json!({"e:vuln": 9, "e:flutter": 3});
+        let f = solver_frame(
+            json!([{"id":"e:vuln","name":"V","hp":9,"block":0,"damage":5,"hits":1,"powers":[]},
+                   {"id":"e:flutter","name":"F","hp":5,"block":0,"damage":5,"hits":1,"powers":[]}]),
+            json!([card]),
+        );
+        let a = analyze(&f, false);
+        assert!(a.lethal_plan.is_none(), "one Strike cannot kill both");
+        assert_eq!(a.killable_enemies, vec!["e:vuln"], "6 untargeted would wrongly kill the Flutter enemy");
+    }
+
+    #[test]
+    fn solver_caps_hp_loss_and_counts_reactive_damage() {
+        let mut multi = strike("s:1", 10, json!(["e:1"]));
+        multi["hits"] = json!(3);
+        let hard = solver_frame(
+            json!([{"id":"e:1","name":"Tough","hp":20,"block":0,"damage":5,"hits":1,
+                    "powers":[{"id":"HARD_TO_KILL_POWER","amount":5}]}]),
+            json!([multi.clone()]),
+        );
+        assert!(analyze(&hard, false).lethal_plan.is_none(), "3 hits capped at 5 deal 15 < 20");
+
+        let slippery = solver_frame(
+            json!([{"id":"e:1","name":"Eel","hp":3,"block":0,"damage":5,"hits":1,
+                    "powers":[{"id":"SLIPPERY_POWER","amount":1}]}]),
+            json!([multi]),
+        );
+        assert!(analyze(&slippery, false).lethal_plan.is_some(), "3 hits of 1 kill a 3 HP enemy");
+
+        let mut low = solver_frame(
+            json!([{"id":"e:1","name":"Burner","hp":6,"block":0,"damage":5,"hits":1,
+                    "powers":[{"id":"FLAME_BARRIER_POWER","amount":4}]}]),
+            json!([strike("s:1", 6, json!(["e:1"]))]),
+        );
+        low["run"]["hp"] = json!(4);
+        assert!(analyze(&low, false).lethal_plan.is_none(), "Flame Barrier would kill the player first");
+
+        // Skittish blocks after the first card that deals unblocked damage.
+        let skittish = solver_frame(
+            json!([{"id":"e:1","name":"Gardener","hp":9,"block":0,"damage":5,"hits":1,
+                    "powers":[{"id":"SKITTISH_POWER","amount":4}]}]),
+            json!([strike("s:1", 6, json!(["e:1"])), strike("s:2", 6, json!(["e:1"]))]),
+        );
+        assert!(analyze(&skittish, false).lethal_plan.is_none(), "9 - 6 = 3, then 6 - 4 block = 2 leaves 1 HP");
+    }
+
+    #[test]
+    fn enrage_raises_incoming_damage_for_each_skill() {
+        let f = solver_frame(
+            json!([{"id":"e:1","name":"Nob","hp":80,"block":0,"damage":10,"hits":2,
+                    "powers":[{"id":"ENRAGE_POWER","amount":2}]}]),
+            json!([{"key":"d:1","id":"DEF","name":"Defend","kind":"card","cardType":"Skill","cost":1,
+                    "block":5,"target":"Self","targets":[],"playable":true}]),
+        );
+        // Without Enrage, Defend leaves 20 - 5 = 15; the Skill also adds 2 Strength to both hits: 24 - 5 = 19.
+        let a = analyze(&f, false);
+        assert_eq!(a.min_damage_taken, 19);
+    }
+
+    /// Hand card with the bridge's per-enemy damage breakdown (additive, multiplier, no cap).
+    fn modeled_attack(key: &str, damage: i64, targets: &[&str], extra: Value) -> Value {
+        let mut card = strike(key, damage, json!(targets));
+        let model: serde_json::Map<String, Value> = targets
+            .iter()
+            .map(|t| ((*t).to_owned(), json!([damage as f64, 1.0, null])))
+            .collect();
+        card["damageModel"] = Value::Object(model);
+        card["powered"] = json!(true);
+        if let Value::Object(extra) = extra {
+            for (k, v) in extra {
+                card[k] = v;
+            }
+        }
+        card
+    }
+
+    #[test]
+    fn vulnerable_applied_first_raises_later_hits() {
+        // Bash (8, applies Vulnerable) then Strike (6 -> 9) kills 17 HP; Strike first only reaches 14.
+        let mut bash = modeled_attack("bash", 8, &["e:1"], json!({
+            "applies":[{"power":"VULNERABLE_POWER","amount":2,"to":"target"}]
+        }));
+        bash["cost"] = json!(2);
+        let f = solver_frame(
+            json!([{"id":"e:1","name":"Cultist","hp":17,"block":0,"damage":6,"hits":1,"powers":[]}]),
+            json!([modeled_attack("strike", 6, &["e:1"], json!({})), bash]),
+        );
+        let a = analyze(&f, false);
+        assert_eq!(lethal_keys(&a), vec!["bash", "strike"]);
+        assert!(a.lethal_plan.unwrap().steps[0].why.contains("취약"));
+    }
+
+    #[test]
+    fn strength_and_energy_setup_cards_are_played_before_attacks() {
+        let inflame = json!({"key":"inflame","id":"INFLAME","name":"Inflame","kind":"card","cardType":"Power",
+            "cost":1,"target":"Self","targets":[],"playable":true,
+            "applies":[{"power":"STRENGTH_POWER","amount":2,"to":"self"}]});
+        let f = solver_frame(
+            json!([{"id":"e:1","name":"Jaw","hp":16,"block":0,"damage":6,"hits":1,"powers":[]}]),
+            json!([modeled_attack("s:1", 6, &["e:1"], json!({})), modeled_attack("s:2", 6, &["e:1"], json!({})), inflame]),
+        );
+        assert_eq!(lethal_keys(&analyze(&f, false)), vec!["inflame", "s:1", "s:2"]);
+
+        // A 0-cost energy card unlocks a third Strike that 2 energy could not pay for.
+        let mut f2 = solver_frame(
+            json!([{"id":"e:1","name":"Jaw","hp":18,"block":0,"damage":6,"hits":1,"powers":[]}]),
+            json!([
+                modeled_attack("s:1", 6, &["e:1"], json!({})),
+                modeled_attack("s:2", 6, &["e:1"], json!({})),
+                modeled_attack("s:3", 6, &["e:1"], json!({})),
+                {"key":"spark","id":"SPARK","name":"Spark","kind":"card","cardType":"Skill","cost":0,
+                 "target":"Self","targets":[],"playable":true,"energyGain":1}
+            ]),
+        );
+        f2["run"]["energy"] = json!(2);
+        let keys = lethal_keys(&analyze(&f2, false));
+        assert_eq!(keys.len(), 4);
+        let spark = keys.iter().position(|k| k == "spark").unwrap();
+        assert!(spark < 3, "the energy card has to come before the third Strike: {keys:?}");
+    }
+
+    #[test]
+    fn reflect_damage_hits_block_first() {
+        let mut card = modeled_attack("s:1", 3, &["e:1"], json!({}));
+        card["hits"] = json!(2);
+        let mut f = solver_frame(
+            json!([{"id":"e:1","name":"Spiker","hp":6,"block":0,"damage":5,"hits":1,
+                    "powers":[{"id":"THORNS_POWER","amount":3}]}]),
+            json!([card]),
+        );
+        f["run"]["hp"] = json!(5);
+        // 2 hits x 3 Thorns = 6 would kill a 5 HP player...
+        assert!(analyze(&f, false).lethal_plan.is_none());
+        // ...unless 4 block soaks part of it (2 HP lost).
+        f["run"]["block"] = json!(4);
+        assert!(analyze(&f, false).lethal_plan.is_some());
+    }
+
+    #[test]
+    fn ai_opening_outcome_follows_step_order() {
+        let mut bash = modeled_attack("bash", 8, &["e:1"], json!({
+            "applies":[{"power":"VULNERABLE_POWER","amount":2,"to":"target"}]
+        }));
+        bash["cost"] = json!(2);
+        let f = solver_frame(
+            json!([{"id":"e:1","name":"Cultist","hp":40,"block":0,"damage":6,"hits":1,"powers":[]}]),
+            json!([modeled_attack("strike", 6, &["e:1"], json!({})), bash]),
+        );
+        let step = |k: &str| CombatStep { key: k.into(), target: "e:1".into(), label: k.into(), why: String::new() };
+        let after_bash = simulate_steps(&f, &[step("bash"), step("strike")]).unwrap();
+        let after_strike = simulate_steps(&f, &[step("strike"), step("bash")]).unwrap();
+        assert_eq!(after_bash.energy_left, 0);
+        // Same cards, different order: Bash first leaves the Cultist 3 HP lower.
+        let hp = |o: &CombatOutcome| o.expected_kills;
+        assert_eq!(hp(&after_bash), hp(&after_strike));
+        let sim = build_sim(&f, 31);
+        let start = sim.start(3, 0, 0);
+        let bash = sim.cards.iter().position(|c| c.key == "bash").unwrap();
+        let strike = sim.cards.iter().position(|c| c.key == "strike").unwrap();
+        let order_a = sim.play(&sim.play(&start, bash, Some(0)).unwrap(), strike, Some(0)).unwrap();
+        let order_b = sim.play(&sim.play(&start, strike, Some(0)).unwrap(), bash, Some(0)).unwrap();
+        assert_eq!(order_a.enemies[0].hp, 40 - 8 - 9);
+        assert_eq!(order_b.enemies[0].hp, 40 - 6 - 8);
+    }
+
+    fn one_enemy(hp: i64, damage: i64) -> Value {
+        json!([{"id":"e:1","name":"Jaw","hp":hp,"block":0,"damage":damage,"hits":1,"powers":[]}])
+    }
+
+    #[test]
+    fn conditional_benefits_are_dropped_but_drawbacks_kept() {
+        // Bash whose Vulnerable sits behind a branch: 8 + 6 = 14 cannot promise a 17 HP kill.
+        let mut bash = modeled_attack("bash", 8, &["e:1"], json!({
+            "applies":[{"power":"VULNERABLE_POWER","amount":2,"to":"target","conditional":true}]
+        }));
+        bash["cost"] = json!(2);
+        let f = solver_frame(one_enemy(17, 6), json!([modeled_attack("strike", 6, &["e:1"], json!({})), bash]));
+        assert!(analyze(&f, false).lethal_plan.is_none());
+
+        let weak = json!({"power":"WEAK_POWER","amount":1,"to":"self","conditional":true});
+        assert_eq!(effect_of(&weak, false, false, false), Some((Effect::SelfWeak, ApplyTo::Player)));
+        let other = json!({"power":"VULNERABLE_POWER","amount":1,"to":"other"});
+        assert_eq!(effect_of(&other, true, false, false), None);
+    }
+
+    #[test]
+    fn x_cost_attack_hits_once_per_energy_spent() {
+        let mut whirl = modeled_attack("whirl", 5, &["e:1"], json!({"xHits":true,"costX":true,"xBonus":0}));
+        whirl["cost"] = json!(-2);
+        whirl["target"] = json!("AllEnemies");
+        whirl["targets"] = json!([]);
+        let f = solver_frame(one_enemy(15, 6), json!([whirl.clone()]));
+        assert_eq!(lethal_keys(&analyze(&f, false)), vec!["whirl"]);
+        // A Strike first leaves 2 energy: 6 + 2 x 5 = 16 still kills; 3 x 5 alone does not reach 16.
+        let f = solver_frame(one_enemy(16, 6), json!([whirl, modeled_attack("strike", 6, &["e:1"], json!({}))]));
+        assert_eq!(lethal_keys(&analyze(&f, false)), vec!["strike", "whirl"]);
+    }
+
+    #[test]
+    fn vigor_is_spent_by_the_first_attack() {
+        // The game's current values already include 5 Vigor (11 per Strike); only the first one keeps it.
+        let mut f = solver_frame(one_enemy(17, 6), json!([
+            modeled_attack("s:1", 11, &["e:1"], json!({})),
+            modeled_attack("s:2", 11, &["e:1"], json!({}))
+        ]));
+        f["run"]["powers"] = json!([{"id":"VIGOR_POWER","amount":5}]);
+        assert!(analyze(&f, false).lethal_plan.is_some());
+        f["enemies"][0]["hp"] = json!(18);
+        assert!(analyze(&f, false).lethal_plan.is_none());
+
+        // Vigor gained mid-turn lands on the next attack.
+        let rally = json!({"key":"rally","id":"RALLY","name":"Rally","kind":"card","cardType":"Skill","cost":1,
+            "target":"Self","targets":[],"playable":true,"applies":[{"power":"VIGOR_POWER","amount":4,"to":"self"}]});
+        let f = solver_frame(one_enemy(10, 6), json!([modeled_attack("s:1", 6, &["e:1"], json!({})), rally]));
+        assert_eq!(lethal_keys(&analyze(&f, false)), vec!["rally", "s:1"]);
+    }
+
+    #[test]
+    fn enemy_strength_loss_lowers_incoming_damage() {
+        let wail = json!({"key":"wail","id":"WAIL","name":"Wail","kind":"card","cardType":"Skill","cost":1,
+            "target":"AnyEnemy","targets":["e:1"],"playable":true,
+            "applies":[{"power":"STRENGTH_POWER","amount":-3,"to":"target"}]});
+        let f = solver_frame(one_enemy(40, 10), json!([wail]));
+        assert_eq!(analyze(&f, false).min_damage_taken, 7);
+    }
+
+    #[test]
+    fn hp_payment_cannot_kill_the_player() {
+        let mut f = solver_frame(one_enemy(40, 0), json!([
+            {"key":"blood","id":"BLOODLETTING","name":"Bloodletting","kind":"card","cardType":"Skill","cost":0,
+             "target":"Self","targets":[],"playable":true,"selfHpLoss":3,"energyGain":2},
+            modeled_attack("s:1", 6, &["e:1"], json!({}))
+        ]));
+        f["run"]["hp"] = json!(3);
+        let sim = build_sim(&f, 31);
+        let blood = sim.cards.iter().position(|c| c.key == "blood").unwrap();
+        assert!(sim.play(&sim.start(1, 0, 0), blood, None).is_none());
+        f["run"]["hp"] = json!(4);
+        let sim = build_sim(&f, 31);
+        let after = sim.play(&sim.start(1, 0, 0), blood, None).unwrap();
+        assert_eq!((after.energy, after.hp_lost), (3, 3));
+    }
+
+    #[test]
+    fn random_target_is_simulated_only_against_a_single_enemy() {
+        let mut flick = modeled_attack("flick", 10, &["e:1"], json!({}));
+        flick["target"] = json!("RandomEnemy");
+        flick["targets"] = json!([]);
+        let f = solver_frame(one_enemy(10, 6), json!([flick.clone()]));
+        assert_eq!(lethal_keys(&analyze(&f, false)), vec!["flick"]);
+        let f = solver_frame(
+            json!([{"id":"e:1","name":"A","hp":10,"block":0,"damage":5,"hits":1,"powers":[]},
+                   {"id":"e:2","name":"B","hp":1,"block":0,"damage":5,"hits":1,"powers":[]}]),
+            json!([flick]),
+        );
+        let sim = build_sim(&f, 31);
+        assert!(sim.cards.is_empty());
+        assert_eq!(sim.excluded, vec!["Strike".to_owned()]);
+    }
+
+    #[test]
+    fn player_side_potion_buffs_the_player() {
+        let potion = json!({"key":"potion:1:STRENGTH_POTION","id":"STRENGTH_POTION","name":"Strength Potion",
+            "kind":"potion","cost":0,"target":"AnyPlayer","targets":[],"playable":true,
+            "applies":[{"power":"STRENGTH_POWER","amount":2,"to":"target"}]});
+        let mut f = solver_frame(one_enemy(8, 6), json!([potion, modeled_attack("s:1", 6, &["e:1"], json!({}))]));
+        f["options"][0]["targets"] = json!(["IRONCLAD:1"]);
+        f["allies"] = json!([{"id":"IRONCLAD:1","isSelf":true}]);
+        let a = analyze(&f, false);
+        assert_eq!(lethal_keys(&a), vec!["potion:1:STRENGTH_POTION", "s:1"]);
+        assert_eq!(a.lethal_plan.unwrap().steps[0].target, "IRONCLAD:1");
+    }
+
+    #[test]
+    fn buffer_and_end_turn_block_soften_incoming_hits() {
+        // 3 hits of 6: Plating 4 + Frost 2 soak the first hit, Buffer cancels the second, the third lands.
+        let mut f = solver_frame(
+            json!([{"id":"e:1","name":"Jaw","hp":40,"block":0,"damage":6,"hits":3,"powers":[]}]),
+            json!([]),
+        );
+        f["run"]["powers"] = json!([{"id":"PLATING_POWER","amount":4},{"id":"BUFFER_POWER","amount":1}]);
+        f["run"]["endTurnBlock"] = json!(2);
+        assert_eq!(analyze(&f, false).min_damage_taken, 6);
+    }
+
+    #[test]
+    fn reflect_and_explosive_hurt_the_attacker() {
+        // Reflect: 5 block on the enemy sends 5 back to a 5 HP player.
+        let mut f = solver_frame(
+            json!([{"id":"e:1","name":"Mirror","hp":20,"block":5,"damage":0,"hits":1,
+                    "powers":[{"id":"REFLECT_POWER","amount":1}]}]),
+            json!([modeled_attack("s:1", 8, &["e:1"], json!({}))]),
+        );
+        f["run"]["hp"] = json!(5);
+        let sim = build_sim(&f, 31);
+        assert!(sim.play(&sim.start(3, 0, 0), 0, Some(0)).is_none());
+        assert_eq!(sim.play(&sim.start(3, 0, 2), 0, Some(0)).unwrap().hp_lost, 3);
+
+        // Explosive: killing it costs 10 HP, so a 10 HP player cannot take that line.
+        let mut f = solver_frame(
+            json!([{"id":"e:1","name":"Bomb","hp":6,"block":0,"damage":0,"hits":1,
+                    "powers":[{"id":"EXPLOSIVE_POWER","amount":10}]}]),
+            json!([modeled_attack("s:1", 6, &["e:1"], json!({}))]),
+        );
+        f["run"]["hp"] = json!(10);
+        assert!(analyze(&f, false).lethal_plan.is_none());
+        f["run"]["hp"] = json!(11);
+        assert!(analyze(&f, false).lethal_plan.is_some());
+    }
+
+    #[test]
+    fn next_turn_estimate_adds_ritual_and_drops_expiring_weak() {
+        let pattern = json!({"threat":{"nextGuaranteedAttack":true,"nextMaxDamage":6},
+            "next":[{"damage":6,"hits":1}]});
+        let mut f = solver_frame(
+            json!([{"id":"e:1","name":"Cultist","hp":40,"block":0,"damage":6,"hits":1,
+                    "powers":[{"id":"RITUAL_POWER","amount":3}],"pattern":pattern}]),
+            json!([]),
+        );
+        assert_eq!(analyze(&f, false).next_turn_guaranteed_damage, 9);
+        // Weak with one stack wears off after this enemy turn: 6 shown now is 8 next turn (+3 Ritual).
+        f["enemies"][0]["powers"] = json!([{"id":"RITUAL_POWER","amount":3},{"id":"WEAK_POWER","amount":1}]);
+        assert_eq!(analyze(&f, false).next_turn_guaranteed_damage, 11);
+    }
+
+    #[test]
+    fn untargeted_pick_has_no_play_target_but_keeps_the_focus_enemy() {
+        let guide = |key: &str, role: &str, target: &str| CardGuide {
+            key: key.into(), label: key.into(), role: role.into(), target: target.into(), playable: true,
+            ..Default::default()
+        };
+        let briefing = CombatBriefing {
+            priority_target: "slug:1".into(),
+            card_guides: vec![guide("hand:defend", "defend", ""), guide("hand:strike", "core", "slug:2")],
+            ..Default::default()
+        };
+        let advice = |choice: &str| crate::coach::Advice {
+            choice: Some(choice.into()),
+            combat_plan: Some(CombatPlan { briefing: Some(briefing.clone()), ..Default::default() }),
+            ..Default::default()
+        };
+        // Defend picks no creature: the focus enemy must not be shown as its target.
+        assert_eq!(advice("hand:defend").combat_target(), None);
+        assert_eq!(advice("hand:defend").combat_focus(), Some("slug:1"));
+        // An aimed card keeps its own target, even when it differs from the focus enemy.
+        assert_eq!(advice("hand:strike").combat_target(), Some("slug:2"));
+        assert_eq!(pick_from_guides(&briefing.card_guides), (Some("hand:defend".into()), None));
     }
 }

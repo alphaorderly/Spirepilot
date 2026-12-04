@@ -26,7 +26,10 @@ internal sealed class CombatUiHider : IDisposable {
     private readonly Dictionary<Control, SavedTransform> savedTransforms = new();
     private bool active;
 
-    public void Sync(bool hide, bool hideMultiplayer, Vector2 energyCenter, float energyScale = 0.70f) {
+    /// <summary>Size of the relocated resource group (energy orb plus Star / Fool UI) after the last relocation.</summary>
+    public Vector2 ResourceGroupSize { get; private set; }
+
+    public void Sync(bool hide, bool hideMultiplayer, Rect2 energySlot, float energyScale = 0.70f) {
         if (!hide) {
             Restore();
             return;
@@ -36,7 +39,7 @@ internal sealed class CombatUiHider : IDisposable {
         if (NCombatRoom.Instance?.Ui is { } ui && GodotObject.IsInstanceValid(ui)) {
             if (ui.DrawPile is { } draw) hideTargets.Add(draw);
             if (ui.DiscardPile is { } discard) hideTargets.Add(discard);
-            RelocateResources(ui, energyCenter, energyScale);
+            RelocateResources(ui, energySlot, energyScale);
         }
         if (NRun.Instance?.GlobalUi is { } global && GodotObject.IsInstanceValid(global)) {
             if (global.RelicInventory is { } relics) hideTargets.Add(relics);
@@ -48,32 +51,53 @@ internal sealed class CombatUiHider : IDisposable {
         PruneDead();
     }
 
-    public void RefreshRelocation(Vector2 energyCenter, float energyScale = 0.70f) {
+    public void RefreshRelocation(Rect2 energySlot, float energyScale = 0.70f) {
         if (!active) return;
         if (NCombatRoom.Instance?.Ui is { } ui && GodotObject.IsInstanceValid(ui))
-            RelocateResources(ui, energyCenter, energyScale);
+            RelocateResources(ui, energySlot, energyScale);
     }
 
-    private void RelocateResources(NCombatUi ui, Vector2 energyCenter, float scale) {
+    // Lay the resources out around a provisional center, then shift the whole group so its real bounds
+    // (including parts that hang outside the orb, like the Regent's star counter) sit inside the slot.
+    private void RelocateResources(NCombatUi ui, Rect2 slot, float scale) {
+        const float pad = 4f;
         var energyContainer = ui.EnergyCounterContainer;
         var energyCounter = EnergyCounterField?.GetValue(ui) as Control;
+        var moved = new List<Control>();
+        var visuals = new List<Control>();
+        var center = new Vector2(slot.Position.X + 44f, slot.End.Y - 38f);
         if (energyContainer != null && GodotObject.IsInstanceValid(energyContainer) && energyContainer.IsInsideTree()) {
-            RelocateControl(energyContainer, energyCounter, energyCenter, scale);
+            RelocateControl(energyContainer, energyCounter, center, scale);
+            moved.Add(energyContainer);
+            visuals.Add(energyCounter != null && GodotObject.IsInstanceValid(energyCounter) ? energyCounter : energyContainer);
         }
 
-        float nextX = energyCenter.X + 86f * scale + 16f;
-        if (StarCounterField?.GetValue(ui) is Control star && GodotObject.IsInstanceValid(star) && star.IsInsideTree()) {
-            bool insideEnergy = energyContainer != null && energyContainer.IsAncestorOf(star);
-            if (!insideEnergy) {
-                RelocateControl(star, null, new Vector2(nextX, energyCenter.Y), scale);
-                nextX += 72f * scale + 12f;
-            }
+        float nextX = center.X + 86f * scale + 16f;
+        foreach (var field in new[] { StarCounterField, FoolCombatUiField }) {
+            if (field?.GetValue(ui) is not Control extra || !GodotObject.IsInstanceValid(extra) || !extra.IsInsideTree()) continue;
+            visuals.Add(extra);
+            if (energyContainer != null && energyContainer.IsAncestorOf(extra)) continue;
+            RelocateControl(extra, null, new Vector2(nextX, center.Y), scale);
+            moved.Add(extra);
+            nextX += 72f * scale + 12f;
         }
-        if (FoolCombatUiField?.GetValue(ui) is Control fool && GodotObject.IsInstanceValid(fool) && fool.IsInsideTree()) {
-            bool insideEnergy = energyContainer != null && energyContainer.IsAncestorOf(fool);
-            if (!insideEnergy)
-                RelocateControl(fool, null, new Vector2(nextX, energyCenter.Y), scale);
+
+        Rect2? bounds = null;
+        foreach (var v in visuals) {
+            if (!v.IsVisibleInTree()) continue;
+            var r = v.GetGlobalRect();
+            if (r.Size.X is < 4f or > 400f || r.Size.Y is < 4f or > 400f) continue;
+            bounds = bounds is Rect2 b ? b.Merge(r) : r;
         }
+        if (bounds is not Rect2 group) {
+            ResourceGroupSize = Vector2.Zero;
+            return;
+        }
+        var shift = new Vector2(slot.Position.X + pad - group.Position.X, slot.End.Y - pad - group.End.Y);
+        if (shift.LengthSquared() > 0.25f) {
+            foreach (var c in moved) c.GlobalPosition += shift;
+        }
+        ResourceGroupSize = group.Size;
     }
 
     private void RelocateControl(Control ctrl, Control? visualChild, Vector2 desiredCenter, float scale) {

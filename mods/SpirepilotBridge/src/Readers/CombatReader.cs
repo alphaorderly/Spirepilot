@@ -9,6 +9,8 @@ using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Entities.Potions;
+using MegaCrit.Sts2.Core.Hooks;
+using MegaCrit.Sts2.Core.Localization.DynamicVars;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.MonsterMoves.Intents;
 using MegaCrit.Sts2.Core.Nodes;
@@ -33,15 +35,35 @@ internal static class CombatReader {
         targetType is TargetType.AnyEnemy or TargetType.AnyPlayer or TargetType.AnyAlly;
     private static bool SelectsTarget(CardModel card) => SelectsTarget(card.TargetType);
 
+    /// <summary>
+    /// Writes aiming-independent damage numbers computed with the game's own damage hooks:
+    /// "damage" against no target (attacker-side powers such as Strength and Weak) and
+    /// "damageByTarget" per live enemy (adds target-side powers such as Vulnerable, Flutter or Covered).
+    /// The UI's PreviewValue is not used because it changes with whichever enemy the player is aiming at.
+    /// </summary>
+    private static void AddTargetDamage(Fields row, IRunState runState, ICombatState? combat, Creature dealer,
+            DamageVar damage, CardModel? card, IEnumerable<Creature> enemies) {
+        int Against(Creature? target) => Math.Max(0, (int)Hook.ModifyDamage(runState, combat, target, dealer,
+            damage.BaseValue, damage.Props, card, null, ModifyDamageHookType.All, CardPreviewMode.Normal, out _));
+        try {
+            row["damage"] = Against(null);
+            var byTarget = new Fields();
+            foreach (var enemy in enemies) byTarget[Key(enemy)] = Against(enemy);
+            row["damageByTarget"] = byTarget;
+        } catch (Exception) { }
+    }
+
     public static void Read(Fields frame, Fields run, SceneIndex scene, Player player, Func<string, Action, bool> guard) {
         var state = CombatManager.Instance.DebugOnlyGetState();
         var pcs = player.PlayerCombatState;
-        if (state == null || pcs == null) return;
+        var dealer = player.Creature;
+        if (state == null || pcs == null || dealer == null) return;
         var presented = scene.Visible<NCreature>("NCreature").Where(n => n.Entity != null)
             .GroupBy(n => n.Entity).ToDictionary(g => g.Key, g => g.First());
         MonsterPatternReader.BeginCombatSample();
-        int playerHp = player.Creature?.CurrentHp ?? 50;
+        int playerHp = dealer.CurrentHp;
         var threat = new List<Fields>();
+        var liveEnemies = state.Enemies.Where(m => m.IsAlive && presented.ContainsKey(m)).ToArray();
         foreach (var enemy in state.Enemies.Where(m => m.IsAlive)) {
             if (!presented.TryGetValue(enemy, out var view)) continue;
             var intents = new List<Fields>();
@@ -72,6 +94,7 @@ internal static class CombatReader {
         var anchors = scene.Visible<NHandCardHolder>("NCardHolder").Where(h => h.CardModel != null)
             .GroupBy(h => h.CardModel!).ToDictionary(g => g.Key, g => g.First());
         var hand = new List<Fields>();
+        var traced = new List<(CardModel, Fields)>();
         var manager = CombatManager.Instance;
         bool playerTurn = pcs.Phase == PlayerTurnPhase.Play && !manager.IsPlayerReadyToEndTurn(player)
             && !manager.IsOverOrEnding;
@@ -87,10 +110,20 @@ internal static class CombatReader {
             choice["targets"] = targets;
             choice["enabled"] = choice["playable"] = localTurn && card.CanPlay() &&
                 (!SelectsTarget(card) || targets.Length > 0);
+            if (card.DynamicVars.TryGetValue("Damage", out var cardVar) && cardVar is DamageVar cardDamage)
+                AddTargetDamage(choice, card.Owner.RunState, card.CombatState, dealer, cardDamage, card, liveEnemies);
+            CardEffectReader.Describe(choice, card, dealer, liveEnemies);
+            traced.Add((card, choice));
             if (anchors.TryGetValue(card, out var holder) && holder.Hitbox != null) HudBindings.Anchor(choice, holder.Hitbox);
             hand.Add(choice);
         }
         run["hand"] = hand;
+        CardEffectReader.DebuffMultipliers(run, player, liveEnemies);
+        // Frost orbs grant their passive block before enemies act; the coach adds it to end-of-turn block.
+        try {
+            run["endTurnBlock"] = (int)pcs.OrbQueue.Orbs.OfType<MegaCrit.Sts2.Core.Models.Orbs.FrostOrb>().Sum(o => o.PassiveVal);
+        } catch (Exception) { }
+        CombatTrace.Observe(state, player, traced);
         var options = new List<Fields>(hand);
         var potionHolders = new Dictionary<PotionModel, NPotionHolder>();
         try {
@@ -107,6 +140,17 @@ internal static class CombatReader {
             var pChoice = RunReader.Potion(potion);
             pChoice["key"] = PotionKey(potion);
             pChoice["cost"] = 0;
+            // Fixed damage/block lets the coach's local solver count potions toward lethal and mitigation.
+            try {
+                if (potion.DynamicVars.TryGetValue("Damage", out var pd) && pd is DamageVar potionDamage) {
+                    AddTargetDamage(pChoice, player.RunState, state, dealer, potionDamage, null, liveEnemies);
+                    pChoice["damageModel"] = CardEffectReader.DamageModel(player.RunState, state, dealer, potionDamage, null, liveEnemies);
+                    pChoice["powered"] = false;
+                    pChoice["hits"] = 1;
+                }
+                if (potion.DynamicVars.TryGetValue("Block", out var pb)) pChoice["block"] = (int)pb.BaseValue;
+                CardEffectReader.DescribePotion(pChoice, potion);
+            } catch (Exception) { }
             bool selects = SelectsTarget(potion.TargetType);
             var candidates = potion.TargetType is TargetType.AnyAlly or TargetType.AnyPlayer
                 ? state.PlayerCreatures.AsEnumerable() : state.Enemies.AsEnumerable();
