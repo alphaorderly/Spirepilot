@@ -29,6 +29,8 @@ internal sealed class RunHudView : IDisposable {
         MouseFilter = Control.MouseFilterEnum.Ignore
     };
     private readonly Label title = HudStyle.OutlinedLabel(true, 3);
+    private readonly HBoxContainer costWrap = new() { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false };
+    private readonly TextureRect costIcon = HudIcons.MakeIcon(HudIcons.Energy(), 16);
     private readonly Label cost = HudStyle.OutlinedLabel(true, 2);
     private readonly Label summary = HudStyle.Label();
 
@@ -111,11 +113,14 @@ internal sealed class RunHudView : IDisposable {
         title.AddThemeColorOverride("font_color", HudStyle.Ink);
         titleRow.AddChild(title);
 
-        cost.AddThemeStyleboxOverride("normal", HudStyle.Chip(HudStyle.Warm, HudStyle.Gold, 6, 1, 9, 1));
+        costWrap.AddThemeConstantOverride("separation", 3);
+        costWrap.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
+        costWrap.AddChild(costIcon);
         cost.AddThemeColorOverride("font_color", HudStyle.Gold.Lightened(.2f));
         cost.HorizontalAlignment = HorizontalAlignment.Center;
         cost.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
-        titleRow.AddChild(cost);
+        costWrap.AddChild(cost);
+        titleRow.AddChild(costWrap);
 
         summary.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         summary.MaxLinesVisible = 3;
@@ -215,7 +220,8 @@ internal sealed class RunHudView : IDisposable {
         drawRow.Visible = visible;
         if (!visible) return;
         DrawRoute.Disabled = !canDraw;
-        string draw = ko ? "✎ 경로 그리기" : "✎ Draw route";
+        HudIcons.SetButtonIcon(DrawRoute, HudIcons.Quill, 15);
+        string draw = ko ? "경로 그리기" : "Draw route";
         string clear = ko ? "지우기" : "Clear";
         if (DrawRoute.Text != draw) DrawRoute.Text = draw;
         if (ClearDrawing.Text != clear) ClearDrawing.Text = clear;
@@ -225,8 +231,10 @@ internal sealed class RunHudView : IDisposable {
 
     public void SetRouteSwitcher(bool visible, int index, int total, bool ko) {
         RouteCycle.Visible = visible && total > 1;
+        HudIcons.SetButtonIcon(RouteCycle, HudIcons.ChevronRight, 12);
+        HudIcons.SetButtonIcon(cycle, HudIcons.ChevronRight, 12);
         string label = total > 1
-            ? (ko ? $"다른 경로 보기 ({index + 1}/{total}) ▸" : $"Next route ({index + 1}/{total}) ▸")
+            ? (ko ? $"다른 경로 보기 ({index + 1}/{total})" : $"Next route ({index + 1}/{total})")
             : (ko ? "다른 출발점 보기" : "Preview next start");
         if (RouteCycle.Visible && RouteCycle.Text != label) RouteCycle.Text = label;
         if (cycle.Text != label) cycle.Text = label;
@@ -234,11 +242,15 @@ internal sealed class RunHudView : IDisposable {
 
     public float TopBarBottom => MeasureTopBarBottom(Root.GetViewportRect().Size);
 
-    public void Portrait(Texture2D? texture, string energyCost) {
+    public void Portrait(Texture2D? texture, string energyCost, string? characterId = null) {
         artFrame.Visible = texture != null;
         if (portrait.Texture != texture) portrait.Texture = texture;
-        cost.Visible = energyCost.Length > 0;
-        HudStyle.SetText(cost, energyCost);
+        costWrap.Visible = energyCost.Length > 0;
+        if (costWrap.Visible) {
+            var eTex = HudIcons.Energy(characterId);
+            if (costIcon.Texture != eTex) costIcon.Texture = eTex;
+            HudStyle.SetText(cost, energyCost);
+        }
     }
 
     public void Header(string origin, string ribbon, string hero, string note, bool picked) {

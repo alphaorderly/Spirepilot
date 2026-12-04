@@ -66,10 +66,15 @@ def compile_bridge(references, output, compiler):
     dlls = sorted({*references.glob("System*.dll"), *(references / n for n in
                   ("sts2.dll", "GodotSharp.dll", "netstandard.dll", "mscorlib.dll"))})
     dlls = [p for p in dlls if p.is_file() and not p.name.endswith(".Native.dll")]
+    icon_resources = [
+        *[f"-resource:{svg},svg/{svg.name}" for svg in sorted((ROOT.parents[1] / "assets/icons/svg").glob("*.svg"))],
+        *[f"-resource:{png},emblem/{png.name}" for png in sorted((ROOT.parents[1] / "assets/icons/emblems").glob("*.png"))],
+    ]
     args = ["dotnet", str(compiler), "-nologo", "-deterministic+", "-optimize+", "-langversion:latest",
             "-nullable:enable", "-target:library", "-nostdlib+", f"-out:{output}",
             f"-pathmap:{ROOT}=SpirepilotBridge", *[f"-r:{p}" for p in dlls],
             *[f"-resource:{font},{font.name}" for font in sorted((ROOT.parents[1] / "assets/fonts").glob("*"))],
+            *icon_resources,
             *map(str, sorted((ROOT / "src").rglob("*.cs")))]
     result = subprocess.run(args)
     if result.returncode:

@@ -1,10 +1,29 @@
-use crate::coach::{Advice, LiveState, Settings};
+use crate::coach::{Advice, AutoMode, LiveState, Settings};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub(super) fn integrated(frame: &Value) -> bool {
     frame["hudOwner"] == "mod" && frame["hudProtocol"] == 2 && frame["hudRevision"].is_u64()
+}
+
+fn auto_mode_str(mode: AutoMode) -> &'static str {
+    match mode {
+        AutoMode::Always => "always",
+        AutoMode::Danger => "danger",
+        AutoMode::Manual => "manual",
+        AutoMode::Off => "off",
+    }
+}
+
+fn parse_auto_mode(raw: &str) -> Option<AutoMode> {
+    match raw {
+        "always" => Some(AutoMode::Always),
+        "danger" => Some(AutoMode::Danger),
+        "manual" => Some(AutoMode::Manual),
+        "off" => Some(AutoMode::Off),
+        _ => None,
+    }
 }
 
 pub(super) struct Client {
@@ -16,6 +35,7 @@ pub(super) struct Client {
 pub(super) enum HudAction {
     Request { focus: Option<String>, force: bool },
     Cancel,
+    SetCombatAutoMode(AutoMode),
 }
 
 impl Client {
@@ -32,7 +52,8 @@ impl Client {
     pub fn display_settings(&self, settings: &Settings) -> Value {
         json!({"protocol":2,"client":self.id,"language":settings.language,
             "overlay":settings.show_overlay,"guide":settings.show_guide,
-            "position":settings.normalized_position(),"fontSize":settings.font_size.round() as u32})
+            "position":settings.normalized_position(),"fontSize":settings.font_size.round() as u32,
+            "combatAutoMode":auto_mode_str(settings.combat_auto_mode)})
     }
 
     pub fn poll_request(&mut self, frame: &Value) -> Option<HudAction> {
@@ -58,6 +79,12 @@ impl Client {
         if request["action"].as_str() == Some("cancel") {
             return Some(HudAction::Cancel);
         }
+        if request["action"].as_str() == Some("setAutoMode") {
+            return request["mode"]
+                .as_str()
+                .and_then(parse_auto_mode)
+                .map(HudAction::SetCombatAutoMode);
+        }
         let focus = request["focus"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -72,6 +99,7 @@ impl Client {
         matches!(self.poll_request(frame), Some(HudAction::Request { .. }))
     }
 
+    #[cfg(test)]
     pub fn reply(
         &self,
         frame: &Value,
@@ -80,10 +108,10 @@ impl Client {
         advice: Option<&Advice>,
         hidden: bool,
     ) -> Value {
-        self.reply_with_route(frame, settings, live, advice, hidden, None)
+        self.reply_with_combat(frame, settings, live, advice, hidden, None, "balanced", false)
     }
 
-    pub fn reply_with_route(
+    pub fn reply_with_combat(
         &self,
         frame: &Value,
         settings: &Settings,
@@ -91,23 +119,30 @@ impl Client {
         advice: Option<&Advice>,
         hidden: bool,
         selected_route: Option<&str>,
+        combat_focus: &str,
+        strategy_pending: bool,
     ) -> Value {
-        let status = match live {
-            // A statistics preview has no model judgement, so the scene keeps its own title.
-            LiveState::Idle
-                if advice.is_some_and(|a| {
-                    a.choice.is_some() || a.combat_plan.is_some() || !a.options.is_empty()
-                }) =>
-            {
-                "advice"
+        let is_combat = frame["screen"] == "combat";
+        let status = if is_combat && settings.combat_auto_mode == AutoMode::Off {
+            "off"
+        } else {
+            match live {
+                // A statistics preview has no model judgement, so the scene keeps its own title.
+                LiveState::Idle
+                    if advice.is_some_and(|a| {
+                        a.choice.is_some() || a.combat_plan.is_some() || !a.options.is_empty()
+                    }) =>
+                {
+                    "advice"
+                }
+                LiveState::Idle => "idle",
+                LiveState::CombatReady => "ready",
+                LiveState::Waiting => "waiting",
+                LiveState::NeedsSetup => "setup",
+                LiveState::Failed(_) => "failed",
             }
-            LiveState::Idle => "idle",
-            LiveState::CombatReady => "ready",
-            LiveState::Waiting => "waiting",
-            LiveState::NeedsSetup => "setup",
-            LiveState::Failed(_) => "failed",
         };
-        let combat_active = frame["screen"] == "combat" && frame["combatTurn"]["playerTurn"] != false;
+        let combat_active = is_combat && frame["combatTurn"]["playerTurn"] != false;
         let tactics = combat_active
             .then(|| crate::coach::analyze_combat(frame, settings.language == "en"));
         let combat_guard = tactics
@@ -138,6 +173,9 @@ impl Client {
             "status": status, "hidden": hidden,
             "choice": choice, "target": target, "focusTarget": focus_target,
             "selectedRoute": (frame["screen"] == "map").then_some(selected_route).flatten(),
+            "combatAutoMode": auto_mode_str(settings.combat_auto_mode),
+            "combatFocus": is_combat.then_some(combat_focus),
+            "strategyPending": is_combat && strategy_pending,
             "combatGuard": combat_guard,
             "combatTactics": combat_tactics,
             "combatState": frame["combatState"],
@@ -302,6 +340,36 @@ mod tests {
         assert!(wire["presentation"]["notes"][1]
             .as_str()
             .unwrap()
-            .contains("▸ 2."));
+            .contains("> 2."));
+    }
+
+    #[test]
+    fn combat_off_status_focus_strategy_pending_and_auto_mode_action_sync() {
+        let mut client = Client::new();
+        let mut settings = Settings::default();
+        settings.combat_auto_mode = AutoMode::Off;
+        let frame = json!({
+            "screen":"combat","session":"s","hudOwner":"mod","hudProtocol":2,"hudRevision":5,
+            "hudRequest":{"client":client.id,"number":1,"revision":5,"action":"setAutoMode","mode":"manual"}
+        });
+        assert_eq!(
+            client.poll_request(&frame),
+            Some(HudAction::SetCombatAutoMode(AutoMode::Manual))
+        );
+        let wire = client.reply_with_combat(
+            &frame,
+            &settings,
+            &LiveState::Idle,
+            None,
+            false,
+            None,
+            "coop",
+            true,
+        );
+        assert_eq!(wire["status"], "off");
+        assert_eq!(wire["combatAutoMode"], "off");
+        assert_eq!(wire["combatFocus"], "coop");
+        assert_eq!(wire["strategyPending"], true);
+        assert_eq!(client.display_settings(&settings)["combatAutoMode"], "off");
     }
 }

@@ -404,12 +404,12 @@ pub(super) fn presentation(state: &Value, advice: &Advice, en: bool) -> Value {
             _ => tr(en, "브리핑", "BRIEF"),
         }
     } else if selected_option.is_some_and(is_skip) {
-        tr(en, "★ 넘기기", "★ Skip")
+        tr(en, "넘기기", "Skip")
     } else if selected.is_some() {
         match screen {
             "combat" => tr(en, "플레이", "PLAY"),
-            "map" => tr(en, "★ 경로", "★ Route"),
-            _ => tr(en, "★ 추천", "★ Pick"),
+            "map" => tr(en, "경로", "Route"),
+            _ => tr(en, "추천", "Pick"),
         }
     } else {
         tr(en, "비교", "COMPARE")

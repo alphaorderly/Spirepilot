@@ -31,7 +31,7 @@ internal sealed class CardHoverPreview : IDisposable {
     private readonly Label titleLabel = HudStyle.Label(true);
     private readonly Label costLabel = HudStyle.Label(true);
     private readonly Label typeLabel = HudStyle.Label();
-    private readonly Label descLabel = HudStyle.Label();
+    private readonly RichTextLabel descLabel = HudStyle.RichLabel();
 
     private CardModel? currentCard;
     private PileType currentPile;
@@ -68,9 +68,8 @@ internal sealed class CardHoverPreview : IDisposable {
         typeLabel.HorizontalAlignment = HorizontalAlignment.Center;
         box.AddChild(typeLabel);
 
-        descLabel.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         descLabel.CustomMinimumSize = new Vector2(196, 0);
-        descLabel.AddThemeColorOverride("font_color", HudStyle.Ink);
+        descLabel.AddThemeColorOverride("default_color", HudStyle.Ink);
         box.AddChild(descLabel);
 
         root.AddChild(fallback);
@@ -81,7 +80,8 @@ internal sealed class CardHoverPreview : IDisposable {
         titleLabel.AddThemeFontSizeOverride("font_size", fontSize + 2);
         costLabel.AddThemeFontSizeOverride("font_size", fontSize);
         typeLabel.AddThemeFontSizeOverride("font_size", Math.Max(11, fontSize - 2));
-        descLabel.AddThemeFontSizeOverride("font_size", fontSize);
+        descLabel.AddThemeFontSizeOverride("normal_font_size", fontSize);
+        descLabel.AddThemeFontSizeOverride("bold_font_size", fontSize);
     }
 
     public void Show(CardModel card, PileType pile, Control anchor, Placement side, bool ko, Control? edgeAnchor = null) {
@@ -153,8 +153,8 @@ internal sealed class CardHoverPreview : IDisposable {
         try { art.Texture = card.Portrait; } catch (Exception) { art.Texture = null; }
         HudStyle.SetText(typeLabel, CardTypeLabel(card.Type, ko));
         typeLabel.AddThemeColorOverride("font_color", HudStyle.CardTypeColor(card.Type));
-        string desc = HudStyle.GameText(RunReader.Text(() => card.GetDescriptionForPile(pile, null), ""));
-        HudStyle.SetText(descLabel, desc);
+        string desc = RunReader.Text(() => card.GetDescriptionForPile(pile, null), "");
+        HudStyle.SetRichText(descLabel, HudStyle.GameRichText(desc, fontSize));
         fallback.Size = fallback.GetCombinedMinimumSize();
     }
 
@@ -219,7 +219,7 @@ internal sealed class CardHoverPreview : IDisposable {
         for (int i = 0; i < node.GetChildCount(); i++) DisableMouseRecursive(node.GetChild(i));
     }
 
-    public static string FormatCardCost(CardModel card) {
+    public static (string Energy, string Star) FormatCardCostParts(CardModel card) {
         string energy = "";
         if (card.EnergyCost.CostsX) energy = "X";
         else {
@@ -227,12 +227,17 @@ internal sealed class CardHoverPreview : IDisposable {
             if (e >= 0) energy = e.ToString();
         }
         string star = "";
-        if (card.HasStarCostX) star = "★X";
+        if (card.HasStarCostX) star = "X";
         else {
             int s = card.GetStarCostWithModifiers();
-            if (s > 0) star = "★" + s;
+            if (s > 0) star = s.ToString();
         }
-        if (energy.Length > 0 && star.Length > 0) return energy + "·" + star;
+        return (energy, star);
+    }
+
+    public static string FormatCardCost(CardModel card) {
+        var (energy, star) = FormatCardCostParts(card);
+        if (energy.Length > 0 && star.Length > 0) return energy + "+" + star;
         if (energy.Length > 0) return energy;
         if (star.Length > 0) return star;
         return "-";

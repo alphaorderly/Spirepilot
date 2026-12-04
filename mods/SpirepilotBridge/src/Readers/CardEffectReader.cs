@@ -11,6 +11,7 @@ using MegaCrit.Sts2.Core.Hooks;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Localization.DynamicVars;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Powers;
 using MegaCrit.Sts2.Core.Models.Relics;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.ValueProps;
@@ -138,18 +139,38 @@ internal static class CardEffectReader {
         return model;
     }
 
-    /// <summary>Damage multipliers for debuffs applied mid-turn, including relics that change them.</summary>
+    /// <summary>Damage multipliers for debuffs applied mid-turn, including relics and powers that change them.</summary>
     public static void DebuffMultipliers(Fields run, Player player, IEnumerable<Creature> enemies) {
         try {
             decimal vulnerable = 1.5m, weak = 0.75m;
             var sample = enemies.FirstOrDefault();
             if (player.GetRelic<PaperPhrog>() is { } phrog && sample != null)
                 vulnerable = phrog.ModifyVulnerableMultiplier(sample, vulnerable, ValueProp.Move, player.Creature, null);
+            if (player.Creature.GetPower<CrueltyPower>() is { } cruelty && sample != null)
+                vulnerable = cruelty.ModifyVulnerableMultiplier(sample, vulnerable, ValueProp.Move, player.Creature, null);
             if (player.GetRelic<PaperKrane>() is { } krane && sample != null)
                 weak = krane.ModifyWeakMultiplier(player.Creature, weak, ValueProp.Move, sample, null);
             // Vulnerable applied to enemies scales my attacks; Weak applied to enemies scales their attacks on me.
             run["enemyVulnerableMultiplier"] = (double)vulnerable;
             run["enemyWeakMultiplier"] = (double)weak;
+        } catch (Exception) { }
+    }
+
+    /// <summary>Per-enemy Vulnerable/Weak multipliers when DebilitatePower is present on that enemy.</summary>
+    public static void EnemyDebuffMultipliers(Fields enemyRow, Player player, Creature enemy) {
+        try {
+            if (enemy.GetPower<DebilitatePower>() is not { } debilitate) return;
+            decimal vulnerable = 1.5m, weak = 0.75m;
+            if (player.GetRelic<PaperPhrog>() is { } phrog)
+                vulnerable = phrog.ModifyVulnerableMultiplier(enemy, vulnerable, ValueProp.Move, player.Creature, null);
+            if (player.Creature.GetPower<CrueltyPower>() is { } cruelty)
+                vulnerable = cruelty.ModifyVulnerableMultiplier(enemy, vulnerable, ValueProp.Move, player.Creature, null);
+            vulnerable = debilitate.ModifyVulnerableMultiplier(enemy, vulnerable, ValueProp.Move, player.Creature, null);
+            if (player.GetRelic<PaperKrane>() is { } krane)
+                weak = krane.ModifyWeakMultiplier(player.Creature, weak, ValueProp.Move, enemy, null);
+            weak = debilitate.ModifyWeakMultiplier(player.Creature, weak, ValueProp.Move, enemy, null);
+            enemyRow["vulnerableMultiplier"] = (double)vulnerable;
+            enemyRow["weakMultiplier"] = (double)weak;
         } catch (Exception) { }
     }
 
@@ -192,12 +213,30 @@ internal static class CardEffectReader {
         var locals = method.GetMethodBody()?.LocalVariables.Select(l => l.LocalType).ToArray() ?? Type.EmptyTypes;
         string TargetOf(int callIdx) => ReceiverOf(instrs, callIdx, locals);
         var varSlots = VarDerivedSlots(instrs);
+        // Track pure local/field copies of ResolveEnergyXValue() (e.g. Whirlwind stores X, plays VFX, then passes it to WithHitCount).
+        object? pureXSlot = null;
+        for (int i = 0; i < instrs.Count; i++) {
+            if (instrs[i].Operand is MethodInfo { Name: "ResolveEnergyXValue" } && i + 1 < instrs.Count
+                && Slot(instrs[i + 1], load: false) is { } slot) {
+                int writes = 0;
+                for (int j = 0; j < instrs.Count; j++) {
+                    if (Equals(Slot(instrs[j], load: false), slot)) writes++;
+                }
+                if (writes == 1) pureXSlot = slot;
+                break;
+            }
+        }
         for (int i = 0; i < instrs.Count; i++) {
             if (instrs[i].Operand is not MethodInfo called) continue;
             string owner = called.DeclaringType?.FullName ?? "";
-            // `.WithHitCount(ResolveEnergyXValue())`: the X value goes straight into the hit count.
+            // `.WithHitCount(ResolveEnergyXValue())` directly or through an unmodified local/field copy.
             if (called.Name == "ResolveEnergyXValue" && i + 1 < instrs.Count
                 && instrs[i + 1].Operand is MethodInfo { Name: "WithHitCount" }) {
+                xHits = true;
+                continue;
+            }
+            if (called.Name == "WithHitCount" && pureXSlot != null && i > 0
+                && Equals(Slot(instrs[i - 1], load: true), pureXSlot)) {
                 xHits = true;
                 continue;
             }
@@ -216,12 +255,21 @@ internal static class CardEffectReader {
                 continue;
             }
             if (owner != "MegaCrit.Sts2.Core.Commands.PowerCmd" || called.Name != "Apply" || !called.IsGenericMethod) {
-                // A numeric damage preview does not describe a discard, generation, delayed effect, etc.
+                // Concrete card helper methods (e.g. MadScience.Execute*, Claw.BuffFromClawPlay, SovereignBlade.GetOwnerParryAmount)
+                // hide commands or scaling outside OnPlay; compiler-generated lambdas (<OnPlay>b__*) are VFX callbacks.
+                if (called.DeclaringType != null
+                    && called.DeclaringType != typeof(CardModel)
+                    && typeof(CardModel).IsAssignableFrom(called.DeclaringType)
+                    && !called.IsSpecialName
+                    && !called.Name.StartsWith("<", StringComparison.Ordinal)) {
+                    incomplete = true;
+                }
+                // A numeric damage preview does not describe a discard, generation, delayed effect, cleave/loop CreatureCmd.Damage, etc.
                 if (owner.StartsWith("MegaCrit.Sts2.Core.Commands.", StringComparison.Ordinal)
                     && owner.EndsWith("Cmd", StringComparison.Ordinal)
                     && called.DeclaringType?.Name is not ("VfxCmd" or "SfxCmd")
                     && !(owner.EndsWith(".DamageCmd", StringComparison.Ordinal) && called.Name == "Attack")
-                    && !(owner.EndsWith(".CreatureCmd", StringComparison.Ordinal) && called.Name is "GainBlock" or "Damage" or "TriggerAnim"))
+                    && !(owner.EndsWith(".CreatureCmd", StringComparison.Ordinal) && called.Name is "GainBlock" or "TriggerAnim"))
                     incomplete = true;
                 continue;
             }

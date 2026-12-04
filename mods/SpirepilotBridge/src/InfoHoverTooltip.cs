@@ -17,7 +17,7 @@ internal sealed class InfoHoverTooltip : IDisposable {
     };
     private readonly Label titleLabel = HudStyle.OutlinedLabel(true, 3);
     private readonly Label badgeLabel = HudStyle.OutlinedLabel(true, 2);
-    private readonly Label bodyLabel = HudStyle.Label();
+    private readonly RichTextLabel bodyLabel = HudStyle.RichLabel();
 
     private Control? anchor;
     private object? ownerKey;
@@ -51,10 +51,9 @@ internal sealed class InfoHoverTooltip : IDisposable {
         header.AddChild(badgeLabel);
         col.AddChild(header);
 
-        bodyLabel.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         bodyLabel.CustomMinimumSize = new Vector2(240, 0);
-        bodyLabel.AddThemeColorOverride("font_color", HudStyle.Ink);
-        bodyLabel.AddThemeConstantOverride("line_spacing", 3);
+        bodyLabel.AddThemeColorOverride("default_color", HudStyle.Ink);
+        bodyLabel.AddThemeConstantOverride("line_separation", 3);
         col.AddChild(bodyLabel);
 
         root.AddChild(box);
@@ -65,7 +64,8 @@ internal sealed class InfoHoverTooltip : IDisposable {
         fontSize = Math.Clamp(size, 12, 24);
         titleLabel.AddThemeFontSizeOverride("font_size", fontSize + 4);
         badgeLabel.AddThemeFontSizeOverride("font_size", fontSize + 2);
-        bodyLabel.AddThemeFontSizeOverride("font_size", fontSize + 2);
+        bodyLabel.AddThemeFontSizeOverride("normal_font_size", fontSize + 1);
+        bodyLabel.AddThemeFontSizeOverride("bold_font_size", fontSize + 1);
     }
 
     public bool IsOwnedByOther(object key) =>
@@ -91,7 +91,7 @@ internal sealed class InfoHoverTooltip : IDisposable {
         badgeLabel.Visible = badge.Length > 0;
         if (badgeLabel.Visible) HudStyle.SetText(badgeLabel, badge);
         bodyLabel.Visible = body.Length > 0;
-        if (bodyLabel.Visible) HudStyle.SetText(bodyLabel, body);
+        if (bodyLabel.Visible) HudStyle.SetRichText(bodyLabel, HudStyle.GameRichText(body, fontSize + 1));
 
         box.Visible = true;
         Reposition();

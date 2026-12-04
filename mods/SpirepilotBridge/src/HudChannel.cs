@@ -158,6 +158,9 @@ internal sealed class HudReply {
     /// <summary>The briefing's focus enemy for the turn, independent of the highlighted card.</summary>
     public string? FocusTarget { get; set; }
     public string? SelectedRoute { get; set; }
+    public string? CombatAutoMode { get; set; }
+    public string? CombatFocus { get; set; }
+    public bool StrategyPending { get; set; }
     public string? CombatGuard { get; set; }
     public HudLiveTactics? CombatTactics { get; set; }
     internal DateTime Written;
@@ -261,10 +264,16 @@ internal sealed class HudRevision {
     // during the round trip to the desktop process, including changes within that same turn.
     public static int CombatState(Fields frame) {
         var hash = new HashCode();
-        foreach (var key in new[] { "combatTurn", "options", "enemies", "allies" })
+        foreach (var key in new[] { "combatTurn", "options", "enemies", "allies", "combatModifiers", "dominion" })
             Add(ref hash, frame.GetValueOrDefault(key));
         if (frame.GetValueOrDefault("run") is Fields run)
-            foreach (var key in new[] { "hp", "block", "energy", "stars", "powers", "relics", "endTurnBlock" })
+            foreach (var key in new[] {
+                "hp", "block", "energy", "stars", "powers", "relics", "endTurnBlock",
+                "orbs", "orbCapacity", "osty", "ostySoak", "ostyPreBlockSoak",
+                "arrows", "availableArrows", "payEnergyWithStars", "penNibActive",
+                "tungstenRod", "orichalcumBlock", "beatingRemnantLeft",
+                "enemyVulnerableMultiplier", "enemyWeakMultiplier"
+            })
                 Add(ref hash, run.GetValueOrDefault(key));
         return hash.ToHashCode();
     }

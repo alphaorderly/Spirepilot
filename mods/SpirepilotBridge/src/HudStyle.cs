@@ -128,6 +128,24 @@ internal static class HudStyle {
         label.AddThemeConstantOverride("outline_size", outline);
         return label;
     }
+    public static RichTextLabel RichLabel(bool strong = false) {
+        var rtl = new RichTextLabel {
+            BbcodeEnabled = true,
+            FitContent = true,
+            ScrollActive = false,
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            MouseFilter = Control.MouseFilterEnum.Ignore
+        };
+        rtl.AddThemeFontOverride("normal_font", strong ? Bold : Regular);
+        rtl.AddThemeFontOverride("bold_font", Bold);
+        rtl.AddThemeColorOverride("default_color", Ink);
+        rtl.AddThemeColorOverride("font_outline_color", new Color("#090d11"));
+        rtl.AddThemeConstantOverride("outline_size", 2);
+        return rtl;
+    }
+    public static void SetRichText(RichTextLabel rtl, string bbcode) {
+        if (rtl.Text != bbcode) rtl.Text = bbcode;
+    }
     public static StyleBoxFlat StsCard(Color fill, Color border, int horizontal = 9, int vertical = 7, int radius = 7, int borderWidth = 2) {
         var style = new StyleBoxFlat { BgColor = fill, BorderColor = border, CornerDetail = 3 };
         style.SetBorderWidthAll(borderWidth);
@@ -143,12 +161,57 @@ internal static class HudStyle {
         if (label.Text != text) label.Text = text;
     }
     // Game descriptions use BBCode and inline resource paths for energy and star pips.
-    private static readonly Regex markup = new(@"\[img\](?<icon>[^\[]*)\[/img\]|\[(?<tag>[^\]\n]+)\]");
+    private static readonly Regex markup = new(@"\[img(?:\s*=[^\]]*)?\](?<icon>[^\[]*)\[/img\]|\[(?<tag>[^\]\n]+)\]");
     public static string GameText(string value) => value.Contains('[') ? markup.Replace(value, m => {
         var icon = m.Groups["icon"].Value;
         var tag = m.Groups["tag"].Value;
-        if (tag == "E" || icon.Contains("energy", StringComparison.OrdinalIgnoreCase)) return "⚡";
-        if (tag == "STAR" || icon.Contains("star", StringComparison.OrdinalIgnoreCase)) return "★";
+        if (tag == "E" || icon.Contains("energy", StringComparison.OrdinalIgnoreCase)) return "[E]";
+        if (tag == "STAR" || icon.Contains("star", StringComparison.OrdinalIgnoreCase)) return "[S]";
         return "";
     }) : value;
+
+    // Converts STS2 BBCode tags ([gold], [blue], [red], [green], [img]...[/img]) into Godot RichTextLabel BBCode
+    // preserving official inline energy/star textures and keyword highlights.
+    public static string GameRichText(string value, int iconSize = 15) {
+        if (string.IsNullOrEmpty(value)) return "";
+        if (!value.Contains('[')) return value;
+        string s = markup.Replace(value, m => {
+            var icon = m.Groups["icon"].Value;
+            if (icon.Length > 0) {
+                string res = icon.Trim();
+                if (res.StartsWith("res://", StringComparison.OrdinalIgnoreCase))
+                    return $"[img={iconSize}x{iconSize}]{res}[/img]";
+                if (res.Contains("star", StringComparison.OrdinalIgnoreCase))
+                    return $"[img={iconSize}x{iconSize}]res://images/packed/sprite_fonts/star_icon.png[/img]";
+                if (res.Contains("energy", StringComparison.OrdinalIgnoreCase))
+                    return $"[img={iconSize}x{iconSize}]res://images/packed/sprite_fonts/colorless_energy_icon.png[/img]";
+                return "";
+            }
+            var tag = m.Groups["tag"].Value.Trim();
+            return tag.ToLowerInvariant() switch {
+                "gold" or "yellow" => "[color=#f0c869]",
+                "/gold" or "/yellow" => "[/color]",
+                "blue" or "aqua" or "cyan" => "[color=#76c8f5]",
+                "/blue" or "/aqua" or "/cyan" => "[/color]",
+                "red" or "crimson" => "[color=#f27a72]",
+                "/red" or "/crimson" => "[/color]",
+                "green" => "[color=#73d8a4]",
+                "/green" => "[/color]",
+                "purple" or "violet" => "[color=#c596eb]",
+                "/purple" or "/violet" => "[/color]",
+                "orange" => "[color=#f2a65a]",
+                "/orange" => "[/color]",
+                "b" => "[b]",
+                "/b" => "[/b]",
+                "i" => "[i]",
+                "/i" => "[/i]",
+                "e" => $"[img={iconSize}x{iconSize}]res://images/packed/sprite_fonts/colorless_energy_icon.png[/img]",
+                "star" => $"[img={iconSize}x{iconSize}]res://images/packed/sprite_fonts/star_icon.png[/img]",
+                _ when tag.StartsWith("color=", StringComparison.OrdinalIgnoreCase) => $"[{tag}]",
+                "/color" => "[/color]",
+                _ => ""
+            };
+        });
+        return s;
+    }
 }

@@ -628,8 +628,13 @@ impl BriefingAnchor {
             return advice;
         };
         let prior_plays = items(&self.request_frame["combatTurn"], "plays").len();
-        let (mut updated, choice, target) =
-            briefing.reconcile(frame, &self.initial_keys, prior_plays, en);
+        let (mut updated, choice, target) = briefing.reconcile_with_origin(
+            frame,
+            Some(&self.request_frame),
+            &self.initial_keys,
+            prior_plays,
+            en,
+        );
         let next = updated.opening_next;
         let remaining = &updated.opening_steps[next..];
         let (impacts, outcome) = combat::project_steps(frame, remaining);
@@ -654,10 +659,16 @@ impl BriefingAnchor {
                 }
             }
         }
-        // Unsupported plays have no numerical projection. A changed intent or power can still
-        // invalidate their rationale, including advice received after the requesting board changed.
+        // Unsupported plays have no numerical projection. Before we play our own planned steps,
+        // any enemy condition change invalidates their rationale; after we followed earlier steps,
+        // only unexpected intent changes or new enemies should invalidate (not our own applied debuffs/kills).
         if !changed && impacts.is_empty() && (!remaining.is_empty() || choice.is_some()) {
-            changed = combat::enemy_conditions_changed(&self.request_frame, frame);
+            let current_plays = items(&frame["combatTurn"], "plays").len();
+            changed = if next == 0 && current_plays == prior_plays {
+                combat::enemy_conditions_changed(&self.request_frame, frame)
+            } else {
+                combat::enemy_intents_changed(&self.request_frame, frame)
+            };
         }
         let live_outcome = if changed || remaining.is_empty() {
             None
@@ -665,9 +676,10 @@ impl BriefingAnchor {
             outcome
         };
         if changed {
+            // Keep reconciled remaining card_guides/summary visible (with a reassessment hint) instead of
+            // blanking out the HUD when manual mode or turn budget prevents an immediate automatic re-brief.
             updated.needs_reassessment = true;
             updated.opening_stale = true;
-            updated.headline = tr(en, "전투 상태 변경", "Combat state changed").into();
             updated.stale_hint = Some(
                 tr(
                     en,
@@ -676,17 +688,8 @@ impl BriefingAnchor {
                 )
                 .into(),
             );
-            updated.summary.clear();
-            updated.card_guides.clear();
             updated.opening_steps.clear();
             updated.opening_next = 0;
-            updated.coop_note.clear();
-            updated.contingencies.clear();
-            updated.priority_target.clear();
-            updated.priority_target_name.clear();
-            updated.target_reason.clear();
-            advice.title = updated.headline.clone();
-            advice.detail.clear();
         }
         plan.outcome = live_outcome;
         plan.steps = updated.opening_steps.clone();
@@ -803,6 +806,8 @@ pub struct Coach {
     tracking: Option<combat::Tracking>,
     briefing_anchor: Option<BriefingAnchor>,
     pending_combat_frame: Option<Value>,
+    /// Suppress automatic L1 calls for the rest of this player turn after an explicit Cancel or API failure.
+    combat_auto_suppressed_turn: Option<(String, u64, i64)>,
     /// Automatic briefings spent in the current player turn.
     turn_budget: triggers::TurnBudget,
     strategy: strategy::StrategyTracker,
@@ -855,6 +860,7 @@ impl Coach {
             tracking: None,
             briefing_anchor: None,
             pending_combat_frame: None,
+            combat_auto_suppressed_turn: None,
             turn_budget: triggers::TurnBudget::default(),
             strategy: strategy::StrategyTracker::default(),
             strategy_rev,
@@ -1007,27 +1013,29 @@ impl Coach {
         let old_live = self.settings.profile(&self.settings.live_profile).ok().cloned();
         let new_live = proposed.profile(&proposed.live_profile).ok().cloned();
         let key_changed = change.is_some();
-        let model_changed = self.settings.ai_enabled != proposed.ai_enabled
-            || self.settings.show_guide != proposed.show_guide
-            || self.settings.live_profile != proposed.live_profile
+        let strategy_changed = self.settings.ai_enabled != proposed.ai_enabled
             || self.settings.language != proposed.language
-            || self.settings.combat_auto_mode != proposed.combat_auto_mode
-            || self.settings.combat_auto_continue != proposed.combat_auto_continue
             || self.settings.analysis_profile != proposed.analysis_profile
-            || self.settings.decisions_use_analysis != proposed.decisions_use_analysis
             || self.settings.auto_strategy != proposed.auto_strategy
-            || self.settings.auto_reanalyze_allies != proposed.auto_reanalyze_allies
-            || self.settings.auto_turn_budget != proposed.auto_turn_budget
             || self.settings.auto_combat_budget != proposed.auto_combat_budget
             || self.settings.analysis() != proposed.analysis()
-            || old_live != new_live
+            || proposed.combat_auto_mode == AutoMode::Off
             || key_changed;
+        let model_changed = strategy_changed
+            || self.settings.show_guide != proposed.show_guide
+            || self.settings.live_profile != proposed.live_profile
+            || self.settings.combat_auto_mode != proposed.combat_auto_mode
+            || self.settings.combat_auto_continue != proposed.combat_auto_continue
+            || self.settings.decisions_use_analysis != proposed.decisions_use_analysis
+            || self.settings.auto_reanalyze_allies != proposed.auto_reanalyze_allies
+            || self.settings.auto_turn_budget != proposed.auto_turn_budget
+            || old_live != new_live;
         self.settings = proposed;
         if model_changed {
             if key_changed {
                 self.advice_cache.clear();
             }
-            self.refresh();
+            self.refresh_inner(strategy_changed);
         }
         Ok(())
     }
@@ -1149,6 +1157,7 @@ impl Coach {
         self.tracking = None;
         self.briefing_anchor = None;
         self.pending_combat_frame = None;
+        self.combat_auto_suppressed_turn = None;
         self.shop_tracking = None;
         self.map_tracking = None;
         self.strategy.reset();
@@ -1193,10 +1202,39 @@ impl Coach {
         }
         self.advice_cache.push_back((key, advice.clone()));
     }
+    fn combat_turn_id(frame: &Value) -> Option<(String, u64, i64)> {
+        if s(frame, "screen") != "combat" {
+            return None;
+        }
+        Some((
+            s(frame, "session").to_owned(),
+            frame["combatTurn"]["combatId"].as_u64()?,
+            decision::number(&frame["run"], "turn")?,
+        ))
+    }
+
     fn refresh(&mut self) {
+        self.refresh_inner(true);
+    }
+
+    fn refresh_inner(&mut self, reset_strategy: bool) {
         self.models.clear();
+        self.combat_auto_suppressed_turn = None;
+        if reset_strategy {
+            self.strategy.reset();
+            self.strategy_rev.fetch_add(1, Ordering::Release);
+        }
         if let Some(current) = self.current.take() {
+            let reobserve = reset_strategy && s(&current, "screen") == "combat";
+            let strategy_due = if reobserve {
+                self.strategy.observe(&current)
+            } else {
+                None
+            };
             self.activate(current);
+            if strategy_due.is_some() {
+                self.request_strategy(true);
+            }
         } else {
             self.rev.fetch_add(1, Ordering::Release);
         }
@@ -1278,9 +1316,7 @@ impl Coach {
                 self.current = Some(current);
                 return;
             }
-            if self.live_state == LiveState::CombatReady
-                && current["combatTurn"]["ready"] == true
-            {
+            if matches!(self.live_state, LiveState::CombatReady | LiveState::Failed(_)) {
                 self.current = Some(current);
                 return;
             }
@@ -1429,7 +1465,7 @@ impl Coach {
             || (automatic && !mode.automatic())
             || !self.settings.ai_enabled
             || !self.settings.auto_strategy
-            || self.strategy.strategy.is_some()
+            || !self.strategy.needs_request()
         {
             return;
         }
@@ -1521,6 +1557,14 @@ impl Coach {
             matches!(screen, "selection" | "reward" | "upgrade")
                 && decision::number(&current["run"], "turn").is_some_and(|n| n > 0)
         });
+        // Leaving combat completely cancels any in-flight strategy and clears cached combat strategy.
+        if !combat && !Self::is_combat_pause(&current) && !in_combat_menu {
+            if self.strategy.key().is_some() || self.strategy.pending || self.strategy.strategy.is_some() {
+                self.strategy.reset();
+                self.strategy_rev.fetch_add(1, Ordering::Release);
+            }
+            self.combat_auto_suppressed_turn = None;
+        }
         let actionable = !combat
             || turn.is_null()
             || (turn["ready"] == true && turn["playerTurn"] == true);
@@ -1575,11 +1619,14 @@ impl Coach {
                 self.live_state = LiveState::Idle;
                 self.schedule_stats();
             } else if self.has_live_ai() {
-                let wants = match self.settings.combat_auto_mode {
-                    AutoMode::Always => true,
-                    AutoMode::Danger => combat::is_dangerous_turn(current_ref, &tactics),
-                    _ => false,
-                };
+                let suppressed = self.combat_auto_suppressed_turn.is_some()
+                    && self.combat_auto_suppressed_turn == Self::combat_turn_id(current_ref);
+                let wants = !suppressed
+                    && match self.settings.combat_auto_mode {
+                        AutoMode::Always => true,
+                        AutoMode::Danger => combat::is_dangerous_turn(current_ref, &tactics),
+                        _ => false,
+                    };
                 if wants && self.claim_turn_budget() {
                     self.due = Some(Instant::now() + Duration::from_millis(350));
                     self.stats_only = false;
@@ -1656,6 +1703,7 @@ impl Coach {
         {
             return;
         }
+        self.combat_auto_suppressed_turn = None;
         self.request_strategy(false);
         let local_lethal = self
             .advice
@@ -1699,6 +1747,8 @@ impl Coach {
             .as_ref()
             .is_some_and(|f| s(f, "screen") == "combat" && f["combatTurn"]["playerTurn"] != false)
         {
+            self.combat_auto_suppressed_turn =
+                self.current.as_ref().and_then(Self::combat_turn_id);
             self.live_state = if self.has_live_ai() {
                 LiveState::CombatReady
             } else {
@@ -1711,13 +1761,14 @@ impl Coach {
     pub fn retry_live(&mut self) {
         if matches!(self.live_state, LiveState::Failed(_)) {
             if let Some(current) = self.current.take() {
+                self.combat_auto_suppressed_turn = None;
                 self.activate(current);
                 self.request_combat();
             }
         }
     }
     pub fn busy(&self) -> bool {
-        self.due.is_some() || self.live_pending || self.extra_jobs > 0
+        self.due.is_some() || self.live_pending || self.strategy.pending || self.extra_jobs > 0
     }
     pub fn poll(&mut self) {
         while let Ok(event) = self.rx.try_recv() {
@@ -1820,6 +1871,8 @@ impl Coach {
                                 return;
                             }
                         }
+                        self.combat_auto_suppressed_turn =
+                            self.current.as_ref().and_then(Self::combat_turn_id);
                         self.advice = self.advice.take().filter(|a| a.choice.is_none() && a.combat_plan.is_none());
                         self.live_state = LiveState::Failed(e);
                     }
@@ -4006,5 +4059,155 @@ mod tests {
         coach.update(&reward_frame("v2"));
         finish_live(&mut coach);
         assert_eq!(*models.lock().unwrap(), ["claude-haiku-5-5", "claude-opus-5-5"]);
+    }
+
+    #[test]
+    fn phase_transition_reruns_strategy_busy_tracks_it_and_leaving_combat_resets_it() {
+        use super::combat::tests::frame;
+        let strat_calls = Arc::new(AtomicU64::new(0));
+        let sc = strat_calls.clone();
+        let base = spawn_mock(move |_, path, _, _| match path {
+            "/api/strategy" => {
+                let n = sc.fetch_add(1, Ordering::SeqCst);
+                let plan = json!({
+                    "winCondition": format!("Phase {n} plan"),
+                    "targetOrder": ["slug:1"],
+                    "threats": [],
+                    "potionPolicy": "",
+                    "hpBudget": -1,
+                    "holdCards": ["DEFEND", "HALLUCINATED_CARD"]
+                });
+                (200, "", anthropic_response(&plan))
+            }
+            "/api/model" => {
+                let reply = json!({
+                    "headline": "Turn brief",
+                    "planStyle": "balanced",
+                    "summary": "Keep fighting",
+                    "priorityTarget": "slug:1",
+                    "targetReason": "",
+                    "contingencies": [],
+                    "coopNote": "",
+                    "cardGuides": [{"ref":"hand:a","role":"defend","priority":1,"target":"","note":""}],
+                    "openingSteps": []
+                });
+                (200, "", anthropic_response(&reply))
+            }
+            _ => (200, "", "{}".into()),
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let mut coach = two_role_coach(dir.path(), base);
+        let mut f = frame();
+        f["options"][0]["id"] = json!("DEFEND");
+        coach.update(&f);
+        assert!(coach.busy(), "busy() must be true while strategy is pending");
+        wait_for(&mut coach, |c| !c.strategy_pending() && c.live_state != LiveState::Waiting);
+        assert_eq!(strat_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(coach.strategy.strategy.as_ref().unwrap().hold_cards, vec!["DEFEND"]);
+
+        // Spawning a new enemy triggers Phase 1 strategy even though Phase 0 strategy is Some!
+        f["enemies"].as_array_mut().unwrap().push(json!({"id":"slug:3","name":"Slug","hp":20,"damage":5,"hits":1}));
+        coach.update(&f);
+        assert!(coach.strategy_pending());
+        assert!(coach.busy(), "busy() must remain true while Phase 1 strategy is pending");
+        wait_for(&mut coach, |c| !c.strategy_pending());
+        assert_eq!(strat_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(coach.strategy.strategy.as_ref().unwrap().win_condition, "Phase 1 plan");
+
+        // Leaving combat clears cached strategy cleanly.
+        coach.update(&reward_frame("after-combat"));
+        assert!(coach.strategy.strategy.is_none());
+        assert!(!coach.strategy_pending());
+    }
+
+    #[test]
+    fn planned_step_before_unsimulated_card_and_copy_swap_keep_briefing_intact() {
+        let mut f = combat::tests::frame();
+        f["options"][0] = json!({"key":"hand:a","id":"STRIKE","name":"Strike","kind":"card","cardType":"Attack",
+            "cost":1,"damage":6,"damageByTarget":{"slug:1":6,"slug:2":6},"damageModel":{"slug:1":[6.0,1.0,null],"slug:2":[6.0,1.0,null]},
+            "powered":true,"hits":1,"target":"AnyEnemy","targets":["slug:1","slug:2"],"playable":true,
+            "applies":[{"power":"VULNERABLE_POWER","amount":2,"to":"target"}]});
+        f["options"][1] = json!({"key":"hand:b","id":"STRIKE","name":"Strike","kind":"card","cardType":"Attack",
+            "cost":1,"damage":6,"damageByTarget":{"slug:1":6,"slug:2":6},"damageModel":{"slug:1":[6.0,1.0,null],"slug:2":[6.0,1.0,null]},
+            "powered":true,"hits":1,"target":"AnyEnemy","targets":["slug:1","slug:2"],"playable":true,
+            "applies":[{"power":"VULNERABLE_POWER","amount":2,"to":"target"}]});
+        f["options"][2] = json!({"key":"hand:c","id":"POMMEL","name":"Pommel","kind":"card","cardType":"Attack",
+            "cost":1,"damage":9,"draw":1,"effectsIncomplete":true,"target":"AnyEnemy","targets":["slug:1","slug:2"],"playable":true});
+        let reply = json!({
+            "headline": "Apply Vulnerable then draw",
+            "planStyle": "aggressive",
+            "summary": "Debuff first, then Pommel Strike.",
+            "priorityTarget": "slug:1",
+            "targetReason": "Front target",
+            "cardGuides": [
+                {"ref":"hand:a","role":"opener","priority":1,"target":"slug:1","note":"Debuff"},
+                {"ref":"hand:c","role":"core","priority":2,"target":"slug:1","note":"Draw"}
+            ],
+            "openingSteps": [
+                {"ref":"hand:a","target":"slug:1","why":"Apply Vulnerable"},
+                {"ref":"hand:c","target":"slug:1","why":"Hit and draw"}
+            ]
+        });
+        let (plan, _) = combat::parse(&f, reply).unwrap();
+        let advice = Advice { combat_plan: Some(plan), ..Default::default() };
+        let anchor = BriefingAnchor::start(&f, &advice).unwrap();
+        let strategy = strategy::StrategyTracker::default();
+
+        // Play identical copy hand:b instead of hand:a on slug:1, which applies Vulnerable to slug:1.
+        combat::tests::play(&mut f, "hand:b", "slug:1");
+        f["enemies"][0]["hp"] = json!(12);
+        f["enemies"][0]["powers"] = json!([{"id":"VULNERABLE_POWER","amount":2}]);
+        let live = anchor.reconciled(&f, false, &strategy);
+        let b = live.combat_plan.as_ref().unwrap().briefing.as_ref().unwrap();
+        assert!(!b.needs_reassessment, "following step 0 before unsimulated step 1 must not self-invalidate");
+        assert_eq!(live.choice.as_deref(), Some("hand:c"));
+        assert_eq!(b.opening_next, 1);
+    }
+
+    #[test]
+    fn failed_live_and_manual_cancel_do_not_auto_retrigger_in_same_turn() {
+        use super::combat::tests::frame;
+        let calls = Arc::new(AtomicU64::new(0));
+        let count = calls.clone();
+        let base = spawn_mock(move |_, path, _, _| {
+            if path == "/api/model" {
+                let n = count.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    return (500, "", "{\"error\":{\"message\":\"boom\"}}".into());
+                }
+                thread::sleep(Duration::from_millis(120));
+            }
+            (200, "", "{}".into())
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let mut coach = two_role_coach(dir.path(), base);
+        coach.settings.auto_strategy = false;
+        coach.settings.combat_auto_mode = AutoMode::Always;
+        coach.settings.auto_turn_budget = 3;
+
+        let mut f = frame();
+        coach.update(&f);
+        finish_live(&mut coach);
+        assert!(matches!(coach.live_state, LiveState::Failed(_)));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Board changes in the same turn must NOT auto-retry a failed request!
+        f["combatTurn"]["allyPlays"] = json!(1);
+        coach.update(&f);
+        finish_live(&mut coach);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(matches!(coach.live_state, LiveState::Failed(_)));
+
+        // Manual retry starts a new request; cancelling it must NOT auto-restart when ready toggles.
+        coach.request_combat_with_focus(None, true);
+        coach.poll();
+        assert_eq!(coach.live_state, LiveState::Waiting);
+        coach.cancel_combat();
+        assert_eq!(coach.live_state, LiveState::CombatReady);
+        f["combatTurn"]["ready"] = json!(false);
+        coach.update(&f);
+        f["combatTurn"]["ready"] = json!(true);
+        coach.update(&f);
+        assert_eq!(coach.live_state, LiveState::CombatReady, "Cancel must stay suppressed for the rest of the turn");
     }
 }

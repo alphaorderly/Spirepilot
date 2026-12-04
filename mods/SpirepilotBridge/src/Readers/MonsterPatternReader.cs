@@ -5,7 +5,9 @@ using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
+using Godot;
 using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Powers;
 using MegaCrit.Sts2.Core.Models;
@@ -14,6 +16,36 @@ using MegaCrit.Sts2.Core.MonsterMoves.Intents;
 using MegaCrit.Sts2.Core.MonsterMoves.MonsterMoveStateMachine;
 
 namespace SpirepilotBridge;
+
+internal sealed record EnemyIntentGlyph(
+    IntentType Type,
+    Texture2D? Icon,
+    int? Damage,
+    int Hits,
+    int? CardCount
+);
+
+internal sealed record EnemyMoveEffect(
+    string Kind, // "buff", "debuff", "card", "block", "heal", "summon"
+    string ModelId,
+    Texture2D? Icon,
+    string NameKo,
+    string NameEn,
+    int? Amount,
+    string TargetKo,
+    string TargetEn,
+    string DescriptionRich,
+    string DescriptionPlain
+);
+
+internal sealed record EnemyActivePower(
+    string Id,
+    Texture2D? Icon,
+    string Title,
+    string DescriptionRich,
+    int Amount,
+    PowerType Type
+);
 
 internal sealed record EnemyMoveSummary(
     string StateId,
@@ -25,14 +57,25 @@ internal sealed record EnemyMoveSummary(
     string? RuleEn,
     string? ConditionKo,
     string? ConditionEn,
-    string[] Details
+    string[] Details,
+    int TotalHits = 1,
+    EnemyIntentGlyph[]? Intents = null,
+    EnemyMoveEffect[]? Effects = null
+);
+
+internal sealed record EnemyCycleStep(
+    string StateId,
+    EnemyIntentGlyph[] Intents,
+    string TextKo,
+    string TextEn
 );
 
 internal sealed record EnemyCycleSummary(
     bool Deterministic,
     int CurrentIndex,
     string[] Steps,
-    string[] StateIds
+    string[] StateIds,
+    EnemyCycleStep[]? DetailedSteps = null
 );
 
 internal sealed record EnemyPatternSnapshot(
@@ -54,7 +97,14 @@ internal sealed record EnemyPatternSnapshot(
     string[] ExpandedLinesEn,
     /// Some rounds of this enemy's moves were not observed (mod attached mid-fight, skipped frames):
     /// repeat rules cannot be checked, so every candidate is listed without probabilities.
-    bool HistoryGap = false
+    bool HistoryGap = false,
+    int Hp = 0,
+    int MaxHp = 0,
+    int Block = 0,
+    EnemyIntentGlyph[]? CurrentIntents = null,
+    EnemyMoveEffect[]? CurrentEffects = null,
+    EnemyActivePower[]? ActivePowers = null,
+    Control? Hitbox = null
 );
 
 // Zero-hook runtime inspector for STS2's MonsterMoveStateMachine.
@@ -69,7 +119,9 @@ internal static class MonsterPatternReader {
         public bool Gap;
     }
 
-    private sealed record RawMoveDetail(bool IsCard, Type ModelType, int? Amount);
+    private enum RawDetailKind { Power, Card, Block, Heal, Summon }
+    private enum RawTargetHint { Auto, Self, AllEnemies, Player, AllPlayers }
+    private sealed record RawMoveDetail(RawDetailKind Kind, Type? ModelType, int? Amount, RawTargetHint Target = RawTargetHint.Auto, PileType? DestPile = null);
     /// <summary>One decoded IL instruction; Target is the absolute offset a branch jumps to.</summary>
     internal sealed record IlInstr(OpCode OpCode, object? Operand, int Offset = 0, int? Target = null);
 
@@ -85,6 +137,7 @@ internal static class MonsterPatternReader {
     private static readonly ConditionalWeakTable<MonsterMoveStateMachine, MoveHistory> Histories = new();
     private static readonly ConditionalWeakTable<MoveState, List<RawMoveDetail>> IlDetailCache = new();
     private static readonly Dictionary<string, EnemyPatternSnapshot> LiveSnapshots = new();
+    private static readonly List<EnemyPatternSnapshot> LiveOrder = new();
 
     private static readonly OpCode[] SingleByteOpCodes = new OpCode[0x100];
     private static readonly OpCode[] MultiByteOpCodes = new OpCode[0x100];
@@ -125,12 +178,17 @@ internal static class MonsterPatternReader {
         }
     }
 
-    public static void BeginCombatSample() => LiveSnapshots.Clear();
+    public static void BeginCombatSample() {
+        LiveSnapshots.Clear();
+        LiveOrder.Clear();
+    }
 
     public static EnemyPatternSnapshot? GetLive(string enemyId) =>
         LiveSnapshots.TryGetValue(enemyId, out var snap) ? snap : null;
 
-    public static Fields? ReadAndCache(Creature enemy, ICombatState state, int playerHp) {
+    public static IReadOnlyList<EnemyPatternSnapshot> GetAllLive() => LiveOrder;
+
+    public static Fields? ReadAndCache(Creature enemy, ICombatState state, int playerHp, Control? hitbox = null) {
         try {
             var monster = enemy.Monster;
             var sm = monster?.MoveStateMachine;
@@ -142,9 +200,21 @@ internal static class MonsterPatternReader {
             var currentState = currentMove ?? (CurrentStateField?.GetValue(sm) as MonsterState) ?? (InitialStateField?.GetValue(sm) as MonsterState);
             if (currentState == null) return null;
 
-            // Record move transitions cleanly on round changes without Harmony hooks.
+            // Prefer STS2's own MonsterMoveStateMachine.StateLog so summoned enemies (round > 1) and mid-fight joins
+            // never get a false history gap; fall back to round-by-round observation only if StateLog is unavailable.
             int round = state.RoundNumber;
-            if (currentMove != null && (round != history.LastRound || history.Moves.Count == 0)) {
+            if (sm.StateLog is { } stateLog) {
+                history.Moves.Clear();
+                foreach (var logged in stateLog) {
+                    if (logged != null && !string.IsNullOrEmpty(logged.Id))
+                        history.Moves.Add(logged.Id);
+                }
+                if (currentMove != null && (history.Moves.Count == 0 || history.Moves[^1] != currentMove.Id))
+                    history.Moves.Add(currentMove.Id);
+                history.LastRound = round;
+                history.LastMoveId = currentMove?.Id ?? "";
+                history.Gap = false;
+            } else if (currentMove != null && (round != history.LastRound || history.Moves.Count == 0)) {
                 // First seen after round 1, or a round was skipped: earlier moves are unknown.
                 if (history.Moves.Count == 0 ? round > 1 : round > history.LastRound + 1) history.Gap = true;
                 history.LastRound = round;
@@ -195,19 +265,39 @@ internal static class MonsterPatternReader {
             int heavyThreshold = Math.Max(16, (int)Math.Ceiling(Math.Max(1, playerHp) * 0.25));
             string? threatKo = null, threatEn = null;
             if (nextGuaranteedAttack && nextMaxDamage >= heavyThreshold) {
-                threatKo = $"다음 ⚔{nextMaxDamage}";
-                threatEn = $"Next ⚔{nextMaxDamage}";
+                threatKo = $"다음 공격 {nextMaxDamage}";
+                threatEn = $"Next {nextMaxDamage}";
             } else if (highProbHeavyAttack >= Math.Max(22, heavyThreshold + 4)) {
-                threatKo = $"다음 ⚔{highProbHeavyAttack}?";
-                threatEn = $"Next ⚔{highProbHeavyAttack}?";
+                threatKo = $"다음 공격 {highProbHeavyAttack}?";
+                threatEn = $"Next {highProbHeavyAttack}?";
             } else if (nextHeavyDebuff) {
-                threatKo = "다음 ☠";
-                threatEn = "Next ☠";
+                threatKo = "다음 강한 약화";
+                threatEn = "Next Debuff";
             }
 
             var (curKo, curEn) = currentMove != null
                 ? FormatMoveShortPair(enemy, state, currentMove)
                 : ("?", "?");
+
+            var currentIntents = currentMove != null
+                ? BuildIntentGlyphs(enemy, state, currentMove, isLiveCurrent: true)
+                : Array.Empty<EnemyIntentGlyph>();
+            var currentEffects = currentMove != null
+                ? ResolveMoveEffects(currentMove, state)
+                : Array.Empty<EnemyMoveEffect>();
+            var activePowers = enemy.Powers.Where(p => p.IsVisible).Select(p => {
+                Texture2D? pIcon = null;
+                try { pIcon = p.Icon; } catch (Exception) { }
+                var pType = PowerType.None;
+                try { pType = p.TypeForCurrentAmount; } catch (Exception) { }
+                return new EnemyActivePower(
+                    p.Id.Entry,
+                    pIcon,
+                    RunReader.Text(() => p.Title.GetFormattedText(), p.Id.Entry),
+                    RunReader.PowerRawDescription(p),
+                    p.DisplayAmount,
+                    pType);
+            }).ToArray();
 
             var (expKo, expEn) = BuildExpandedSummary(enemy, state, sm, monsterTypeName, currentMove?.Id ?? currentState.Id);
 
@@ -228,9 +318,17 @@ internal static class MonsterPatternReader {
                 ThreatBadgeEn: threatEn,
                 ExpandedLinesKo: expKo,
                 ExpandedLinesEn: expEn,
-                HistoryGap: history.Gap
+                HistoryGap: history.Gap,
+                Hp: enemy.CurrentHp,
+                MaxHp: enemy.MaxHp,
+                Block: enemy.Block,
+                CurrentIntents: currentIntents,
+                CurrentEffects: currentEffects,
+                ActivePowers: activePowers,
+                Hitbox: hitbox
             );
             LiveSnapshots[enemyId] = snap;
+            LiveOrder.Add(snap);
             return ToFields(snap);
         } catch (Exception) {
             return null;
@@ -247,6 +345,7 @@ internal static class MonsterPatternReader {
             if (m.Damage.HasValue) {
                 item["damage"] = m.Damage.Value;
                 item["hits"] = m.Hits;
+                if (m.TotalHits > m.Hits) item["totalHits"] = m.TotalHits;
             }
             if (m.Prob.HasValue) item["prob"] = m.Prob.Value;
             if (!string.IsNullOrEmpty(m.RuleEn)) item["rule"] = m.RuleEn;
@@ -271,6 +370,22 @@ internal static class MonsterPatternReader {
             ["next"] = nextList,
             ["threat"] = threat,
         };
+
+        if (snap.CurrentEffects is { Length: > 0 } curEff) {
+            root["currentEffects"] = curEff.Select(e => {
+                var f = new Fields {
+                    ["kind"] = e.Kind,
+                    ["modelId"] = e.ModelId,
+                    ["nameKo"] = e.NameKo,
+                    ["nameEn"] = e.NameEn,
+                    ["targetKo"] = e.TargetKo,
+                    ["targetEn"] = e.TargetEn,
+                    ["description"] = e.DescriptionPlain,
+                };
+                if (e.Amount.HasValue) f["amount"] = e.Amount.Value;
+                return f;
+            }).ToArray();
+        }
 
         if (snap.Cycle != null) {
             root["cycle"] = new Fields {
@@ -390,6 +505,7 @@ internal static class MonsterPatternReader {
         var kinds = new List<string>();
         int? totalDmg = null;
         int hits = 1;
+        int totalHits = 0;
         int attackCount = 0;
         int multiAttackSum = 0;
 
@@ -399,6 +515,7 @@ internal static class MonsterPatternReader {
                 int single = GetAttackDamage(atk, enemy, state);
                 int r = Math.Max(1, atk.Repeats);
                 attackCount++;
+                totalHits += r;
                 if (attackCount == 1) {
                     totalDmg = single;
                     hits = r;
@@ -412,7 +529,9 @@ internal static class MonsterPatternReader {
         }
 
         string kind = kinds.Count > 0 ? string.Join(" + ", kinds) : "Unknown";
-        var details = ResolveMoveDetails(move);
+        var intents = BuildIntentGlyphs(enemy, state, move, isLiveCurrent: false);
+        var effects = ResolveMoveEffects(move, state);
+        var details = FormatEffectDetails(effects);
         return new EnemyMoveSummary(
             StateId: move.Id,
             Kind: kind,
@@ -423,8 +542,33 @@ internal static class MonsterPatternReader {
             RuleEn: ruleEn,
             ConditionKo: condKo,
             ConditionEn: condEn,
-            Details: details
+            Details: details,
+            TotalHits: Math.Max(1, totalHits),
+            Intents: intents,
+            Effects: effects
         );
+    }
+
+    private static EnemyIntentGlyph[] BuildIntentGlyphs(Creature enemy, ICombatState state, MoveState move, bool isLiveCurrent) {
+        var list = new List<EnemyIntentGlyph>(move.Intents.Count);
+        foreach (var intent in move.Intents) {
+            if (intent is AttackIntent atk) {
+                int dmg = GetAttackDamage(atk, enemy, state);
+                int hits = Math.Max(1, atk.Repeats);
+                int total = dmg * hits;
+                var icon = isLiveCurrent
+                    ? HudIcons.IntentFromLive(atk, state.PlayerCreatures, enemy, total)
+                    : HudIcons.Intent(IntentType.Attack, total);
+                list.Add(new EnemyIntentGlyph(IntentType.Attack, icon, dmg, hits, null));
+            } else {
+                int? cardCount = intent is StatusIntent si && si.CardCount > 0 ? si.CardCount : null;
+                var icon = isLiveCurrent
+                    ? HudIcons.IntentFromLive(intent, state.PlayerCreatures, enemy)
+                    : HudIcons.Intent(intent.IntentType);
+                list.Add(new EnemyIntentGlyph(intent.IntentType, icon, null, 1, cardCount));
+            }
+        }
+        return list.ToArray();
     }
 
     private static EnemyCycleSummary? DetectCycle(Creature enemy, ICombatState state, MonsterMoveStateMachine sm, MoveState currentMove) {
@@ -443,7 +587,11 @@ internal static class MonsterPatternReader {
                 if (loopStart == 0 && ordered.Count >= 1 && ordered.Count <= 6) {
                     var tokens = ordered.Select(m => FormatCompactToken(enemy, state, m)).ToArray();
                     var ids = ordered.Select(m => m.Id).ToArray();
-                    return new EnemyCycleSummary(true, 0, tokens, ids);
+                    var detailed = ordered.Select(m => {
+                        var (mk, me) = FormatMoveShortPair(enemy, state, m);
+                        return new EnemyCycleStep(m.Id, BuildIntentGlyphs(enemy, state, m, isLiveCurrent: false), mk, me);
+                    }).ToArray();
+                    return new EnemyCycleSummary(true, 0, tokens, ids, detailed);
                 }
                 return null;
             }
@@ -546,16 +694,16 @@ internal static class MonsterPatternReader {
         foreach (var intent in move.Intents) {
             if (intent is AttackIntent atk) {
                 int dmg = GetAttackDamage(atk, enemy, state);
-                string txt = atk.Repeats > 1 ? $"⚔{dmg}×{atk.Repeats}" : $"⚔{dmg}";
-                koParts.Add(txt);
-                enParts.Add(txt);
+                string txt = atk.Repeats > 1 ? $"{dmg}×{atk.Repeats}" : $"{dmg}";
+                koParts.Add("공격 " + txt);
+                enParts.Add("Atk " + txt);
             } else {
                 var (k, e) = IntentLabel(intent.IntentType, intent is StatusIntent si ? si.CardCount : (int?)null);
                 koParts.Add(k);
                 enParts.Add(e);
             }
         }
-        var details = ResolveMoveDetails(move);
+        var details = FormatEffectDetails(ResolveMoveEffects(move, state));
         string detailSuffix = details.Length > 0 ? $" ({string.Join(", ", details)})" : "";
         string ko = (koParts.Count > 0 ? string.Join(" + ", koParts) : "?") + detailSuffix;
         string en = (enParts.Count > 0 ? string.Join(" + ", enParts) : "?") + detailSuffix;
@@ -567,21 +715,21 @@ internal static class MonsterPatternReader {
         foreach (var intent in move.Intents) {
             if (intent is AttackIntent atk) {
                 int dmg = GetAttackDamage(atk, enemy, state);
-                parts.Add(atk.Repeats > 1 ? $"⚔{dmg}×{atk.Repeats}" : $"⚔{dmg}");
+                parts.Add(atk.Repeats > 1 ? $"{dmg}×{atk.Repeats}" : $"{dmg}");
             } else {
                 parts.Add(intent.IntentType switch {
-                    IntentType.Defend => "🛡",
-                    IntentType.Buff => "✦",
-                    IntentType.Debuff => "☠",
-                    IntentType.DebuffStrong => "☠!",
-                    IntentType.CardDebuff => "☠🃏",
-                    IntentType.StatusCard => "🃏",
-                    IntentType.Heal => "✚",
-                    IntentType.Summon => "👥",
-                    IntentType.Sleep => "💤",
-                    IntentType.Stun => "💫",
-                    IntentType.Escape => "🏃",
-                    IntentType.DeathBlow => "💀",
+                    IntentType.Defend => "Def",
+                    IntentType.Buff => "Buff",
+                    IntentType.Debuff => "Debuff",
+                    IntentType.DebuffStrong => "Debuff!",
+                    IntentType.CardDebuff => "CardDebuff",
+                    IntentType.StatusCard => "Status",
+                    IntentType.Heal => "Heal",
+                    IntentType.Summon => "Summon",
+                    IntentType.Sleep => "Sleep",
+                    IntentType.Stun => "Stun",
+                    IntentType.Escape => "Escape",
+                    IntentType.DeathBlow => "Fatal",
                     _ => "?"
                 });
             }
@@ -590,20 +738,20 @@ internal static class MonsterPatternReader {
     }
 
     internal static (string Ko, string En) IntentLabel(IntentType type, int? count = null) => type switch {
-        IntentType.Attack => ("⚔공격", "⚔Attack"),
-        IntentType.Defend => ("🛡방어", "🛡Defend"),
-        IntentType.Buff => ("✦버프", "✦Buff"),
-        IntentType.Debuff => ("☠디버프", "☠Debuff"),
-        IntentType.DebuffStrong => ("☠강한 디버프", "☠Strong Debuff"),
-        IntentType.CardDebuff => ("☠카드 디버프", "☠Card Debuff"),
-        IntentType.StatusCard => count > 0 ? ($"🃏상태이상×{count}", $"🃏Status×{count}") : ("🃏상태이상", "🃏Status"),
-        IntentType.Heal => ("✚회복", "✚Heal"),
-        IntentType.Summon => ("👥소환", "👥Summon"),
-        IntentType.Sleep => ("💤수면", "💤Sleep"),
-        IntentType.Stun => ("💫기절", "💫Stun"),
-        IntentType.Escape => ("🏃도주", "🏃Escape"),
-        IntentType.DeathBlow => ("💀즉사기", "💀Death Blow"),
-        _ => ("?미상", "?Unknown")
+        IntentType.Attack => ("공격", "Attack"),
+        IntentType.Defend => ("방어", "Defend"),
+        IntentType.Buff => ("강화", "Buff"),
+        IntentType.Debuff => ("약화", "Debuff"),
+        IntentType.DebuffStrong => ("강한 약화", "Strong Debuff"),
+        IntentType.CardDebuff => ("카드 약화", "Card Debuff"),
+        IntentType.StatusCard => count > 0 ? ($"상태이상 ×{count}", $"Status ×{count}") : ("상태이상", "Status"),
+        IntentType.Heal => ("회복", "Heal"),
+        IntentType.Summon => ("소환", "Summon"),
+        IntentType.Sleep => ("수면", "Sleep"),
+        IntentType.Stun => ("기절", "Stun"),
+        IntentType.Escape => ("도주", "Escape"),
+        IntentType.DeathBlow => ("즉사기", "Death Blow"),
+        _ => ("미상", "Unknown")
     };
 
     private static (string? Ko, string? En) FormatRepeatRule(MoveRepeatType repeat, int maxTimes, int cooldown) {
@@ -664,33 +812,133 @@ internal static class MonsterPatternReader {
     }
 
     // -----------------------------------------------------------------------
-    // Lightweight IL scanner for PowerCmd.Apply<T> / CardPileCmd.AddToCombatAndPreview<T>
+    // Extended IL scanner for PowerCmd.Apply, CardPileCmd, CreatureCmd.GainBlock/Heal/Add
     // -----------------------------------------------------------------------
 
-    private static string[] ResolveMoveDetails(MoveState move) {
-        if (!move.Intents.Any(i => i.IntentType is IntentType.Buff or IntentType.Debuff or IntentType.DebuffStrong or IntentType.CardDebuff or IntentType.StatusCard))
-            return Array.Empty<string>();
+    private static string[] FormatEffectDetails(EnemyMoveEffect[] effects) {
+        if (effects.Length == 0) return Array.Empty<string>();
+        var list = new List<string>(effects.Length);
+        foreach (var e in effects) {
+            if (e.Kind == "card")
+                list.Add(e.Amount > 1 ? $"{e.NameKo}×{e.Amount}" : e.NameKo);
+            else if (e.Amount is int amt && amt != 0)
+                list.Add($"{e.NameKo} {amt}");
+            else
+                list.Add(e.NameKo);
+        }
+        return list.Distinct().Take(6).ToArray();
+    }
+
+    private static EnemyMoveEffect[] ResolveMoveEffects(MoveState move, ICombatState state) {
+        bool interesting = move.Intents.Any(i => i.IntentType is
+            IntentType.Buff or IntentType.Debuff or IntentType.DebuffStrong or IntentType.CardDebuff
+            or IntentType.StatusCard or IntentType.Defend or IntentType.Heal or IntentType.Summon);
+        if (!interesting) return Array.Empty<EnemyMoveEffect>();
         try {
             var raw = IlDetailCache.GetValue(move, ScanMoveIl);
-            if (raw.Count == 0) return Array.Empty<string>();
-            var names = new List<string>(raw.Count);
+            if (raw.Count == 0) return Array.Empty<EnemyMoveEffect>();
+            var effects = new List<EnemyMoveEffect>(raw.Count);
+            var seen = new HashSet<string>(StringComparer.Ordinal);
             int? statusCount = move.Intents.OfType<StatusIntent>().FirstOrDefault()?.CardCount;
+            bool isMulti = state.Players.Count > 1;
             foreach (var item in raw) {
-                if (item.IsCard) {
-                    var card = ModelDb.GetByIdOrNull<CardModel>(ModelDb.GetId(item.ModelType));
-                    string title = !string.IsNullOrEmpty(card?.Title) ? card.Title : item.ModelType.Name;
-                    names.Add(statusCount > 1 ? $"{title}×{statusCount}" : title);
-                } else {
-                    var power = ModelDb.GetByIdOrNull<PowerModel>(ModelDb.GetId(item.ModelType));
-                    string title = power?.Title?.GetFormattedText() ?? item.ModelType.Name;
-                    names.Add(item.Amount is int amt && amt != 0 ? $"{title} {amt}" : title);
+                switch (item.Kind) {
+                    case RawDetailKind.Power when item.ModelType != null: {
+                        var power = ModelDb.GetByIdOrNull<PowerModel>(ModelDb.GetId(item.ModelType));
+                        string id = power?.Id.Entry ?? item.ModelType.Name;
+                        string name = RunReader.Text(() => power?.Title?.GetFormattedText() ?? "", item.ModelType.Name);
+                        if (string.IsNullOrEmpty(name)) name = item.ModelType.Name;
+                        Texture2D? icon = null;
+                        try { icon = power?.Icon; } catch (Exception) { }
+                        var pType = PowerType.None;
+                        try { pType = power?.Type ?? PowerType.None; } catch (Exception) { }
+                        string kind = pType == PowerType.Debuff ? "debuff" : "buff";
+                        int? amt = item.Amount;
+                        var (tKo, tEn) = ResolveTargetLabels(item.Target, kind == "debuff", isMulti);
+                        string rich = power != null ? RunReader.PowerRawDescription(power, amt) : "";
+                        string plain = HudStyle.GameText(rich);
+                        string dedupe = $"P:{id}:{amt}:{tEn}";
+                        if (seen.Add(dedupe))
+                            effects.Add(new EnemyMoveEffect(kind, id, icon, name, name, amt, tKo, tEn, rich, plain));
+                        break;
+                    }
+                    case RawDetailKind.Card when item.ModelType != null: {
+                        var card = ModelDb.GetByIdOrNull<CardModel>(ModelDb.GetId(item.ModelType));
+                        string id = card?.Id.Entry ?? item.ModelType.Name;
+                        string name = !string.IsNullOrEmpty(card?.Title) ? card.Title : item.ModelType.Name;
+                        Texture2D? icon = null;
+                        try { icon = card?.Portrait; } catch (Exception) { }
+                        icon ??= HudIcons.CardIcon;
+                        int? cnt = item.Amount ?? statusCount;
+                        string pileKo = item.DestPile switch {
+                            PileType.Draw => "뽑을 더미",
+                            PileType.Hand => "손패",
+                            PileType.Deck => "덱",
+                            _ => "버린 더미"
+                        };
+                        string pileEn = item.DestPile switch {
+                            PileType.Draw => "Draw",
+                            PileType.Hand => "Hand",
+                            PileType.Deck => "Deck",
+                            _ => "Discard"
+                        };
+                        string rich = card != null ? RunReader.Text(() => card.GetDescriptionForPile(PileType.Discard, null), "") : "";
+                        string plain = HudStyle.GameText(rich);
+                        string dedupe = $"C:{id}:{cnt}:{pileEn}";
+                        if (seen.Add(dedupe))
+                            effects.Add(new EnemyMoveEffect("card", id, icon, name, name, cnt, pileKo, pileEn, rich, plain));
+                        break;
+                    }
+                    case RawDetailKind.Block: {
+                        int? amt = item.Amount;
+                        var (tKo, tEn) = ResolveTargetLabels(item.Target, false, isMulti);
+                        string desc = amt is int b && b > 0
+                            ? $"[blue]{b}[/blue] 방어도를 얻습니다."
+                            : "방어도를 얻습니다.";
+                        string dedupe = $"B:{amt}:{tEn}";
+                        if (seen.Add(dedupe))
+                            effects.Add(new EnemyMoveEffect("block", "BLOCK", HudIcons.Block, "방어도", "Block", amt, tKo, tEn, desc, HudStyle.GameText(desc)));
+                        break;
+                    }
+                    case RawDetailKind.Heal: {
+                        int? amt = item.Amount;
+                        var (tKo, tEn) = ResolveTargetLabels(item.Target, false, isMulti);
+                        string desc = amt is int h && h > 0
+                            ? $"체력을 [green]{h}[/green] 회복합니다."
+                            : "체력을 회복합니다.";
+                        string dedupe = $"H:{amt}:{tEn}";
+                        if (seen.Add(dedupe))
+                            effects.Add(new EnemyMoveEffect("heal", "HEAL", HudIcons.Intent(IntentType.Heal), "체력 회복", "Heal", amt, tKo, tEn, desc, HudStyle.GameText(desc)));
+                        break;
+                    }
+                    case RawDetailKind.Summon when item.ModelType != null: {
+                        var mModel = ModelDb.GetByIdOrNull<MonsterModel>(ModelDb.GetId(item.ModelType));
+                        string id = mModel?.Id.Entry ?? item.ModelType.Name;
+                        string name = RunReader.Text(() => mModel?.Title?.GetFormattedText() ?? "", item.ModelType.Name);
+                        if (string.IsNullOrEmpty(name)) name = item.ModelType.Name;
+                        string desc = $"[gold]{name}[/gold] 소환";
+                        string dedupe = $"S:{id}";
+                        if (seen.Add(dedupe))
+                            effects.Add(new EnemyMoveEffect("summon", id, HudIcons.Intent(IntentType.Summon), name, name, item.Amount, "소환", "Summon", desc, HudStyle.GameText(desc)));
+                        break;
+                    }
                 }
             }
-            return names.Distinct().Take(3).ToArray();
+            return effects.ToArray();
         } catch (Exception) {
-            return Array.Empty<string>();
+            return Array.Empty<EnemyMoveEffect>();
         }
     }
+
+    private static (string Ko, string En) ResolveTargetLabels(RawTargetHint hint, bool isDebuff, bool isMultiplayer) => hint switch {
+        RawTargetHint.Self => ("자신", "Self"),
+        RawTargetHint.AllEnemies => ("적 전체", "All enemies"),
+        RawTargetHint.AllPlayers => isMultiplayer ? ("아군 전원", "All players") : ("플레이어", "Player"),
+        RawTargetHint.Player => isMultiplayer ? ("아군 대상", "Player") : ("플레이어", "Player"),
+        _ => isDebuff
+            ? (isMultiplayer ? ("아군 전원", "Players") : ("플레이어", "Player"))
+            : ("자신", "Self")
+    };
 
     private static List<RawMoveDetail> ScanMoveIl(MoveState move) {
         var result = new List<RawMoveDetail>();
@@ -738,15 +986,84 @@ internal static class MonsterPatternReader {
                 if (powerType != null) {
                     var pm = ModelDb.GetByIdOrNull<PowerModel>(ModelDb.GetId(powerType));
                     int? amt = pm?.StackType == PowerStackType.Counter ? ScanDecimalAmountBefore(instrs, i, target) : null;
-                    dest.Add(new RawMoveDetail(false, powerType, amt));
+                    var hint = InferTargetHintBefore(instrs, i);
+                    dest.Add(new RawMoveDetail(RawDetailKind.Power, powerType, amt, hint));
                 }
                 continue;
             }
-            if (owner == "MegaCrit.Sts2.Core.Commands.CardPileCmd" && called.Name == "AddToCombatAndPreview" && called.IsGenericMethod) {
+            if (owner == "MegaCrit.Sts2.Core.Commands.CardPileCmd"
+                && called.Name is "AddToCombatAndPreview" or "AddGeneratedCardToCombat" or "AddGeneratedCardsToCombat" or "AddCurseToDeck" or "AddCursesToDeck"
+                && called.IsGenericMethod) {
                 var args = called.GetGenericArguments();
-                if (args.Length > 0) dest.Add(new RawMoveDetail(true, args[0], null));
+                if (args.Length > 0) {
+                    var pile = called.Name.Contains("Deck", StringComparison.Ordinal) ? PileType.Deck : InferPileTypeBefore(instrs, i);
+                    int? cnt = ScanSimpleCountBefore(instrs, i, target);
+                    dest.Add(new RawMoveDetail(RawDetailKind.Card, args[0], cnt, RawTargetHint.AllPlayers, pile));
+                }
+                continue;
+            }
+            if (owner == "MegaCrit.Sts2.Core.Commands.CreatureCmd") {
+                if (called.Name == "GainBlock") {
+                    int? amt = ScanDecimalAmountBefore(instrs, i, target);
+                    var hint = InferTargetHintBefore(instrs, i);
+                    dest.Add(new RawMoveDetail(RawDetailKind.Block, null, amt, hint == RawTargetHint.Auto ? RawTargetHint.Self : hint));
+                } else if (called.Name == "Heal") {
+                    int? amt = ScanDecimalAmountBefore(instrs, i, target);
+                    var hint = InferTargetHintBefore(instrs, i);
+                    dest.Add(new RawMoveDetail(RawDetailKind.Heal, null, amt, hint == RawTargetHint.Auto ? RawTargetHint.Self : hint));
+                } else if (called.Name == "Add" && called.IsGenericMethod) {
+                    var args = called.GetGenericArguments();
+                    if (args.Length > 0) dest.Add(new RawMoveDetail(RawDetailKind.Summon, args[0], null, RawTargetHint.Self));
+                }
             }
         }
+    }
+
+    private static RawTargetHint InferTargetHintBefore(List<IlInstr> instrs, int callIdx) {
+        int start = Math.Max(0, callIdx - 28);
+        bool sawCreature = false;
+        bool sawPlayers = false;
+        bool sawAllEnemies = false;
+        for (int i = callIdx - 1; i >= start; i--) {
+            if (instrs[i].Operand is MethodInfo mi) {
+                string n = mi.Name;
+                if (n.Contains("HittableEnemies", StringComparison.Ordinal) || n.Contains("Enemies", StringComparison.Ordinal) || n.Contains("Teammates", StringComparison.Ordinal))
+                    sawAllEnemies = true;
+                else if (n.Contains("PlayerCreatures", StringComparison.Ordinal) || n.Contains("Players", StringComparison.Ordinal))
+                    sawPlayers = true;
+                else if (n == "get_Creature")
+                    sawCreature = true;
+            } else if (instrs[i].Operand is FieldInfo fi) {
+                string fn = fi.Name;
+                if (fn.Contains("targets", StringComparison.OrdinalIgnoreCase))
+                    sawPlayers = true;
+            }
+        }
+        if (sawAllEnemies) return RawTargetHint.AllEnemies;
+        if (sawPlayers) return RawTargetHint.AllPlayers;
+        if (sawCreature) return RawTargetHint.Self;
+        return RawTargetHint.Auto;
+    }
+
+    private static PileType InferPileTypeBefore(List<IlInstr> instrs, int callIdx) {
+        int start = Math.Max(0, callIdx - 16);
+        for (int i = callIdx - 1; i >= start; i--) {
+            if (TryGetConstInt(instrs[i], out int val) && val is >= 1 and <= 5) {
+                var pt = (PileType)val;
+                if (pt is PileType.Draw or PileType.Hand or PileType.Discard or PileType.Deck)
+                    return pt;
+            }
+        }
+        return PileType.Discard;
+    }
+
+    private static int? ScanSimpleCountBefore(List<IlInstr> instrs, int callIdx, object? target) {
+        int start = Math.Max(0, callIdx - 12);
+        for (int i = callIdx - 1; i >= start; i--) {
+            if (TryEvalSimpleInt(instrs, i, target, out int v) && v is >= 1 and <= 10)
+                return v;
+        }
+        return null;
     }
 
     private static int? ScanDecimalAmountBefore(List<IlInstr> instrs, int callIdx, object? target) {
@@ -933,7 +1250,7 @@ internal static class MonsterPatternReader {
     private static string FormatMoveEntry(EnemyMoveSummary m, bool ko) {
         string head;
         if (m.Damage.HasValue) {
-            string dmg = m.Hits > 1 ? $"⚔{m.Damage.Value}×{m.Hits}" : $"⚔{m.Damage.Value}";
+            string dmg = m.Hits > 1 ? $"{(ko ? "공격 " : "Atk ")}{m.Damage.Value}×{m.Hits}" : $"{(ko ? "공격 " : "Atk ")}{m.Damage.Value}";
             // Check if there are additional non-attack intents combined
             var extraKinds = m.Kind.Split(" + ", StringSplitOptions.RemoveEmptyEntries)
                 .Where(k => !k.Equals("Attack", StringComparison.OrdinalIgnoreCase))

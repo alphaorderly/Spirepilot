@@ -14,7 +14,7 @@ internal sealed class HudMarks {
         string? Row = null, string? Tier = null, string? HoverTitle = null, string? HoverBody = null, string? OptionKey = null);
     internal sealed record HoveredOption(Control Anchor, string Title, string Badge, string Body, Color Accent, string? OptionKey);
 
-    private sealed record PillToken(string Text, Color Color, bool Bold, bool IsTier);
+    private sealed record PillToken(string Text, Color Color, bool Bold, bool IsTier, bool IsStarIcon = false);
     private sealed record PillLayout(PillToken[] Tokens, float[] Widths, Vector2 Size);
     private sealed record PlacedBadge(Mark Mark, Rect2 Hit, Rect2 Rect, PillLayout Pill, bool Beside);
 
@@ -33,6 +33,8 @@ internal sealed class HudMarks {
     private Control? allyHighlightNode;
     private string allyHighlightName = "";
     private Rect2? allyHighlight;
+    private Control? enemyHighlightNode;
+    private Rect2? enemyHighlight;
     private readonly List<(Vector2 From, Vector2 To, float Width, bool Dashed)> lines = new();
     private readonly List<(Vector2 Center, float Radius)> waypoints = new();
     private List<Mark> marks = new();
@@ -109,6 +111,12 @@ internal sealed class HudMarks {
         if (ReferenceEquals(allyHighlightNode, node) && allyHighlightName == name) return;
         allyHighlightNode = node;
         allyHighlightName = name;
+        dirty = true;
+    }
+
+    public void SetEnemyHighlight(Control? node) {
+        if (ReferenceEquals(enemyHighlightNode, node)) return;
+        enemyHighlightNode = node;
         dirty = true;
     }
 
@@ -201,6 +209,7 @@ internal sealed class HudMarks {
             hash.Add(IsDraggingCard());
             AddRect(ref hash, Bounds(allyHighlightNode));
             hash.Add(allyHighlightName);
+            AddRect(ref hash, Bounds(enemyHighlightNode));
         }
         if (!details || screen == "combat") {
             foreach (var mark in marks) AddRect(ref hash, Bounds(mark.Node));
@@ -244,7 +253,7 @@ internal sealed class HudMarks {
     public void Layout(Rect2 panel, Rect2 drawer, bool details) {
         if (marks.Count == 0 && route == null && badges.Count == 0 && combatCards.Count == 0 && enemyThreatBadges.Count == 0
             && combatTarget == null && combatFocus == null && combatArc == null && previewTarget == null && previewArc == null && guardEndTurn == null
-            && allyHighlight == null && allyHighlightNode == null
+            && allyHighlight == null && allyHighlightNode == null && enemyHighlight == null && enemyHighlightNode == null
             && lines.Count == 0 && waypoints.Count == 0 && ring == null) {
             ListRows = "";
             dirty = false;
@@ -255,7 +264,7 @@ internal sealed class HudMarks {
         lastLayoutHash = layoutHash;
         dirty = false;
         badges.Clear(); combatCards.Clear(); enemyThreatBadges.Clear(); protectedRects.Clear(); combatTarget = null; combatFocus = null; combatArc = null;
-        previewTarget = null; previewArc = null; guardEndTurn = null; allyHighlight = null;
+        previewTarget = null; previewArc = null; guardEndTurn = null; allyHighlight = null; enemyHighlight = null;
         lines.Clear(); waypoints.Clear(); ring = null;
         var unplaced = new List<string>();
         float topClip = screen is "map" or "shop" ? mapTopY : 0f;
@@ -416,9 +425,14 @@ internal sealed class HudMarks {
         float totalW = padX;
         for (int i = 0; i < tokens.Length; i++) {
             var tok = tokens[i];
-            var font = tok.Bold ? HudStyle.Bold : HudStyle.Regular;
-            float w = font.GetStringSize(tok.Text, HorizontalAlignment.Left, -1, sizePx).X;
-            if (tok.IsTier) w += tierPad;
+            float w;
+            if (tok.IsStarIcon) {
+                w = sizePx + 2f;
+            } else {
+                var font = tok.Bold ? HudStyle.Bold : HudStyle.Regular;
+                w = font.GetStringSize(tok.Text, HorizontalAlignment.Left, -1, sizePx).X;
+                if (tok.IsTier) w += tierPad;
+            }
             widths[i] = w;
             totalW += w + (i > 0 ? tokenGap : 0f);
         }
@@ -435,7 +449,7 @@ internal sealed class HudMarks {
         var parts = raw.Split(" · ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         bool hasBundlePrefix = parts.Length > 0 && parts[0] is "세트" or "Bundle";
         if (mark.Selected && !hasBundlePrefix)
-            tokens.Add(new PillToken("★", HudStyle.Gold.Lightened(.15f), true, false));
+            tokens.Add(new PillToken("", HudStyle.Gold.Lightened(.15f), true, false, IsStarIcon: true));
 
         int start = 0;
         if (hasBundlePrefix) {
@@ -566,6 +580,8 @@ internal sealed class HudMarks {
         }
         if (allyHighlightNode != null && Bounds(allyHighlightNode) is Rect2 ah && ah.Intersects(area))
             allyHighlight = ah;
+        if (enemyHighlightNode != null && Bounds(enemyHighlightNode) is Rect2 eh && eh.Intersects(area))
+            enemyHighlight = eh;
     }
 
     private void DrawCornerBrackets(Rect2 bounds, Color color, float grow = 6f) {
@@ -656,6 +672,11 @@ internal sealed class HudMarks {
             }
         }
 
+        if (enemyHighlight is Rect2 eh) {
+            var gold = HudStyle.Gold.Lightened(.18f);
+            DrawCornerBrackets(eh, gold, 8f);
+        }
+
         if (previewTarget is Rect2 pt) {
             var cyan = HudStyle.Skill.Lightened(.18f);
             DrawCornerBrackets(pt, cyan, 6f);
@@ -712,6 +733,8 @@ internal sealed class HudMarks {
             }
         }
 
+        // Pre-layout hand role pills with horizontal collision avoidance so 8-10 card hands stay legible
+        var rolePills = new List<(Rect2 Card, string Label, bool Active, string Kind, bool Potion, Rect2 PillRect, Color Fill, Color Rim, Color Ink, int TextSize, float LineH, float Ascent, bool HasStar)>();
         foreach (var (card, label, active, kind) in combatCards) {
             bool endTurn = kind == "END_TURN";
             bool potion = kind == "POTION" || card.Position.Y < 96f;
@@ -727,8 +750,7 @@ internal sealed class HudMarks {
                     new Color(HudStyle.Gold.R, HudStyle.Gold.G, HudStyle.Gold.B, 0.85f), 3f, true);
             }
 
-            // Role pill badge for Layer 2 card guides (e.g. "★ 선행", "핵심", "방어", "마무리", "보류")
-            if (label.Length > 2 && !endTurn) {
+            if (label.Length > 1 && !endTurn && !int.TryParse(label, out _)) {
                 bool isHold = kind == "ROLE_HOLD";
                 bool isDefend = kind == "ROLE_DEFEND";
                 bool isOpener = kind == "ROLE_OPENER";
@@ -739,9 +761,9 @@ internal sealed class HudMarks {
                     : isFinisher ? HudStyle.Danger.Lightened(.22f)
                     : isHold ? HudStyle.StsRim.Darkened(.2f)
                     : new Color(HudStyle.Gold.R, HudStyle.Gold.G, HudStyle.Gold.B, 0.68f);
-                Color fill = active ? new Color("#2b2114f0")
+                Color fill = active ? new Color("#2b2114f2")
                     : isHold ? new Color("#101a21cc")
-                    : new Color("#14222be4");
+                    : new Color("#14222be8");
                 Color ink = active ? HudStyle.Gold.Lightened(.22f)
                     : isHold ? HudStyle.Muted
                     : isOpener ? HudStyle.Skill.Lightened(.25f)
@@ -753,35 +775,15 @@ internal sealed class HudMarks {
                 var textDim = HudStyle.Bold.GetStringSize(label, HorizontalAlignment.Left, -1, textSize);
                 float lineH = HudStyle.Bold.GetHeight(textSize);
                 float ascent = HudStyle.Bold.GetAscent(textSize);
-                float pillW = MathF.Ceiling(textDim.X + 16f);
+                bool hasStar = active && HudIcons.PickStar != null;
+                float starW = hasStar ? textSize + 4f : 0f;
+                float pillW = MathF.Ceiling(textDim.X + starW + 16f);
                 float pillH = MathF.Ceiling(lineH + 7f);
                 float py = potion
                     ? card.End.Y + 10f
                     : Math.Max(8f, card.Position.Y - (active ? 64f : 56f) - pillH * 0.5f);
                 var pillRect = new Rect2(cx - pillW * 0.5f, py, pillW, pillH);
-
-                if (active) {
-                    var tri = potion
-                        ? new[] {
-                            new Vector2(cx - 5f, pillRect.Position.Y),
-                            new Vector2(cx + 5f, pillRect.Position.Y),
-                            new Vector2(cx, pillRect.Position.Y - 7f)
-                        }
-                        : new[] {
-                            new Vector2(cx - 5f, pillRect.End.Y),
-                            new Vector2(cx + 5f, pillRect.End.Y),
-                            new Vector2(cx, pillRect.End.Y + 7f)
-                        };
-                    layer.DrawColoredPolygon(tri, rim);
-                }
-
-                layer.DrawRect(pillRect.Grow(1.5f), new Color(0f, 0f, 0f, 0.68f));
-                layer.DrawRect(pillRect, fill);
-                layer.DrawRect(pillRect, rim, false, active ? 2f : 1.3f);
-                float baseY = pillRect.Position.Y + (pillH - lineH) * 0.5f + ascent;
-                var pos = new Vector2(pillRect.Position.X + 8f, baseY);
-                layer.DrawString(HudStyle.Bold, pos + new Vector2(1, 1), label, HorizontalAlignment.Left, -1, textSize, new Color(0, 0, 0, 0.82f));
-                layer.DrawString(HudStyle.Bold, pos, label, HorizontalAlignment.Left, -1, textSize, ink);
+                rolePills.Add((card, label, active, kind, potion, pillRect, fill, rim, ink, textSize, lineH, ascent, hasStar));
                 continue;
             }
 
@@ -824,6 +826,46 @@ internal sealed class HudMarks {
             var cBaseline = center + new Vector2(-cTextDim.X * 0.5f, cTextDim.Y * 0.28f);
             layer.DrawString(HudStyle.Bold, cBaseline + new Vector2(1, 1), label, HorizontalAlignment.Left, -1, cTextSize, new Color(0, 0, 0, 0.8f));
             layer.DrawString(HudStyle.Bold, cBaseline, label, HorizontalAlignment.Left, -1, cTextSize, cInk);
+        }
+
+        // Resolve horizontal overlaps between adjacent hand role pills
+        rolePills.Sort((a, b) => a.PillRect.Position.X.CompareTo(b.PillRect.Position.X));
+        for (int pass = 0; pass < 3; pass++) {
+            for (int i = 1; i < rolePills.Count; i++) {
+                var prev = rolePills[i - 1];
+                var cur = rolePills[i];
+                if (prev.Potion != cur.Potion || Math.Abs(prev.PillRect.Position.Y - cur.PillRect.Position.Y) > 22f) continue;
+                float overlap = prev.PillRect.End.X + 4f - cur.PillRect.Position.X;
+                if (overlap > 0f) {
+                    float shift = overlap * 0.5f;
+                    rolePills[i - 1] = prev with { PillRect = new Rect2(prev.PillRect.Position.X - shift, prev.PillRect.Position.Y, prev.PillRect.Size.X, prev.PillRect.Size.Y) };
+                    rolePills[i] = cur with { PillRect = new Rect2(cur.PillRect.Position.X + shift, cur.PillRect.Position.Y, cur.PillRect.Size.X, cur.PillRect.Size.Y) };
+                }
+            }
+        }
+        foreach (var rp in rolePills) {
+            float cx = rp.Card.GetCenter().X;
+            var pillRect = rp.PillRect;
+            if (rp.Active) {
+                float triX = Math.Clamp(cx, pillRect.Position.X + 10f, pillRect.End.X - 10f);
+                var tri = rp.Potion
+                    ? new[] { new Vector2(triX - 5f, pillRect.Position.Y), new Vector2(triX + 5f, pillRect.Position.Y), new Vector2(triX, pillRect.Position.Y - 7f) }
+                    : new[] { new Vector2(triX - 5f, pillRect.End.Y), new Vector2(triX + 5f, pillRect.End.Y), new Vector2(triX, pillRect.End.Y + 7f) };
+                layer.DrawColoredPolygon(tri, rp.Rim);
+            }
+            var boxStyle = HudStyle.StsCard(rp.Fill, rp.Rim, 0, 0, 5, rp.Active ? 2 : 1);
+            layer.DrawStyleBox(boxStyle, pillRect);
+            float tx = pillRect.Position.X + 8f;
+            if (rp.HasStar && HudIcons.PickStar is { } starTex) {
+                float isz = rp.TextSize;
+                float iy = pillRect.Position.Y + (pillRect.Size.Y - isz) * 0.5f;
+                layer.DrawTextureRect(starTex, new Rect2(tx, iy, isz, isz), false);
+                tx += isz + 4f;
+            }
+            float baseY = pillRect.Position.Y + (pillRect.Size.Y - rp.LineH) * 0.5f + rp.Ascent;
+            var pos = new Vector2(tx, baseY);
+            layer.DrawString(HudStyle.Bold, pos + new Vector2(1, 1), rp.Label, HorizontalAlignment.Left, -1, rp.TextSize, new Color(0, 0, 0, 0.82f));
+            layer.DrawString(HudStyle.Bold, pos, rp.Label, HorizontalAlignment.Left, -1, rp.TextSize, rp.Ink);
         }
     }
 
@@ -913,7 +955,11 @@ internal sealed class HudMarks {
                 var tok = b.Pill.Tokens[i];
                 float w = b.Pill.Widths[i];
                 var font = tok.Bold ? HudStyle.Bold : HudStyle.Regular;
-                if (tok.IsTier) {
+                if (tok.IsStarIcon && HudIcons.PickStar is { } starTex) {
+                    float isz = sizePx + 1f;
+                    float iy = b.Rect.Position.Y + (b.Rect.Size.Y - isz) * 0.5f;
+                    layer.DrawTextureRect(starTex, new Rect2(x, iy, isz, isz), false);
+                } else if (tok.IsTier) {
                     var tagRect = new Rect2(x, b.Rect.Position.Y + 3f, w, b.Rect.Size.Y - 6f);
                     var tagFill = new Color(tok.Color.R, tok.Color.G, tok.Color.B, 0.22f);
                     layer.DrawRect(tagRect, tagFill);

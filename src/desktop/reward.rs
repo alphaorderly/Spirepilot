@@ -1,5 +1,6 @@
 use super::{
     art_cache::{art_key, option_key, ArtCache},
+    icons::{self, UiIcon},
     style_kit::{
         bevel_box, format_pct, ui_bar_note, ui_cost_emblem, ui_divider, ui_stat_bar, wr_color,
         FrameTone,
@@ -11,8 +12,8 @@ use super::{
 };
 use crate::coach::{plain, Advice, OptionInsight};
 use eframe::egui::{
-    self, pos2, vec2, Align, Align2, Color32, Layout, Margin, Rect, RichText, Sense,
-    Stroke, TextureHandle, Ui,
+    self, pos2, vec2, Align, Color32, Layout, Margin, Rect, RichText, Sense, Stroke,
+    TextureHandle, Ui,
 };
 use serde_json::Value;
 
@@ -53,13 +54,13 @@ fn portrait(ui: &mut Ui, texture: Option<&TextureHandle>, tone: FrameTone, size:
         let scale = (size.x / source.x).max(size.y / source.y);
         let uv = Rect::from_center_size(pos2(0.5, 0.5), size / (source * scale));
         p.image(texture.id(), rect.shrink(1.5), uv, Color32::WHITE);
-    } else {
-        p.text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            "◆",
-            bold_font(18.0),
-            DIM,
+    } else if let Some(diamond) = icons::texture(ui.ctx(), UiIcon::StatusDiamond) {
+        let icon_rect = Rect::from_center_size(rect.center(), vec2(20.0, 20.0));
+        p.image(
+            diamond.id(),
+            icon_rect,
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            Color32::from_rgba_unmultiplied(200, 210, 220, 160),
         );
     }
     p.rect_stroke(
@@ -194,16 +195,22 @@ impl Offer<'_> {
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let toggle_label = if expanded {
-                    tr(en, "접기 ▲", "Hide ▲")
+                let chevron = if expanded {
+                    UiIcon::ChevronUp
                 } else {
-                    tr(en, "상세 ▼", "Details ▼")
+                    UiIcon::ChevronDown
+                };
+                let toggle_label = if expanded {
+                    tr(en, "접기", "Hide")
+                } else {
+                    tr(en, "상세", "Details")
                 };
                 let color = if self.recommended || expanded {
                     GOLD
                 } else {
                     MUTED
                 };
+                icons::show_tinted(ui, chevron, 12.0, color);
                 let resp = ui.add(
                     egui::Button::new(RichText::new(toggle_label).font(bold_font(12.5)).color(color))
                         .frame(false),
@@ -354,9 +361,9 @@ impl Offer<'_> {
         let skip = is_skip(self.option);
         let corner_tab = if self.recommended {
             Some(if skip {
-                tr(en, "★ 넘기기", "★ Skip")
+                tr(en, "#1 넘기기", "#1 SKIP")
             } else {
-                tr(en, "★ 추천", "★ Suggested")
+                tr(en, "#1 추천", "#1 PICK")
             })
         } else {
             None

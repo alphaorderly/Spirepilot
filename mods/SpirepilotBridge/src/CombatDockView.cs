@@ -61,20 +61,24 @@ internal sealed class CombatDockView : IDisposable {
     }
 
     // Compact 2-column Slay-the-Spire deck-tracker card cell with colored left accent, subtle right-side portrait art,
-    // circular cost badge, crisp card title, and right-aligned count.
+    // official energy/star cost icons, crisp card title, rarity indicator, and right-aligned count.
     private sealed class PileRow {
-        public readonly Control Box = new() { CustomMinimumSize = new Vector2(0, 24), SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, ClipContents = true, MouseFilter = Control.MouseFilterEnum.Stop };
+        public readonly Control Box = new() { CustomMinimumSize = new Vector2(0, 25), SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, ClipContents = true, MouseFilter = Control.MouseFilterEnum.Stop };
         public readonly TextureRect Art = new() {
             ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
             StretchMode = TextureRect.StretchModeEnum.KeepAspectCovered,
             MouseFilter = Control.MouseFilterEnum.Ignore,
-            Modulate = new Color(1f, 1f, 1f, 0.24f)
+            Modulate = new Color(1f, 1f, 1f, 0.26f)
         };
+        public readonly TextureRect CostIcon = HudIcons.MakeIcon(null, 14);
         public readonly Label Cost = HudStyle.OutlinedLabel(true, 2);
+        public readonly TextureRect StarIcon = HudIcons.MakeIcon(HudIcons.Star, 13);
+        public readonly Label StarCost = HudStyle.OutlinedLabel(true, 2);
         public readonly Label Title = HudStyle.OutlinedLabel(false, 2);
         public readonly Label Count = HudStyle.OutlinedLabel(true, 2);
         public readonly Control Overlay = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
         public Color Accent = HudStyle.Iron;
+        public Color RarityDot = Colors.Transparent;
         public bool Hovered;
         public CardModel? Card;
         public bool Ko;
@@ -91,7 +95,7 @@ internal sealed class CombatDockView : IDisposable {
             Art.OffsetLeft = Art.OffsetRight = Art.OffsetTop = Art.OffsetBottom = 0;
             Box.AddChild(Art);
 
-            // Layer 2: smooth fade over portrait left edge + 3px type color bar + crisp border
+            // Layer 2: smooth fade over portrait left edge + 3px type color bar + rarity accent + crisp border
             Overlay.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
             Overlay.Draw += () => {
                 var s = Overlay.Size;
@@ -103,6 +107,8 @@ internal sealed class CombatDockView : IDisposable {
                 var clear = new Color(bg.R, bg.G, bg.B, 0.06f);
                 Overlay.DrawPolygon(fadePts, new[] { solid, clear, clear, solid });
                 Overlay.DrawRect(new Rect2(0, 0, 3f, s.Y), Accent);
+                if (RarityDot.A > 0.05f)
+                    Overlay.DrawRect(new Rect2(s.X - 2.5f, 2f, 2f, s.Y - 4f), RarityDot);
                 Overlay.DrawRect(new Rect2(0.5f, 0.5f, s.X - 1f, s.Y - 1f), Hovered ? HudStyle.Gold : HudStyle.StsBorder, false, Hovered ? 1.5f : 1f);
             };
             Box.AddChild(Overlay);
@@ -111,15 +117,20 @@ internal sealed class CombatDockView : IDisposable {
             content.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
             content.OffsetLeft = 6; content.OffsetRight = -5;
             content.OffsetTop = 1; content.OffsetBottom = -1;
-            content.AddThemeConstantOverride("separation", 4);
+            content.AddThemeConstantOverride("separation", 3);
             Box.AddChild(content);
 
-            Cost.CustomMinimumSize = new Vector2(18, 17);
-            Cost.HorizontalAlignment = HorizontalAlignment.Center;
-            Cost.VerticalAlignment = VerticalAlignment.Center;
+            content.AddChild(CostIcon);
             Cost.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
-            Cost.AddThemeStyleboxOverride("normal", HudStyle.Chip(HudStyle.StsTealDeep, HudStyle.StsRim, 3, 0, 8, 1));
+            Cost.AddThemeColorOverride("font_color", HudStyle.Gold);
             content.AddChild(Cost);
+
+            StarIcon.Visible = false;
+            StarCost.Visible = false;
+            StarCost.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
+            StarCost.AddThemeColorOverride("font_color", HudStyle.Star);
+            content.AddChild(StarIcon);
+            content.AddChild(StarCost);
 
             // Full-width expanding title inside a 1-row HBoxContainer (ClipText without collapsing min-width!)
             Title.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
@@ -164,7 +175,7 @@ internal sealed class CombatDockView : IDisposable {
     }
 
     private readonly record struct PileEntry(
-        string Id, string Title, int Upgrade, string CostText, int EnergySort, int StarSort,
+        string Id, string Title, int Upgrade, string EnergyCost, string StarCost, int EnergySort, int StarSort,
         int Count, CardModel Sample);
 
     private sealed class PileTracker {
@@ -249,7 +260,8 @@ internal sealed class CombatDockView : IDisposable {
 
         private void UpdateToggleVisual(bool ko) {
             bool isDiscard = pileType == PileType.Discard;
-            ToggleBtn.Text = Collapsed ? "▸" : "▾";
+            ToggleBtn.Text = "";
+            HudIcons.SetButtonIcon(ToggleBtn, Collapsed ? HudIcons.ChevronRight : HudIcons.ChevronDown, 12);
             ToggleBtn.TooltipText = isDiscard
                 ? (Collapsed ? (ko ? "버린 카드 펼치기" : "Expand discard pile") : (ko ? "버린 카드 접기" : "Collapse discard pile"))
                 : (Collapsed ? (ko ? "뽑을 카드 펼치기" : "Expand draw pile") : (ko ? "뽑을 카드 접기" : "Collapse draw pile"));
@@ -275,11 +287,12 @@ internal sealed class CombatDockView : IDisposable {
         private void StyleRow(PileRow row) {
             int text = Math.Max(11, fontSize - 2);
             row.Cost.AddThemeFontSizeOverride("font_size", Math.Max(10, fontSize - 3));
+            row.StarCost.AddThemeFontSizeOverride("font_size", Math.Max(10, fontSize - 3));
             row.Title.AddThemeFontSizeOverride("font_size", text);
             row.Count.AddThemeFontSizeOverride("font_size", text);
         }
 
-        public void Sync(CardPile pile, bool ko) {
+        public void Sync(CardPile pile, bool ko, string? characterId = null) {
             latestPile = pile;
             lastKo = ko;
             UpdateToggleVisual(ko);
@@ -311,6 +324,7 @@ internal sealed class CombatDockView : IDisposable {
                     : (ko ? "남은 카드 없음" : "Draw pile empty"));
             }
 
+            var energyTex = HudIcons.Energy(characterId);
             for (int gIdx = 0; gIdx < Groups.Length; gIdx++) {
                 var group = Groups[gIdx];
                 var list = buckets[gIdx];
@@ -323,14 +337,14 @@ internal sealed class CombatDockView : IDisposable {
 
                 var entries = list
                     .GroupBy(c => {
-                        string cost = CardHoverPreview.FormatCardCost(c);
-                        return (c.Id.Entry, c.Title, c.CurrentUpgradeLevel, cost);
+                        var (ec, sc) = CardHoverPreview.FormatCardCostParts(c);
+                        return (c.Id.Entry, c.Title, c.CurrentUpgradeLevel, ec, sc);
                     })
                     .Select(g => {
                         var sample = g.First();
                         int eSort = sample.EnergyCost.CostsX ? 98 : sample.EnergyCost.GetWithModifiers(CostModifiers.All) is >= 0 and var v ? v : 99;
                         int sSort = sample.HasStarCostX ? 98 : Math.Max(0, sample.GetStarCostWithModifiers());
-                        return new PileEntry(g.Key.Entry, g.Key.Title, g.Key.CurrentUpgradeLevel, g.Key.cost, eSort, sSort, g.Count(), sample);
+                        return new PileEntry(g.Key.Entry, g.Key.Title, g.Key.CurrentUpgradeLevel, g.Key.ec, g.Key.sc, eSort, sSort, g.Count(), sample);
                     })
                     .OrderBy(e => e.EnergySort).ThenBy(e => e.StarSort).ThenBy(e => e.Title, StringComparer.CurrentCulture)
                     .ToArray();
@@ -348,16 +362,31 @@ internal sealed class CombatDockView : IDisposable {
                     var entry = entries[i];
                     row.Card = entry.Sample;
                     row.Ko = ko;
-                    if (row.Accent != groupColor) {
+                    Color rarityAccent = entry.Sample.Rarity switch {
+                        CardRarity.Rare or CardRarity.Ancient => HudStyle.Gold,
+                        CardRarity.Uncommon => HudStyle.Skill.Lightened(.15f),
+                        _ => Colors.Transparent
+                    };
+                    if (row.Accent != groupColor || row.RarityDot != rarityAccent) {
                         row.Accent = groupColor;
+                        row.RarityDot = rarityAccent;
                         row.Overlay.QueueRedraw();
                     }
                     Texture2D? art = null;
                     try { art = entry.Sample.Portrait; } catch (Exception) { }
                     if (row.Art.Texture != art) row.Art.Texture = art;
 
-                    HudStyle.SetText(row.Cost, entry.CostText);
-                    row.Cost.AddThemeColorOverride("font_color", entry.CostText.Contains('★') ? HudStyle.Star : HudStyle.Gold);
+                    bool hasEnergy = entry.EnergyCost.Length > 0;
+                    row.CostIcon.Visible = hasEnergy;
+                    if (hasEnergy && row.CostIcon.Texture != energyTex) row.CostIcon.Texture = energyTex;
+                    row.Cost.Visible = hasEnergy;
+                    if (hasEnergy) HudStyle.SetText(row.Cost, entry.EnergyCost);
+
+                    bool hasStar = entry.StarCost.Length > 0;
+                    row.StarIcon.Visible = hasStar;
+                    row.StarCost.Visible = hasStar;
+                    if (hasStar) HudStyle.SetText(row.StarCost, entry.StarCost);
+
                     HudStyle.SetText(row.Title, entry.Title);
                     row.Title.AddThemeColorOverride("font_color", entry.Upgrade > 0 ? HudStyle.Positive : HudStyle.Ink);
                     row.Count.Visible = entry.Count > 1;
@@ -409,6 +438,7 @@ internal sealed class CombatDockView : IDisposable {
         private static readonly StyleBoxFlat HoverStyle = HudStyle.Chip(new Color("#213844b8"), HudStyle.Gold.Darkened(.25f), 3, 1, 4, 1);
 
         public readonly PanelContainer Box = new() { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, MouseFilter = Control.MouseFilterEnum.Stop };
+        public readonly TextureRect Marker = HudIcons.MakeIcon(null, 13);
         public readonly Label Text = HudStyle.OutlinedLabel(false, 2);
         public int Index;
         public string CardKey = "", TargetId = "";
@@ -416,10 +446,17 @@ internal sealed class CombatDockView : IDisposable {
 
         public StepRow(InfoHoverTooltip tooltip, Func<float> getDockRightX, Action<int?, string?, string?> onHoverChanged) {
             Box.AddThemeStyleboxOverride("panel", NormalStyle);
+            var row = new HBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, MouseFilter = Control.MouseFilterEnum.Ignore };
+            row.AddThemeConstantOverride("separation", 4);
+            Box.AddChild(row);
+
+            Marker.Visible = false;
+            row.AddChild(Marker);
+
             Text.AutowrapMode = TextServer.AutowrapMode.WordSmart;
             Text.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
             Text.MouseFilter = Control.MouseFilterEnum.Ignore;
-            Box.AddChild(Text);
+            row.AddChild(Text);
 
             Box.MouseEntered += () => {
                 Box.AddThemeStyleboxOverride("panel", HoverStyle);
@@ -442,14 +479,25 @@ internal sealed class CombatDockView : IDisposable {
     private readonly PanelContainer adviceCard = new() { MouseFilter = Control.MouseFilterEnum.Stop };
     private readonly VBoxContainer adviceCol = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
     private readonly HBoxContainer adviceHeader = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
+    private readonly TextureRect adviceTitleIcon = HudIcons.MakeIcon(HudIcons.LethalEmblem, 18);
     private readonly Label adviceTitle = HudStyle.OutlinedLabel(true, 3);
     private readonly Label stepBadge = HudStyle.OutlinedLabel(true, 2);
     private readonly HFlowContainer vitalsRow = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
+    private readonly HBoxContainer incomingWrap = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
+    private readonly TextureRect incomingIcon = HudIcons.MakeIcon(HudIcons.Intent(MegaCrit.Sts2.Core.MonsterMoves.Intents.IntentType.Attack, 15), 16);
     private readonly Label incomingLabel = HudStyle.OutlinedLabel(true, 2);
+    private readonly HBoxContainer blockWrap = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
+    private readonly TextureRect blockIcon = HudIcons.MakeIcon(HudIcons.Block, 15);
     private readonly Label blockLabel = HudStyle.OutlinedLabel(true, 2);
     private readonly Label minTakenLabel = HudStyle.OutlinedLabel(true, 2);
+    private readonly HBoxContainer allyStatusRow = new() { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false };
+    private readonly TextureRect allyStatusIcon = HudIcons.MakeIcon(HudIcons.CheckMark, 14);
     private readonly Label allyStatusLabel = HudStyle.OutlinedLabel(true, 2);
+    private readonly HBoxContainer lethalRow = new() { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false };
+    private readonly TextureRect lethalIcon = HudIcons.MakeIcon(HudIcons.LethalEmblem, 16);
     private readonly Label lethalBanner = HudStyle.OutlinedLabel(true, 2);
+    private readonly HBoxContainer targetRow = new() { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false };
+    private readonly TextureRect targetIcon = HudIcons.MakeIcon(HudIcons.FocusTarget, 15);
     private readonly Label targetBanner = HudStyle.OutlinedLabel(true, 2);
     private readonly HFlowContainer outcomeRow = new() { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false };
     private readonly Label outcomeBlockLabel = HudStyle.OutlinedLabel(true, 2);
@@ -457,10 +505,26 @@ internal sealed class CombatDockView : IDisposable {
     private readonly Label outcomeKillsLabel = HudStyle.OutlinedLabel(true, 2);
     private readonly VBoxContainer planSteps = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
     private readonly List<StepRow> stepPool = new();
+    private static readonly StyleBoxFlat AdviceCardLethal = HudStyle.StsCard(new Color("#2b2416ec"), HudStyle.Gold.Lightened(.18f), 10, 6, 7, 2);
+    private static readonly StyleBoxFlat AdviceCardActive = HudStyle.StsCard(new Color("#1d2b2ae8"), HudStyle.Gold, 10, 6, 7, 2);
+    private static readonly StyleBoxFlat AdviceCardIdle = HudStyle.StsCard(HudStyle.StsTeal, HudStyle.StsBorder, 10, 6, 7, 2);
+    private int appliedAdviceCardStyle = -1;
+    private readonly HBoxContainer strategyRow = new() { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false };
+    private readonly TextureRect strategyIcon = HudIcons.MakeIcon(HudIcons.AiStrategist, 15);
+    private readonly Label strategyLabel = HudStyle.OutlinedLabel(false, 2);
+    private readonly Button autoModeBtn = new() { FocusMode = Control.FocusModeEnum.None, MouseDefaultCursorShape = Control.CursorShape.PointingHand, Visible = false };
+    private readonly HBoxContainer coopRow = new() { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false };
+    private readonly TextureRect coopIcon = HudIcons.MakeIcon(HudIcons.CoopCrest, 15);
     private readonly Label coopBanner = HudStyle.OutlinedLabel(false, 2);
+    private readonly HBoxContainer safetyRow = new() { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false };
+    private readonly TextureRect safetyIcon = HudIcons.MakeIcon(HudIcons.SafetyWarning, 16);
     private readonly Label safetyBanner = HudStyle.OutlinedLabel(false, 2);
     private readonly Label adviceSummary = HudStyle.Label();
+    private readonly HBoxContainer staleRow = new() { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false };
+    private readonly TextureRect staleIcon = HudIcons.MakeIcon(HudIcons.StatusDiamond, 13);
     private readonly Label staleBanner = HudStyle.OutlinedLabel(false, 2);
+    private readonly HBoxContainer hoverWhatIfRow = new() { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false };
+    private readonly TextureRect hoverWhatIfIcon = HudIcons.MakeIcon(HudIcons.ChevronRight, 13);
     private readonly Label hoverWhatIfBanner = HudStyle.OutlinedLabel(false, 2);
     private readonly Button altToggle = new() { Visible = false };
     // Secondary notes (co-op advice, cards the simulation skipped) fold into one line so the card keeps its height.
@@ -507,6 +571,7 @@ internal sealed class CombatDockView : IDisposable {
     public CardHoverPreview HoverPreview { get; }
     public InfoHoverTooltip InfoTooltip { get; }
     public CombatPartyBar PartyBar { get; }
+    public EnemyIntelPanel EnemyIntel { get; }
     /// <summary>Screen rect reserved for the relocated native Energy / Star / Fool UI.</summary>
     public Rect2 EnergySlotRect { get; private set; }
 
@@ -532,7 +597,8 @@ internal sealed class CombatDockView : IDisposable {
         Action detailsClick,
         Action closeClick,
         Action altClick,
-        Action<string> focusClick) {
+        Action<string> focusClick,
+        Action autoModeClick) {
         // STS2 teal button theme for the combat dock
         foreach (var (state, fill, edge) in new[] {
             ("normal", HudStyle.StsTealDeep, HudStyle.StsRim),
@@ -548,6 +614,7 @@ internal sealed class CombatDockView : IDisposable {
         HoverPreview = new CardHoverPreview(Root);
         InfoTooltip = new InfoHoverTooltip(Root);
         PartyBar = new CombatPartyBar(Root, HoverPreview, InfoTooltip);
+        EnemyIntel = new EnemyIntelPanel(Root, InfoTooltip, Place);
 
         // Soft horizontal edge fades so the dungeon remains visible in empty space
         scrim.Draw += () => {
@@ -561,6 +628,7 @@ internal sealed class CombatDockView : IDisposable {
             scrim.DrawPolygon(new Vector2[] { new(mid, 0), new(s.X, 0), new(s.X, s.Y), new(mid, s.Y) }, new[] { midC, clear, clear, midC });
         };
         Root.AddChild(scrim);
+        Root.MoveChild(scrim, 0);
 
         rightScrim.Draw += () => {
             var s = rightScrim.Size;
@@ -568,14 +636,15 @@ internal sealed class CombatDockView : IDisposable {
             float mid = s.X * 0.28f;
             var clear = new Color(0.04f, 0.08f, 0.11f, 0f);
             var midC = new Color(0.04f, 0.08f, 0.11f, 0.22f);
-            var right = new Color(0.04f, 0.08f, 0.11f, 0.46f);
+            var right = new Color(0.04f, 0.08f, 0.11f, 0.48f);
             rightScrim.DrawPolygon(new Vector2[] { new(0, 0), new(mid, 0), new(mid, s.Y), new(0, s.Y) }, new[] { clear, midC, midC, clear });
             rightScrim.DrawPolygon(new Vector2[] { new(mid, 0), new(s.X, 0), new(s.X, s.Y), new(mid, s.Y) }, new[] { midC, right, right, midC });
         };
         Root.AddChild(rightScrim);
+        Root.MoveChild(rightScrim, 1);
 
         // Top Cluster: Relics + Compact Advice Card
-        topCluster.AddThemeConstantOverride("separation", 8);
+        topCluster.AddThemeConstantOverride("separation", 7);
         Root.AddChild(topCluster);
 
         relicGrid.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
@@ -584,11 +653,14 @@ internal sealed class CombatDockView : IDisposable {
         relicScroll.AddChild(relicGrid);
         topCluster.AddChild(relicScroll);
 
-        adviceCard.AddThemeStyleboxOverride("panel", HudStyle.StsCard(HudStyle.StsTeal, HudStyle.StsBorder, 10, 8, 7, 2));
-        adviceCol.AddThemeConstantOverride("separation", 5);
+        adviceCard.AddThemeStyleboxOverride("panel", HudStyle.StsCard(HudStyle.StsTeal, HudStyle.StsBorder, 10, 7, 7, 2));
+        adviceCol.AddThemeConstantOverride("separation", 4);
         adviceCard.AddChild(adviceCol);
         topCluster.AddChild(adviceCard);
 
+        adviceHeader.AddThemeConstantOverride("separation", 5);
+        adviceTitleIcon.Visible = false;
+        adviceHeader.AddChild(adviceTitleIcon);
         adviceTitle.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         adviceTitle.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         adviceTitle.MaxLinesVisible = 2;
@@ -601,26 +673,50 @@ internal sealed class CombatDockView : IDisposable {
         adviceHeader.AddChild(stepBadge);
         adviceCol.AddChild(adviceHeader);
 
-        vitalsRow.AddThemeConstantOverride("h_separation", 8);
+        strategyRow.AddThemeConstantOverride("separation", 5);
+        strategyRow.AddChild(strategyIcon);
+        strategyLabel.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        strategyLabel.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        strategyLabel.AddThemeColorOverride("font_color", HudStyle.Muted);
+        strategyRow.AddChild(strategyLabel);
+        adviceCol.AddChild(strategyRow);
+
+        // Compact 1-row icon telemetry bar (Official Attack Intent + Official Block Shield + Min Taken)
+        vitalsRow.AddThemeConstantOverride("h_separation", 10);
         vitalsRow.AddThemeConstantOverride("v_separation", 2);
-        vitalsRow.AddChild(incomingLabel);
-        vitalsRow.AddChild(blockLabel);
+        incomingWrap.AddThemeConstantOverride("separation", 3);
+        incomingWrap.AddChild(incomingIcon);
+        incomingWrap.AddChild(incomingLabel);
+        vitalsRow.AddChild(incomingWrap);
+        blockWrap.AddThemeConstantOverride("separation", 3);
+        blockWrap.AddChild(blockIcon);
+        blockWrap.AddChild(blockLabel);
+        vitalsRow.AddChild(blockWrap);
         vitalsRow.AddChild(minTakenLabel);
         minTakenLabel.Visible = false;
         adviceCol.AddChild(vitalsRow);
 
-        allyStatusLabel.Visible = false;
-        adviceCol.AddChild(allyStatusLabel);
+        allyStatusRow.AddThemeConstantOverride("separation", 5);
+        allyStatusRow.AddChild(allyStatusIcon);
+        allyStatusLabel.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        allyStatusRow.AddChild(allyStatusLabel);
+        adviceCol.AddChild(allyStatusRow);
 
+        lethalRow.AddThemeConstantOverride("separation", 5);
+        lethalRow.AddChild(lethalIcon);
+        lethalBanner.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         lethalBanner.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         lethalBanner.AddThemeColorOverride("font_color", HudStyle.Gold.Lightened(.18f));
-        lethalBanner.Visible = false;
-        adviceCol.AddChild(lethalBanner);
+        lethalRow.AddChild(lethalBanner);
+        adviceCol.AddChild(lethalRow);
 
+        targetRow.AddThemeConstantOverride("separation", 5);
+        targetRow.AddChild(targetIcon);
+        targetBanner.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         targetBanner.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         targetBanner.AddThemeColorOverride("font_color", HudStyle.Danger.Lightened(.25f));
-        targetBanner.Visible = false;
-        adviceCol.AddChild(targetBanner);
+        targetRow.AddChild(targetBanner);
+        adviceCol.AddChild(targetRow);
 
         outcomeRow.AddThemeConstantOverride("h_separation", 8);
         outcomeRow.AddThemeConstantOverride("v_separation", 2);
@@ -632,20 +728,26 @@ internal sealed class CombatDockView : IDisposable {
         planSteps.AddThemeConstantOverride("separation", 2);
         adviceCol.AddChild(planSteps);
 
+        coopRow.AddThemeConstantOverride("separation", 5);
+        coopRow.AddChild(coopIcon);
+        coopBanner.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         coopBanner.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         coopBanner.AddThemeColorOverride("font_color", HudStyle.Skill.Lightened(.2f));
-        coopBanner.Visible = false;
-        extrasBox.AddChild(coopBanner);
+        coopRow.AddChild(coopBanner);
+        extrasBox.AddChild(coopRow);
 
         excludedLabel.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         excludedLabel.AddThemeColorOverride("font_color", HudStyle.Muted);
         excludedLabel.Visible = false;
         extrasBox.AddChild(excludedLabel);
 
+        safetyRow.AddThemeConstantOverride("separation", 5);
+        safetyRow.AddChild(safetyIcon);
+        safetyBanner.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         safetyBanner.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         safetyBanner.AddThemeColorOverride("font_color", new Color("#f0b858"));
-        safetyBanner.Visible = false;
-        adviceCol.AddChild(safetyBanner);
+        safetyRow.AddChild(safetyBanner);
+        adviceCol.AddChild(safetyRow);
 
         adviceSummary.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         adviceSummary.MaxLinesVisible = 2;
@@ -653,26 +755,32 @@ internal sealed class CombatDockView : IDisposable {
         adviceSummary.AddThemeColorOverride("font_color", HudStyle.Muted);
         adviceCol.AddChild(adviceSummary);
 
+        staleRow.AddThemeConstantOverride("separation", 5);
+        staleRow.AddChild(staleIcon);
+        staleBanner.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         staleBanner.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         staleBanner.AddThemeColorOverride("font_color", new Color("#d8a657"));
-        staleBanner.Visible = false;
-        adviceCol.AddChild(staleBanner);
+        staleRow.AddChild(staleBanner);
+        adviceCol.AddChild(staleRow);
 
         extrasToggle.AddThemeColorOverride("font_color", HudStyle.Muted);
         extrasToggle.Pressed += () => {
             savedExtrasOpen = !savedExtrasOpen;
             extrasBox.Visible = savedExtrasOpen;
-            extrasToggle.Text = ExtrasToggleText(extrasCount, ko: extrasKo);
+            UpdateExtrasToggle(extrasCount, ko: extrasKo);
             Place();
         };
         adviceCol.AddChild(extrasToggle);
         extrasBox.AddThemeConstantOverride("separation", 2);
         adviceCol.AddChild(extrasBox);
 
+        hoverWhatIfRow.AddThemeConstantOverride("separation", 4);
+        hoverWhatIfRow.AddChild(hoverWhatIfIcon);
+        hoverWhatIfBanner.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         hoverWhatIfBanner.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         hoverWhatIfBanner.AddThemeColorOverride("font_color", HudStyle.Positive.Lightened(.14f));
-        hoverWhatIfBanner.Visible = false;
-        adviceCol.AddChild(hoverWhatIfBanner);
+        hoverWhatIfRow.AddChild(hoverWhatIfBanner);
+        adviceCol.AddChild(hoverWhatIfRow);
 
         altToggle.Pressed += altClick;
         adviceCol.AddChild(altToggle);
@@ -697,14 +805,19 @@ internal sealed class CombatDockView : IDisposable {
         }
         adviceCol.AddChild(focusRow);
 
-        // Decoupled bottom action bar: [AI Action (Briefing / Re-analyze / Cancel)] + [ⓘ Details]
+        // Decoupled bottom action bar: [Auto/Manual] + [AI Action (Briefing / Re-analyze / Cancel)] + [ⓘ Details]
         actionRow.AddThemeConstantOverride("separation", 5);
+        autoModeBtn.AddThemeStyleboxOverride("normal", FocusNormal);
+        autoModeBtn.AddThemeStyleboxOverride("hover", FocusHover);
+        autoModeBtn.AddThemeStyleboxOverride("pressed", FocusActive);
+        autoModeBtn.Pressed += autoModeClick;
         Guide.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         Guide.FocusMode = Control.FocusModeEnum.None;
         Guide.Pressed += primaryClick;
         DetailsBtn.FocusMode = Control.FocusModeEnum.None;
         DetailsBtn.CustomMinimumSize = new Vector2(64, 0);
         DetailsBtn.Pressed += detailsClick;
+        actionRow.AddChild(autoModeBtn);
         actionRow.AddChild(Guide);
         actionRow.AddChild(DetailsBtn);
         adviceCol.AddChild(actionRow);
@@ -763,6 +876,8 @@ internal sealed class CombatDockView : IDisposable {
         foreach (var type in new[] { "Button", "Label" }) theme.SetFontSize("font_size", type, desired + 1);
         adviceTitle.AddThemeFontSizeOverride("font_size", desired + 1);
         stepBadge.AddThemeFontSizeOverride("font_size", Math.Max(11, desired - 1));
+        strategyLabel.AddThemeFontSizeOverride("font_size", Math.Max(10, desired - 2));
+        autoModeBtn.AddThemeFontSizeOverride("font_size", Math.Max(10, desired - 2));
         incomingLabel.AddThemeFontSizeOverride("font_size", desired);
         blockLabel.AddThemeFontSizeOverride("font_size", desired);
         int sub = Math.Max(11, desired - 1);
@@ -791,6 +906,7 @@ internal sealed class CombatDockView : IDisposable {
         HoverPreview.SetFontSize(desired);
         InfoTooltip.SetFontSize(desired);
         PartyBar.SetFontSize(desired);
+        EnemyIntel.SetFontSize(desired);
     }
 
     public void SyncRelics(IReadOnlyList<RelicModel> relics) {
@@ -852,7 +968,7 @@ internal sealed class CombatDockView : IDisposable {
             cell.TipIcon = icon;
             cell.TipTitle = RunReader.Text(() => relic.Title.GetFormattedText(), relic.Id.Entry);
             cell.TipBadge = showCounter ? amount.ToString() : "";
-            cell.TipBody = HudStyle.GameText(RunReader.Text(() => relic.DynamicDescription.GetFormattedText(), ""));
+            cell.TipBody = RunReader.Text(() => relic.DynamicDescription.GetFormattedText(), "");
             cell.TipAccent = status == RelicStatus.Active ? HudStyle.Gold : HudStyle.StsRim.Lightened(.2f);
         }
     }
@@ -883,69 +999,86 @@ internal sealed class CombatDockView : IDisposable {
         HudBriefing? briefing, HudLiveTactics? tactics,
         HudStep[] steps, int nextIdx, HudCombatOutcome? outcome,
         bool isLocalLethal, string? altButtonText, string? safetyWarning,
-        long incoming, bool hasAttacks, long block, string? choice, bool ko) {
+        long incoming, bool hasAttacks, long block, string? choice, bool strategyPending, bool ko) {
         bool hasBriefing = briefing != null;
         bool hasLiveLethal = tactics?.LethalFound == true || isLocalLethal;
-        Color cardFill = hasLiveLethal ? new Color("#2b2416ec") : (hasBriefing || choice != null) ? new Color("#1d2b2ae8") : HudStyle.StsTeal;
-        Color cardEdge = hasLiveLethal ? HudStyle.Gold.Lightened(.18f) : (hasBriefing || choice != null) ? HudStyle.Gold : HudStyle.StsBorder;
-        adviceCard.AddThemeStyleboxOverride("panel", HudStyle.StsCard(cardFill, cardEdge, 10, 7, 7, 2));
+        int nextCardStyle = hasLiveLethal ? 2 : (hasBriefing || choice != null) ? 1 : 0;
+        if (appliedAdviceCardStyle != nextCardStyle) {
+            appliedAdviceCardStyle = nextCardStyle;
+            adviceCard.AddThemeStyleboxOverride("panel",
+                nextCardStyle == 2 ? AdviceCardLethal : nextCardStyle == 1 ? AdviceCardActive : AdviceCardIdle);
+        }
 
+        adviceTitleIcon.Visible = hasLiveLethal;
         HudStyle.SetText(adviceTitle, hero);
         adviceTitle.AddThemeColorOverride("font_color", hasLiveLethal ? HudStyle.Gold.Lightened(.2f) : hasBriefing ? HudStyle.Gold.Lightened(.12f) : HudStyle.Ink);
         stepBadge.Visible = badgeText.Length > 0;
         if (stepBadge.Visible) HudStyle.SetText(stepBadge, badgeText);
+        strategyRow.Visible = strategyPending;
+        if (strategyPending) HudStyle.SetText(strategyLabel, ko ? "전투 전략 수립 중…" : "Planning strategy…");
 
-        incomingLabel.Visible = hasAttacks || briefing?.NeedsReassessment == true;
-        if (incomingLabel.Visible) {
-            HudStyle.SetText(incomingLabel, (ko ? "예고 피해 " : "Incoming ") + incoming);
+        incomingWrap.Visible = hasAttacks || briefing?.NeedsReassessment == true;
+        if (incomingWrap.Visible) {
+            var atkTex = HudIcons.Intent(MegaCrit.Sts2.Core.MonsterMoves.Intents.IntentType.Attack, (int)Math.Clamp(incoming, 0, 999));
+            if (incomingIcon.Texture != atkTex) incomingIcon.Texture = atkTex;
+            HudStyle.SetText(incomingLabel, (ko ? "예고 " : "In ") + incoming);
             incomingLabel.AddThemeColorOverride("font_color", incoming > block ? HudStyle.Danger : HudStyle.Positive);
         }
-        HudStyle.SetText(blockLabel, (ko ? "방어도 " : "Block ") + block);
+        blockWrap.Visible = block > 0 || incomingWrap.Visible;
+        HudStyle.SetText(blockLabel, (ko ? "방어 " : "Blk ") + block);
         blockLabel.AddThemeColorOverride("font_color", block > 0 ? HudStyle.Block : HudStyle.Muted);
         bool showMinTaken = hasAttacks && tactics != null && tactics.UnblockedIncoming > 0 && tactics.MinDamageTaken < tactics.UnblockedIncoming;
         minTakenLabel.Visible = showMinTaken;
         if (showMinTaken) {
             string approx = tactics!.Estimated ? "≈" : "";
-            HudStyle.SetText(minTakenLabel, (ko ? "최소 피격 " : "Min ") + approx + tactics.MinDamageTaken);
+            HudStyle.SetText(minTakenLabel, (ko ? "최소피격 " : "Min ") + approx + tactics.MinDamageTaken);
             minTakenLabel.AddThemeColorOverride("font_color", tactics.MinDamageTaken == 0 ? HudStyle.Positive : HudStyle.Gold);
         }
-        vitalsRow.Visible = incomingLabel.Visible || block > 0;
+        vitalsRow.Visible = incomingWrap.Visible || block > 0;
 
         // Layer 1 Multiplayer Ally Status
         bool showAllies = tactics != null && tactics.AlliesTotal > 0;
-        allyStatusLabel.Visible = showAllies;
+        allyStatusRow.Visible = showAllies;
         if (showAllies) {
             if (tactics!.AlliesActing > 0) {
+                allyStatusIcon.Texture = HudIcons.CoopCrest;
                 HudStyle.SetText(allyStatusLabel, ko
                     ? $"아군 {tactics.AlliesActing}/{tactics.AlliesTotal} 행동 중"
                     : $"Allies acting: {tactics.AlliesActing}/{tactics.AlliesTotal}");
                 allyStatusLabel.AddThemeColorOverride("font_color", HudStyle.Skill.Lightened(.18f));
             } else {
-                HudStyle.SetText(allyStatusLabel, ko ? "✓ 아군 전원 턴 완료" : "✓ All allies ready");
+                allyStatusIcon.Texture = HudIcons.CheckMark;
+                HudStyle.SetText(allyStatusLabel, ko ? "아군 전원 턴 완료" : "All allies ready");
                 allyStatusLabel.AddThemeColorOverride("font_color", HudStyle.Positive);
             }
         }
 
         // Layer 1 0ms Lethal Banner (coexists with AI briefing without blocking it)
         var lethalSteps = tactics?.LethalSteps ?? Array.Empty<HudStep>();
-        lethalBanner.Visible = tactics?.LethalFound == true && lethalSteps.Length > 0 && !isLocalLethal;
-        if (lethalBanner.Visible) {
+        lethalRow.Visible = tactics?.LethalFound == true && lethalSteps.Length > 0 && !isLocalLethal;
+        if (lethalRow.Visible) {
             string chain = string.Join(" → ", lethalSteps.Select(s => s.Label));
-            HudStyle.SetText(lethalBanner, (ko ? "★ 킬각: " : "★ Lethal: ") + chain);
+            HudStyle.SetText(lethalBanner, (ko ? "킬각: " : "Lethal: ") + chain);
         }
 
         // Layer 2 Priority Target Banner
         bool hasTarget = hasBriefing && !string.IsNullOrWhiteSpace(briefing!.PriorityTargetName);
-        targetBanner.Visible = hasTarget;
+        targetRow.Visible = hasTarget;
         if (hasTarget) {
             string tLine = string.IsNullOrWhiteSpace(briefing!.TargetReason)
-                ? $"{(ko ? "◎ 우선 목표: " : "◎ Focus: ")}{briefing.PriorityTargetName}"
-                : $"◎ {briefing.PriorityTargetName} — {briefing.TargetReason}";
+                ? $"{(ko ? "우선 목표: " : "Focus: ")}{briefing.PriorityTargetName}"
+                : $"{briefing.PriorityTargetName} — {briefing.TargetReason}";
             HudStyle.SetText(targetBanner, tLine);
         }
 
-        // With a briefing, the outcome describes its opening steps.
-        outcomeRow.Visible = outcome != null && steps.Length > 0;
+        // Populate interactive list: Layer 2 CardGuides (resilient) OR sequential steps.
+        // Only show outcomeRow when the sequential steps it projects are actually what is shown.
+        var guides = briefing?.CardGuides ?? Array.Empty<HudCardGuide>();
+        if (choice != null && guides.Length > 5)
+            guides = guides.OrderByDescending(g => g.Key == choice).ToArray();
+        bool showGuides = hasBriefing && guides.Length > 0 && (choice == null || guides.Any(g => g.Key == choice));
+
+        outcomeRow.Visible = outcome != null && steps.Length > 0 && !showGuides;
         if (outcomeRow.Visible && outcome != null) {
             string approx = outcome.Estimated ? "≈" : "";
             HudStyle.SetText(outcomeBlockLabel, approx + (ko ? "예상 방어 " : "Est. Block ") + outcome.ExpectedBlock);
@@ -961,11 +1094,6 @@ internal sealed class CombatDockView : IDisposable {
             }
         }
 
-        // Populate interactive list: Layer 2 CardGuides (resilient) OR legacy sequential steps
-        var guides = briefing?.CardGuides ?? Array.Empty<HudCardGuide>();
-        if (choice != null && guides.Length > 5)
-            guides = guides.OrderByDescending(g => g.Key == choice).ToArray();
-        bool showGuides = hasBriefing && guides.Length > 0 && (choice == null || guides.Any(g => g.Key == choice));
         int rowCount = showGuides ? Math.Min(guides.Length, 5) : steps.Length;
         planSteps.Visible = rowCount > 0;
         if (HoveredStepIndex is int hi && hi >= rowCount) {
@@ -1000,8 +1128,9 @@ internal sealed class CombatDockView : IDisposable {
                 row.TipTitle = $"[{tag}] {g.Label}{targetPart}";
                 row.TipBody = g.Note ?? "";
                 bool topPick = g.Key == choice && g.Playable;
-                string prefix = topPick ? "▸ " : "  ";
-                HudStyle.SetText(row.Text, $"{prefix}[{tag}] {g.Label}{targetPart}");
+                row.Marker.Visible = topPick;
+                if (topPick) row.Marker.Texture = HudIcons.ChevronRight;
+                HudStyle.SetText(row.Text, $"[{tag}] {g.Label}{targetPart}");
                 row.Text.AddThemeFontOverride("font", topPick ? HudStyle.Bold : HudStyle.Regular);
                 row.Text.AddThemeColorOverride("font_color", RoleColor(g.Role, g.Playable));
             } else {
@@ -1010,38 +1139,40 @@ internal sealed class CombatDockView : IDisposable {
                 row.TargetId = step.Target;
                 row.TipTitle = $"{i + 1}. {step.Label}";
                 row.TipBody = step.Why ?? "";
-                string marker = i < nextIdx ? "✓ " : i == nextIdx ? "▸ " : "  ";
+                row.Marker.Visible = i <= nextIdx;
+                if (i < nextIdx) row.Marker.Texture = HudIcons.CheckMark;
+                else if (i == nextIdx) row.Marker.Texture = HudIcons.ChevronRight;
                 // A verified kill line shows why each step is there (e.g. "applies Vulnerable", "12 to Jaw").
                 string reason = isLocalLethal && !string.IsNullOrWhiteSpace(step.Why) ? $"  · {step.Why}" : "";
-                HudStyle.SetText(row.Text, $"{marker}{i + 1}. {step.Label}{reason}");
+                HudStyle.SetText(row.Text, $"{i + 1}. {step.Label}{reason}");
                 row.Text.AddThemeFontOverride("font", i == nextIdx ? HudStyle.Bold : HudStyle.Regular);
                 row.Text.AddThemeColorOverride("font_color", i < nextIdx ? HudStyle.Muted : i == nextIdx ? HudStyle.Gold : HudStyle.Ink);
             }
         }
 
         // Layer 2 Co-op Note (multiplayer only) and the cards the simulation left out, folded under one toggle.
-        coopBanner.Visible = hasBriefing && !string.IsNullOrWhiteSpace(briefing!.CoopNote);
-        if (coopBanner.Visible) HudStyle.SetText(coopBanner, (ko ? "협동 · " : "Co-op · ") + briefing!.CoopNote);
+        coopRow.Visible = hasBriefing && !string.IsNullOrWhiteSpace(briefing!.CoopNote);
+        if (coopRow.Visible) HudStyle.SetText(coopBanner, (ko ? "협동 · " : "Co-op · ") + briefing!.CoopNote);
         var excluded = tactics?.ExcludedCards ?? Array.Empty<string>();
         excludedLabel.Visible = excluded.Length > 0;
         if (excludedLabel.Visible)
             HudStyle.SetText(excludedLabel, (ko ? "계산 제외: " : "Not simulated: ") + string.Join(", ", excluded));
-        extrasCount = (coopBanner.Visible ? 1 : 0) + (excludedLabel.Visible ? 1 : 0);
+        extrasCount = (coopRow.Visible ? 1 : 0) + (excludedLabel.Visible ? 1 : 0);
         extrasKo = ko;
         extrasToggle.Visible = extrasCount > 0;
         extrasBox.Visible = extrasCount > 0 && savedExtrasOpen;
-        extrasToggle.Text = ExtrasToggleText(extrasCount, ko);
+        UpdateExtrasToggle(extrasCount, ko);
 
         // Layer 1 Safety Warning (always visible when risky & no lethal!)
-        safetyBanner.Visible = !string.IsNullOrWhiteSpace(safetyWarning) && !lethalBanner.Visible;
-        if (safetyBanner.Visible) HudStyle.SetText(safetyBanner, "⚠ " + safetyWarning);
+        safetyRow.Visible = !string.IsNullOrWhiteSpace(safetyWarning) && !lethalRow.Visible;
+        if (safetyRow.Visible) HudStyle.SetText(safetyBanner, safetyWarning!);
 
         adviceSummary.Visible = note.Length > 0;
         HudStyle.SetText(adviceSummary, note);
 
         // Layer 2 Stale / Draw Hint (never wipes the briefing)
-        staleBanner.Visible = hasBriefing && !string.IsNullOrWhiteSpace(briefing!.StaleHint);
-        if (staleBanner.Visible) HudStyle.SetText(staleBanner, "◈ " + briefing!.StaleHint);
+        staleRow.Visible = hasBriefing && !string.IsNullOrWhiteSpace(briefing!.StaleHint);
+        if (staleRow.Visible) HudStyle.SetText(staleBanner, briefing!.StaleHint!);
 
         altToggle.Visible = !hasBriefing && !string.IsNullOrWhiteSpace(altButtonText);
         if (altToggle.Visible) altToggle.Text = altButtonText!;
@@ -1050,13 +1181,15 @@ internal sealed class CombatDockView : IDisposable {
     private int extrasCount;
     private bool extrasKo;
 
-    private static string ExtrasToggleText(int count, bool ko) =>
-        (savedExtrasOpen ? "▾ " : "▸ ") + (ko ? "참고" : "Notes") + (count > 0 ? $" ({count})" : "");
+    private void UpdateExtrasToggle(int count, bool ko) {
+        HudIcons.SetButtonIcon(extrasToggle, savedExtrasOpen ? HudIcons.ChevronDown : HudIcons.ChevronRight, 11);
+        extrasToggle.Text = (ko ? "참고" : "Notes") + (count > 0 ? $" ({count})" : "");
+    }
 
     public void SyncHoverWhatIf(string? text) {
         bool show = !string.IsNullOrWhiteSpace(text);
-        hoverWhatIfBanner.Visible = show;
-        if (show) HudStyle.SetText(hoverWhatIfBanner, "▸ " + text);
+        hoverWhatIfRow.Visible = show;
+        if (show) HudStyle.SetText(hoverWhatIfBanner, text!);
     }
 
     public void SyncFocusRow(string activeFocus, bool showCoop, bool enabled, bool ko) {
@@ -1076,9 +1209,30 @@ internal sealed class CombatDockView : IDisposable {
         }
     }
 
-    public void SyncDrawPile(CardPile pile, bool ko) => drawTracker.Sync(pile, ko);
+    public void SyncAutoModeButton(string mode, bool visible, bool ko) {
+        autoModeBtn.Visible = visible;
+        if (!visible) return;
+        bool automatic = mode is "always" or "danger";
+        autoModeBtn.Text = mode switch {
+            "always" => ko ? "자동" : "Auto",
+            "danger" => ko ? "위험" : "Danger",
+            "off" => ko ? "AI 끔" : "AI off",
+            _ => ko ? "수동" : "Manual"
+        };
+        Texture2D? modeIcon = mode switch {
+            "always" or "danger" => HudIcons.AutoSync,
+            "off" => null,
+            _ => HudIcons.ManualHand
+        };
+        HudIcons.SetButtonIcon(autoModeBtn, modeIcon, 13);
+        autoModeBtn.TooltipText = ko ? "클릭해서 자동/수동 전환" : "Click to toggle auto/manual briefings";
+        autoModeBtn.AddThemeStyleboxOverride("normal", automatic ? FocusActive : FocusNormal);
+        autoModeBtn.AddThemeColorOverride("font_color", automatic ? HudStyle.Gold.Lightened(.15f) : HudStyle.Muted);
+    }
 
-    public void SyncDiscardPile(CardPile pile, bool ko) => discardTracker.Sync(pile, ko);
+    public void SyncDrawPile(CardPile pile, bool ko, string? characterId = null) => drawTracker.Sync(pile, ko, characterId);
+
+    public void SyncDiscardPile(CardPile pile, bool ko, string? characterId = null) => discardTracker.Sync(pile, ko, characterId);
 
     public void SyncShortcutTooltip(bool ko, bool waiting, bool hasBriefing, bool hasAlt, string model) {
         string mods = OperatingSystem.IsMacOS() ? "⌥⇧ " : "Alt+Shift ";
@@ -1151,28 +1305,38 @@ internal sealed class CombatDockView : IDisposable {
         dockBounds = new Rect2(leftMargin, topY, width, size.Y - topY - bottomMargin);
 
         // 3. Top-center compact multiplayer strip (+ on-demand detail popover)
-        float rightWidth = Math.Min(Math.Clamp(size.X * 0.185f + (fontSize - 14) * 5f, 240f, 316f), width);
+        float rightWidth = Math.Min(Math.Clamp(size.X * 0.195f + (fontSize - 14) * 5f, 256f, 336f), Math.Max(width + 18f, 260f));
         float rightX = size.X - rightMargin - rightWidth;
         float centerLeft = leftMargin + width + 14f;
         float centerRight = rightX - 14f;
         PartyBar.Place(topY, centerLeft, centerRight, size.Y - bottomMargin);
 
-        // 4. Right-edge Discard Pile tracker anchored cleanly above End Turn / Exhaust controls
+        // 4. Right column split:
+        //    - Top-right: Enemy Intent & Buff/Debuff Intel Panel (fills previously empty top-right space!)
+        //    - Bottom-right: Discard Pile tracker anchored cleanly above End Turn / Exhaust controls
         float rightTopY = topY;
         float rightBottomY = MeasureRightBottomLimit(size, rightX, size.X);
-        float rightAvailable = Math.Max(68f, rightBottomY - rightTopY);
+        float rightAvailable = Math.Max(120f, rightBottomY - rightTopY);
         float discardHeaderH = discardTracker.HeaderRow.GetCombinedMinimumSize().Y + 10f;
-        float maxDiscardScroll = Math.Max(36f, rightAvailable - discardHeaderH);
+
+        float intelReserve = EnemyIntel.Visible
+            ? (EnemyIntel.Collapsed ? 32f : Math.Clamp(rightAvailable * (discardTracker.Collapsed ? 0.90f : 0.56f), 110f, rightAvailable - discardHeaderH - 12f))
+            : 0f;
+        float intelH = EnemyIntel.Visible ? EnemyIntel.Layout(rightX, rightTopY, rightWidth, Math.Max(32f, intelReserve)) : 0f;
+
+        float discardTopLimit = EnemyIntel.Visible ? rightTopY + intelH + 10f : rightTopY;
+        float discardAvailable = Math.Max(48f, rightBottomY - discardTopLimit);
+        float maxDiscardScroll = Math.Max(36f, discardAvailable - discardHeaderH);
         discardTracker.LayoutScroll(rightWidth, maxDiscardScroll);
 
         discardCluster.Size = new Vector2(rightWidth, 0);
         float discardHeight = discardCluster.GetCombinedMinimumSize().Y;
         discardCluster.Size = new Vector2(rightWidth, discardHeight);
-        float discardY = Math.Max(rightTopY, rightBottomY - discardHeight);
+        float discardY = Math.Max(discardTopLimit, rightBottomY - discardHeight);
         discardCluster.Position = new Vector2(rightX, discardY);
 
-        float rightScrimW = rightWidth + rightMargin + 32f;
-        float rightScrimTop = Math.Max(topY - 4f, discardY - 8f);
+        float rightScrimW = rightWidth + rightMargin + 34f;
+        float rightScrimTop = EnemyIntel.Visible ? Math.Max(topY - 4f, rightTopY - 4f) : Math.Max(topY - 4f, discardY - 8f);
         float rightScrimBottom = Math.Min(rightBottomY + 8f, discardY + discardHeight + 8f);
         rightScrim.Position = new Vector2(size.X - rightScrimW, rightScrimTop);
         rightScrim.Size = new Vector2(rightScrimW, Math.Max(32f, rightScrimBottom - rightScrimTop));
@@ -1264,6 +1428,7 @@ internal sealed class CombatDockView : IDisposable {
         HoverPreview.Dispose();
         InfoTooltip.Dispose();
         PartyBar.Dispose();
+        EnemyIntel.Dispose();
         if (GodotObject.IsInstanceValid(Root)) { Root.Hide(); Root.QueueFree(); }
     }
 }

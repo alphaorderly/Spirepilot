@@ -4,24 +4,26 @@ use eframe::egui::{
     Color32, FontData, FontFamily,
 };
 
-pub const INK: Color32 = Color32::from_rgb(237, 231, 223);
-pub const MUTED: Color32 = Color32::from_rgb(158, 164, 179);
-pub const DIM: Color32 = Color32::from_rgb(110, 116, 133);
+pub const INK: Color32 = Color32::from_rgb(245, 239, 226);
+pub const MUTED: Color32 = Color32::from_rgb(164, 178, 189);
+pub const DIM: Color32 = Color32::from_rgb(108, 126, 138);
 pub const GOLD: Color32 = Color32::from_rgb(232, 178, 92);
 pub const GOLD_DIM: Color32 = Color32::from_rgb(158, 118, 59);
 pub const GOLD_DARK: Color32 = Color32::from_rgb(56, 44, 24);
-pub const BG: Color32 = Color32::from_rgb(20, 21, 26);
-pub const SIDEBAR: Color32 = Color32::from_rgb(16, 17, 22);
-pub const SURFACE: Color32 = Color32::from_rgb(30, 32, 40);
-pub const SURFACE_ALT: Color32 = Color32::from_rgb(25, 27, 34);
-pub const SURFACE_ELEVATED: Color32 = Color32::from_rgb(39, 42, 53);
-pub const OUTLINE: Color32 = Color32::from_rgb(66, 72, 87);
-pub const IRON_OUTER: Color32 = Color32::from_rgb(80, 86, 102);
-pub const IRON_INNER: Color32 = Color32::from_rgb(44, 48, 60);
-pub const POSITIVE: Color32 = Color32::from_rgb(76, 195, 138);
-pub const CAUTION: Color32 = Color32::from_rgb(227, 148, 72);
-pub const DANGER: Color32 = Color32::from_rgb(217, 92, 92);
-pub const DANGER_DARK: Color32 = Color32::from_rgb(46, 26, 30);
+// Unified STS2 deep-teal palette matching the in-game overlay (HudStyle.cs)
+pub const BG: Color32 = Color32::from_rgb(13, 22, 28);
+pub const SIDEBAR: Color32 = Color32::from_rgb(9, 17, 22);
+pub const SURFACE: Color32 = Color32::from_rgb(21, 36, 45);
+pub const SURFACE_ALT: Color32 = Color32::from_rgb(16, 27, 34);
+pub const SURFACE_ELEVATED: Color32 = Color32::from_rgb(29, 49, 61);
+pub const OUTLINE: Color32 = Color32::from_rgb(50, 78, 91);
+pub const IRON_OUTER: Color32 = Color32::from_rgb(60, 91, 105);
+pub const IRON_INNER: Color32 = Color32::from_rgb(34, 54, 64);
+pub const POSITIVE: Color32 = Color32::from_rgb(115, 216, 164);
+pub const CAUTION: Color32 = Color32::from_rgb(232, 160, 78);
+pub const DANGER: Color32 = Color32::from_rgb(239, 122, 118);
+pub const DANGER_DARK: Color32 = Color32::from_rgb(46, 24, 28);
+pub const BLOCK_COLOR: Color32 = Color32::from_rgb(111, 194, 235);
 
 pub fn tr(en: bool, korean: &'static str, english: &'static str) -> &'static str {
     if en {

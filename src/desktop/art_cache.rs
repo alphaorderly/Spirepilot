@@ -45,7 +45,7 @@ impl ArtCache {
             self.recent.retain(|old| old != &key);
             self.recent.push_back(key.clone());
             self.cache.insert(key, (texture, Instant::now()));
-            while self.recent.len() > 48 {
+            while self.recent.len() > 160 {
                 if let Some(old) = self.recent.pop_front() {
                     self.cache.remove(&old);
                 }

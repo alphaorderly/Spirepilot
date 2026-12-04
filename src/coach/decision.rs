@@ -104,15 +104,15 @@ pub fn plain(t: &str) -> String {
             "img" => {
                 if let Some((path, after_image)) = rest.split_once("[/img]") {
                     if path.contains("energy") {
-                        clean.push('⚡');
+                        clean.push_str("[E]");
                     } else if path.contains("star") {
-                        clean.push('★');
+                        clean.push_str("[S]");
                     }
                     rest = after_image;
                 }
             }
-            "E" => clean.push('⚡'),
-            "STAR" => clean.push('★'),
+            "E" => clean.push_str("[E]"),
+            "STAR" => clean.push_str("[S]"),
             _ => {}
         }
     }

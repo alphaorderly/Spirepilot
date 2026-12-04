@@ -1,6 +1,7 @@
 //! AI settings tab: a sidebar of roles, provider keys and profiles beside the selected page.
 
 use super::super::{
+    icons::{self, UiIcon},
     style_kit::{section_box, ui_bar_note, ui_button, ui_tab_button, FrameTone},
     theme::{tr, CAUTION, DIM, MUTED, POSITIVE},
 };
@@ -79,12 +80,18 @@ impl Preferences {
             let saved = coach.provider_has_key(id);
             let users = self.draft.key_users(id).len();
             let label = match (saved, users) {
-                (true, 0) => format!("✓ {name}"),
-                (true, n) => format!("✓ {name} · {n}"),
+                (true, 0) => name.to_string(),
+                (true, n) => format!("{name} · {n}"),
                 (false, _) => format!("– {name}"),
             };
             let text = RichText::new(label).color(if saved { POSITIVE } else { MUTED });
-            if ui.selectable_label(self.ai_page == AiPage::Key(id), text).clicked() {
+            let clicked = ui.horizontal(|ui| {
+                if saved {
+                    icons::show(ui, UiIcon::CheckMark, 13.0);
+                }
+                ui.selectable_label(self.ai_page == AiPage::Key(id), text).clicked()
+            }).inner;
+            if clicked {
                 self.open_page(AiPage::Key(id), coach);
             }
         }
@@ -101,20 +108,27 @@ impl Preferences {
         });
         let mut action = None;
         for p in &self.draft.profiles {
+            let is_live = p.id == self.draft.live_profile;
+            let is_analysis = p.id == self.draft.analysis_profile;
             let mut label = p.name.clone();
-            if p.id == self.draft.live_profile {
-                label.push_str(tr(en, "  ⚡실시간", "  ⚡realtime"));
-            }
-            if p.id == self.draft.analysis_profile {
-                label.push_str(tr(en, "  🧠분석", "  🧠analysis"));
-            }
             if coach.settings.profile(&p.id).ok() != Some(p) {
                 label.push_str("  •");
             }
             let selected = self.ai_page == AiPage::Profile && self.selected == p.id;
-            let row = ui
-                .selectable_label(selected, label)
-                .on_hover_text(format!("{} · {}", provider_name(&p.provider), p.model));
+            let row = ui.horizontal(|ui| {
+                let r = ui
+                    .selectable_label(selected, label)
+                    .on_hover_text(format!("{} · {}", provider_name(&p.provider), p.model));
+                if is_live {
+                    icons::show(ui, UiIcon::AiRealtime, 14.0)
+                        .on_hover_text(tr(en, "실시간 프로필", "Realtime profile"));
+                }
+                if is_analysis {
+                    icons::show(ui, UiIcon::AiStrategist, 14.0)
+                        .on_hover_text(tr(en, "분석 프로필", "Analysis profile"));
+                }
+                r
+            }).inner;
             if row.clicked() {
                 action = Some((p.id.clone(), false));
             }
@@ -194,10 +208,16 @@ impl Preferences {
             ui.spacing_mut().item_spacing.y = 8.0;
             ui.checkbox(&mut self.draft.ai_enabled, tr(en, "AI 추천 사용", "Enable AI recommendations"));
             egui::Grid::new("ai_roles").num_columns(2).spacing([14., 8.]).show(ui, |ui| {
-                ui.label(tr(en, "⚡ 실시간", "⚡ Realtime"));
+                ui.horizontal(|ui| {
+                    icons::show(ui, UiIcon::AiRealtime, 16.0);
+                    ui.label(tr(en, "실시간", "Realtime"));
+                });
                 self.profile_combo(ui, "realtime", false, en);
                 ui.end_row();
-                ui.label(tr(en, "🧠 분석", "🧠 Analysis"));
+                ui.horizontal(|ui| {
+                    icons::show(ui, UiIcon::AiStrategist, 16.0);
+                    ui.label(tr(en, "분석", "Analysis"));
+                });
                 self.profile_combo(ui, "analysis", true, en);
                 ui.end_row();
             });
@@ -461,11 +481,16 @@ impl Preferences {
                 let shared = p.key_ref.is_empty() || p.key_ref == p.provider;
                 let mut dedicated = !shared;
                 ui.horizontal(|ui| {
+                    let has_shared = coach.provider_has_key(&p.provider);
                     let shared_label = format!(
                         "{} {}{}",
                         tr(en, "공용", "Shared"),
                         provider_name(&p.provider),
-                        if coach.provider_has_key(&p.provider) { " ✓" } else { " –" }
+                        if has_shared {
+                            tr(en, " (등록됨)", " (saved)")
+                        } else {
+                            tr(en, " (미등록)", " (none)")
+                        }
                     );
                     ui.radio_value(&mut dedicated, false, shared_label);
                     ui.radio_value(&mut dedicated, true, tr(en, "이 프로필 전용", "Dedicated"));

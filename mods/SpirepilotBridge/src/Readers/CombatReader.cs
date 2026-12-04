@@ -95,14 +95,17 @@ internal static class CombatReader {
             if (enemy.IsSecondaryEnemy) row["isSecondary"] = true;
             if (enemy.IsStunned) row["stunned"] = true;
             if (enemy.Monster?.NextMove?.Id is { Length: > 0 } moveId) row["moveId"] = moveId;
-            if (MonsterPatternReader.ReadAndCache(enemy, state, playerHp) is { } pattern)
+            if (MonsterPatternReader.ReadAndCache(enemy, state, playerHp, view.Hitbox ?? view) is { } pattern)
                 row["pattern"] = pattern;
-            // For several attack intents, represent their total without inventing a per-hit value.
+            CardEffectReader.EnemyDebuffMultipliers(row, player, enemy);
+            // For several attack intents, preserve damage * hits == total while also exporting true totalHits.
             var attacks = intents.Where(i => i.ContainsKey("damage")).ToList();
             if (attacks.Count == 1) {
                 row["damage"] = attacks[0]["damage"]; row["hits"] = attacks[0]["hits"];
             } else if (attacks.Count > 1) {
-                row["damage"] = attacks.Sum(i => (int)i["damage"]! * (int)i["hits"]!); row["hits"] = 1;
+                row["damage"] = attacks.Sum(i => (int)i["damage"]! * (int)i["hits"]!);
+                row["hits"] = 1;
+                row["totalHits"] = attacks.Sum(i => (int)i["hits"]!);
             }
             HudBindings.Anchor(row, view.Hitbox ?? view);
             threat.Add(row);
@@ -186,8 +189,13 @@ internal static class CombatReader {
                     ["block"] = osty.Block,
                     ["powers"] = RunReader.Powers(osty)
                 };
-                if (alive && osty.CurrentHp > 0 && osty.Powers.Any(p => p is DieForYouPower))
-                    run["ostySoak"] = osty.CurrentHp;
+                if (alive && osty.CurrentHp > 0) {
+                    int ostyPool = osty.CurrentHp + Math.Max(0, osty.Block);
+                    if (osty.Powers.Any(p => p is DieForYouPower))
+                        run["ostySoak"] = ostyPool;
+                    if (osty.Powers.Any(p => p is WuppysLoyaltyPower))
+                        run["ostyPreBlockSoak"] = ostyPool;
+                }
             }
             var otherPets = pcs.Pets.Where(p => p != null && p != player.Osty && p.IsAlive).Select(p => new Fields {
                 ["id"] = Key(p),

@@ -110,6 +110,48 @@ impl Pack {
         decode(&self.read(target, 32 << 20)?)
     }
 
+    fn atlas_region(&self, tres_path: &str) -> Option<ColorImage> {
+        let bytes = self.read(tres_path, 65536)?;
+        let text = std::str::from_utf8(&bytes).ok()?;
+        let mut atlas_res: Option<&str> = None;
+        let mut region: Option<[usize; 4]> = None;
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if atlas_res.is_none() && trimmed.starts_with("[ext_resource") && trimmed.contains("path=\"res://") {
+                if let Some(rest) = trimmed.split("path=\"res://").nth(1) {
+                    atlas_res = rest.split('"').next();
+                }
+            } else if let Some(rest) = trimmed.strip_prefix("region = Rect2(") {
+                let nums: Vec<usize> = rest
+                    .trim_end_matches(')')
+                    .split(',')
+                    .filter_map(|s| s.trim().parse::<f32>().ok().map(|v| v.max(0.0).round() as usize))
+                    .collect();
+                if nums.len() == 4 {
+                    region = Some([nums[0], nums[1], nums[2], nums[3]]);
+                }
+            }
+        }
+        let atlas_path = atlas_res?;
+        let [rx, ry, rw, rh] = region?;
+        if rw == 0 || rh == 0 {
+            return None;
+        }
+        let import = self.read(&format!("{atlas_path}.import"), 65536)?;
+        let target = std::str::from_utf8(&import)
+            .ok()?
+            .lines()
+            .find_map(|line| {
+                let (key, val) = line.trim().split_once('=')?;
+                if key != "path" && key != "path.bptc" {
+                    return None;
+                }
+                val.trim_matches('"').strip_prefix("res://")
+            })?;
+        let data = self.read(target, 64 << 20)?;
+        decode_region(&data, rx, ry, rw, rh)
+    }
+
     fn material(&self, file: &str) -> Option<[f32; 3]> {
         let bytes = self.read(file, 64 << 10)?;
         let text = std::str::from_utf8(&bytes).ok()?;
@@ -171,6 +213,75 @@ fn decode(data: &[u8]) -> Option<ColorImage> {
                 }
             }
             Some(ColorImage::from_rgba_unmultiplied([width, height], &rgba))
+        }
+        _ => None,
+    }
+}
+
+/// Decodes only the requested sub-rectangle from a GST2 texture (fast BC7 tile decoding for large atlases).
+fn decode_region(data: &[u8], rx: usize, ry: usize, rw: usize, rh: usize) -> Option<ColorImage> {
+    if data.get(..4)? != b"GST2" {
+        return None;
+    }
+    match word(data, 36)? {
+        1 | 2 => {
+            let full = decode(data)?;
+            let [fw, fh] = full.size;
+            if rx >= fw || ry >= fh {
+                return None;
+            }
+            let cw = rw.min(fw - rx);
+            let ch = rh.min(fh - ry);
+            let mut pixels = Vec::with_capacity(cw * ch);
+            for y in 0..ch {
+                let row = (ry + y) * fw + rx;
+                pixels.extend_from_slice(&full.pixels[row..row + cw]);
+            }
+            Some(ColorImage {
+                size: [cw, ch],
+                pixels,
+            })
+        }
+        0 if word(data, 48)? == 22 => {
+            let width = u16::from_le_bytes(data.get(40..42)?.try_into().ok()?) as usize;
+            let height = u16::from_le_bytes(data.get(42..44)?.try_into().ok()?) as usize;
+            if width == 0 || height == 0 || rx >= width || ry >= height {
+                return None;
+            }
+            let cw = rw.min(width - rx);
+            let ch = rh.min(height - ry);
+            let blocks_x = width.div_ceil(4);
+            let blocks_data = data.get(52..)?;
+            let mut rgba = vec![0u8; cw * ch * 4];
+            let mut tile = [0u8; 64];
+            let bx0 = rx / 4;
+            let by0 = ry / 4;
+            let bx1 = (rx + cw - 1) / 4;
+            let by1 = (ry + ch - 1) / 4;
+            for by in by0..=by1 {
+                for bx in bx0..=bx1 {
+                    let block_idx = by * blocks_x + bx;
+                    let start = block_idx.checked_mul(16)?;
+                    let block = blocks_data.get(start..start + 16)?;
+                    bcdec_rs::bc7(block, &mut tile, 16);
+                    for ty in 0..4 {
+                        let py = by * 4 + ty;
+                        if py < ry || py >= ry + ch {
+                            continue;
+                        }
+                        for tx in 0..4 {
+                            let px = bx * 4 + tx;
+                            if px < rx || px >= rx + cw {
+                                continue;
+                            }
+                            let src = (ty * 4 + tx) * 4;
+                            let dst = ((py - ry) * cw + (px - rx)) * 4;
+                            rgba[dst..dst + 4].copy_from_slice(&tile[src..src + 4]);
+                        }
+                    }
+                }
+            }
+            Some(ColorImage::from_rgba_unmultiplied([cw, ch], &rgba))
         }
         _ => None,
     }
@@ -384,10 +495,63 @@ impl GameArt {
             }
             ["energy", "star"] => "images/packed/sprite_fonts/star_icon.png".into(),
             ["energy", id] => format!("images/packed/sprite_fonts/{}_energy_icon.png", slug(id)),
+            ["intent", "buff"] => "images/packed/intents/intent_buff.png".into(),
+            ["intent", "debuff"] => "images/packed/intents/intent_debuff.png".into(),
+            ["intent", "debuffstrong"] | ["intent", "debuff_strong"] => {
+                return pack
+                    .texture("images/packed/intents/debuff/intent_megadebuff_00.png")
+                    .or_else(|| pack.texture("images/packed/intents/intent_debuff.png"));
+            }
+            ["intent", "carddebuff"] | ["intent", "card_debuff"] => {
+                "images/packed/intents/intent_card_debuff.png".into()
+            }
+            ["intent", "statuscard"] | ["intent", "status_card"] => {
+                "images/packed/intents/intent_status_card.png".into()
+            }
+            ["intent", "defend"] => "images/packed/intents/intent_defend.png".into(),
+            ["intent", "heal"] => "images/packed/intents/intent_heal.png".into(),
+            ["intent", "summon"] => "images/packed/intents/intent_summon.png".into(),
+            ["intent", "sleep"] => "images/packed/intents/intent_sleep.png".into(),
+            ["intent", "stun"] => "images/packed/intents/intent_stun.png".into(),
+            ["intent", "escape"] => "images/packed/intents/intent_escape.png".into(),
+            ["intent", "deathblow"] | ["intent", "death_blow"] => {
+                "images/packed/intents/intent_death_blow.png".into()
+            }
+            ["intent", "hidden"] => "images/packed/intents/intent_hidden.png".into(),
+            ["intent", "unknown"] => "images/packed/intents/intent_unknown.png".into(),
             ["intent", level] => format!(
                 "images/packed/intents/attack/intent_attack_{}.png",
                 level.parse::<u8>().ok()?.clamp(1, 5)
             ),
+            ["power", id] => {
+                let s = slug(id);
+                let with_suffix = if s.ends_with("_power") {
+                    s.clone()
+                } else {
+                    format!("{s}_power")
+                };
+                return pack
+                    .atlas_region(&format!("images/atlases/power_atlas.sprites/{with_suffix}.tres"))
+                    .or_else(|| {
+                        pack.atlas_region(&format!("images/atlases/power_atlas.sprites/{s}.tres"))
+                    });
+            }
+            ["ui", "heart"] => {
+                return pack
+                    .atlas_region("images/atlases/ui_atlas.sprites/top_bar/top_bar_heart.tres");
+            }
+            ["ui", "block"] => "images/ui/combat/block.png".into(),
+            ["ui", "deck"] => {
+                return pack
+                    .atlas_region("images/atlases/ui_atlas.sprites/top_bar/top_bar_deck.tres");
+            }
+            ["ui", "gold"] => "images/packed/sprite_fonts/gold_icon.png".into(),
+            ["ui", "potion"] => "images/packed/sprite_fonts/potion_icon.png".into(),
+            ["ui", "card"] => "images/packed/sprite_fonts/card_icon.png".into(),
+            ["ui", "quill"] => {
+                return pack.atlas_region("images/atlases/ui_atlas.sprites/cursor_quill.tres");
+            }
+            ["ui", "reticle"] => "images/ui/combat/combat_reticle.png".into(),
             ["enchant", id] => format!("images/enchantments/{}.png", slug(id)),
             ["emblem", id] => format!("images/ui/top_panel/character_icon_{}.png", slug(id)),
             ["ascension"] => "images/packed/common_ui/top_bar/top_bar_ascension.png".into(),

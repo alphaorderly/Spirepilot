@@ -15,6 +15,7 @@ using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.HoverTips;
 using MegaCrit.Sts2.Core.Localization.DynamicVars;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Powers;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
 
@@ -101,14 +102,18 @@ internal static class RunReader {
             var row = new Fields {
                 ["id"] = p.Id.Entry,
                 ["name"] = Text(() => p.Title.GetFormattedText(), p.Id.Entry),
-                ["amount"] = p.Amount
+                ["type"] = p.TypeForCurrentAmount.ToString(),
+                // HardenedShellPower.Amount is the fixed turn cap; DisplayAmount is remaining damage allowed this turn.
+                ["amount"] = p is HardenedShellPower ? p.DisplayAmount : p.Amount
             };
+            if (p is HardenedShellPower) row["cap"] = p.Amount;
+            if (p is SkittishPower sk && sk.HasGainedBlockThisTurn) row["triggered"] = true;
             string desc = PowerDescription(p);
             if (desc.Length > 0) row["description"] = desc;
             return row;
         }).ToArray();
 
-    public static string PowerDescription(PowerModel power, int? amountOverride = null) {
+    public static string PowerRawDescription(PowerModel power, int? amountOverride = null) {
         if (amountOverride == null && power.IsMutable && power.Owner != null) {
             string tip = Text(() => {
                 foreach (var hover in power.HoverTips) {
@@ -117,7 +122,7 @@ internal static class RunReader {
                 }
                 return "";
             });
-            if (tip.Length > 0) return HudStyle.GameText(tip);
+            if (tip.Length > 0) return tip;
         }
         string formatted = Text(() => {
             var loc = power.Description;
@@ -127,9 +132,12 @@ internal static class RunReader {
             try { loc.Add("energyPrefix", EnergyIconHelper.GetPrefix(power)); } catch (Exception) { }
             return loc.GetFormattedText();
         });
-        if (formatted.Length > 0) return HudStyle.GameText(formatted);
-        return HudStyle.GameText(Text(() => power.GetDumbHoverTip(amountOverride).Description));
+        if (formatted.Length > 0) return formatted;
+        return Text(() => power.GetDumbHoverTip(amountOverride).Description);
     }
+
+    public static string PowerDescription(PowerModel power, int? amountOverride = null) =>
+        HudStyle.GameText(PowerRawDescription(power, amountOverride));
 
     public static string Text(Func<string> getter, string fallback = "") {
         // Localized descriptions can be absent on modded items, or while a scene is being constructed.
@@ -291,7 +299,8 @@ internal static class RunReader {
         } catch (Exception) { }
         if (pile == PileType.Hand) {
             try {
-                int replay = Math.Max(0, Math.Max(card.BaseReplayCount, card.GetEnchantedReplayCount()) + card.ExtraReplayThisTurn);
+                // CardModel.GetEnchantedReplayCount() already includes BaseReplayCount + ExtraReplayThisTurn.
+                int replay = Math.Max(0, card.GetEnchantedReplayCount());
                 if (replay > 0) row["replay"] = replay;
             } catch (Exception) { }
         }

@@ -41,6 +41,8 @@ pub struct CombatStrategy {
 #[derive(Default)]
 pub struct StrategyTracker {
     key: Option<StrategyKey>,
+    /// Key for which `strategy` was generated; differs from `key` when a new phase/spawn occurred.
+    strategy_key: Option<StrategyKey>,
     seen_enemies: HashSet<String>,
     seen_phase_moves: HashSet<(String, String)>,
     min_hp: HashMap<String, i64>,
@@ -100,6 +102,7 @@ impl StrategyTracker {
             self.requested = 0;
             self.pending = false;
             self.strategy = None;
+            self.strategy_key = None;
             return Some((probe, true));
         }
         let joined = enemies.iter().any(|id| !self.seen_enemies.contains(id));
@@ -132,11 +135,19 @@ impl StrategyTracker {
         self.seen_enemies.extend(enemies);
         let key = self.key.as_mut()?;
         key.phase += 1;
+        // Any in-flight request for the previous phase will be cancelled/ignored, so clear pending
+        // so the new phase can immediately claim a fresh request instead of deadlocking.
+        self.pending = false;
         Some((key.clone(), false))
     }
 
     pub fn key(&self) -> Option<&StrategyKey> {
         self.key.as_ref()
+    }
+
+    /// True when the current combat/phase has no up-to-date strategy and no request is in flight.
+    pub fn needs_request(&self) -> bool {
+        self.key.is_some() && !self.pending && self.strategy_key.as_ref() != self.key.as_ref()
     }
 
     /// Spend one request from the per-combat budget.
@@ -158,6 +169,7 @@ impl StrategyTracker {
         match result {
             Ok(strategy) => {
                 self.strategy = Some(strategy);
+                self.strategy_key = Some(key.clone());
                 true
             }
             Err(_) => false,
@@ -212,7 +224,7 @@ fn decorate(briefing: &mut CombatBriefing, strategy: &CombatStrategy, en: bool) 
     if strategy.win_condition.is_empty() {
         return;
     }
-    let line = format!("{} {}", tr(en, "🧠 전투 전략:", "🧠 Combat plan:"), strategy.win_condition);
+    let line = format!("{} {}", tr(en, "전투 전략:", "Combat plan:"), strategy.win_condition);
     if !briefing.contingencies.contains(&line) {
         briefing.contingencies.insert(0, line);
     }
@@ -268,6 +280,25 @@ pub fn request(
         serde_json::from_value(reply).map_err(|_| "Model returned an invalid strategy".to_string())?;
     let enemies: HashSet<&str> = items(input, "enemies").iter().map(|e| s(e, "id")).collect();
     strategy.target_order.retain(|id| enemies.contains(id.as_str()));
+    let run = &input["run"];
+    let known_cards: HashSet<String> = items(input, "options")
+        .iter()
+        .filter(|o| s(o, "kind") == "card")
+        .chain(items(run, "hand").iter())
+        .chain(items(run, "deck").iter())
+        .chain(items(run, "drawPile").iter())
+        .chain(items(run, "discardPile").iter())
+        .flat_map(|c| [s(c, "id"), s(c, "modelId")])
+        .filter(|id| !id.is_empty())
+        .map(|id| id.to_ascii_uppercase())
+        .collect();
+    if !known_cards.is_empty() {
+        let mut seen_hold = HashSet::new();
+        strategy.hold_cards.retain(|id| {
+            let norm = id.trim().to_ascii_uppercase();
+            !norm.is_empty() && known_cards.contains(&norm) && seen_hold.insert(norm)
+        });
+    }
     strategy.threats.truncate(3);
     strategy.hold_cards.truncate(5);
     Ok(strategy)
@@ -357,5 +388,30 @@ mod tests {
         // Entering phase 3 bumps phase again.
         let f4 = frame(json!([{"id":"test:1","hp":80,"maxHp":100,"moveId":"PHASE3_LACERATE_MOVE"}]));
         assert_eq!(t.observe(&f4).unwrap().0.phase, 2);
+    }
+
+    #[test]
+    fn phase_transition_clears_pending_and_marks_needs_request_even_with_existing_strategy() {
+        let mut t = StrategyTracker::default();
+        let (k0, _) = t.observe(&frame(json!([{"id":"boss:1","hp":100,"maxHp":100}]))).unwrap();
+        assert!(t.needs_request());
+        assert!(t.claim(2));
+        assert!(!t.needs_request(), "in-flight request satisfies current phase");
+
+        // Phase shift while Phase 0 is still in-flight must clear pending so Phase 1 can claim immediately!
+        let (k1, _) = t.observe(&frame(json!([{"id":"boss:1","hp":100},{"id":"add:1","hp":30}]))).unwrap();
+        assert_eq!(k1.phase, 1);
+        assert!(!t.pending);
+        assert!(t.needs_request());
+        assert!(t.claim(2));
+        assert!(!t.accept(&k0, Ok(CombatStrategy::default())));
+        assert!(t.accept(&k1, Ok(CombatStrategy { win_condition: "Phase 1".into(), ..Default::default() })));
+        assert!(!t.needs_request());
+
+        // Subsequent phase shift after strategy is already Some must STILL need a fresh request.
+        let (k2, _) = t.observe(&frame(json!([{"id":"boss:1","hp":100},{"id":"add:1","hp":30},{"id":"add:2","hp":30}]))).unwrap();
+        assert_eq!(k2.phase, 2);
+        assert!(t.strategy.is_some(), "keeps previous strategy as fallback while planning next phase");
+        assert!(t.needs_request(), "must allow Phase 2 request despite existing Phase 1 strategy");
     }
 }

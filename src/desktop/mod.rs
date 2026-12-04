@@ -1,6 +1,7 @@
 mod art_cache;
 mod hud;
 mod controls;
+mod icons;
 mod live;
 mod hud_presentation;
 mod preferences;
@@ -231,12 +232,17 @@ impl Desktop {
                 {
                     match action {
                         hud::HudAction::Cancel => self.coach.cancel_combat(),
-                        hud::HudAction::Request { focus, force } => {
-                            if matches!(self.coach.live_state, crate::coach::LiveState::Failed(_)) {
-                                self.coach.retry_live();
+                        hud::HudAction::SetCombatAutoMode(mode) => {
+                            match self.coach.set_combat_auto_mode(mode) {
+                                Ok(()) => self.prefs.draft.combat_auto_mode = mode,
+                                Err(e) => self.coach.status = e,
                             }
+                        }
+                        hud::HudAction::Request { focus, force } => {
+                            let retry = force
+                                || matches!(self.coach.live_state, crate::coach::LiveState::Failed(_));
                             self.coach
-                                .request_combat_with_focus(focus.as_deref(), force);
+                                .request_combat_with_focus(focus.as_deref(), retry);
                         }
                     }
                 }
@@ -380,11 +386,11 @@ impl Desktop {
                         .unwrap_or_else(|| "—".into());
 
                     let (mode_text, mode_color) = if self.replay {
-                        ("◆ Offline · Replay", CAUTION)
+                        ("Offline · Replay", CAUTION)
                     } else if advice.is_some() {
-                        ("◆ Live · AI", GOLD)
+                        ("Live · AI", GOLD)
                     } else {
-                        ("◆ Live", MUTED)
+                        ("Live", MUTED)
                     };
 
                     bevel_box(
@@ -438,27 +444,35 @@ impl Desktop {
                 }
                 ui.label(RichText::new(id).font(bold_font(14.0)).color(GOLD));
             }
-            let mut stats = Vec::new();
             if let (Some(act), Some(floor)) = (run["act"].as_i64(), run["floor"].as_i64()) {
-                stats.push(if en {
-                    format!("Act {act} · F{floor}")
-                } else {
-                    format!("{act}막 {floor}층")
-                });
+                ui.label(RichText::new("|").color(DIM));
+                ui.label(
+                    RichText::new(if en {
+                        format!("Act {act} · F{floor}")
+                    } else {
+                        format!("{act}막 {floor}층")
+                    })
+                    .size(13.5)
+                    .color(MUTED),
+                );
             }
             if let Some(hp) = run["hp"].as_i64() {
-                if let Some(max_hp) = run["maxHp"].as_i64() {
-                    stats.push(format!("HP {hp}/{max_hp}"));
-                } else {
-                    stats.push(format!("HP {hp}"));
+                ui.label(RichText::new("|").color(DIM));
+                if let Some(tex) = self.art.get("ui:heart") {
+                    ui.image((tex.id(), egui::vec2(16., 16.)));
                 }
+                let hp_str = match run["maxHp"].as_i64() {
+                    Some(max_hp) => format!("{hp}/{max_hp}"),
+                    None => format!("{hp}"),
+                };
+                ui.label(RichText::new(hp_str).size(13.5).color(INK));
             }
             if let Some(gold) = run["gold"].as_i64() {
-                stats.push(format!("{gold}G"));
-            }
-            for item in stats {
                 ui.label(RichText::new("|").color(DIM));
-                ui.label(RichText::new(item).size(13.5).color(MUTED));
+                if let Some(tex) = self.art.get("ui:gold") {
+                    ui.image((tex.id(), egui::vec2(16., 16.)));
+                }
+                ui.label(RichText::new(format!("{gold}G")).size(13.5).color(GOLD));
             }
             if let Some(version) = state["gameVersion"].as_str() {
                 ui.label(RichText::new("|").color(DIM));
@@ -500,16 +514,19 @@ impl Desktop {
                 ui.add_space(6.0);
                 // Quick switch between automatic and manual briefings without opening settings.
                 let mode = self.coach.settings.combat_auto_mode;
-                let label = match mode {
-                    AutoMode::Always => tr(en, "⟳ 자동", "⟳ Auto"),
-                    AutoMode::Danger => tr(en, "⟳ 위험 시 자동", "⟳ Auto on danger"),
-                    AutoMode::Manual => tr(en, "✋ 수동", "✋ Manual"),
-                    AutoMode::Off => tr(en, "AI 끔", "AI off"),
+                let (mode_icon, label) = match mode {
+                    AutoMode::Always => (Some(icons::UiIcon::AutoSync), tr(en, "자동", "Auto")),
+                    AutoMode::Danger => (Some(icons::UiIcon::AutoSync), tr(en, "위험 시 자동", "Auto on danger")),
+                    AutoMode::Manual => (Some(icons::UiIcon::ManualHand), tr(en, "수동", "Manual")),
+                    AutoMode::Off => (None, tr(en, "AI 끔", "AI off")),
                 };
                 let next = match mode {
                     AutoMode::Always | AutoMode::Danger => AutoMode::Manual,
                     AutoMode::Manual | AutoMode::Off => AutoMode::Always,
                 };
+                if let Some(ic) = mode_icon {
+                    icons::show(ui, ic, 15.0);
+                }
                 if style_kit::ui_tab_button(ui, label, mode.automatic())
                     .on_hover_text(tr(en, "클릭해서 자동/수동 전환", "Click to switch automatic/manual"))
                     .clicked()
@@ -520,18 +537,27 @@ impl Desktop {
                     }
                 }
                 if self.coach.strategy_pending() {
-                    ui.label(RichText::new(tr(en, "🧠 전투 전략 수립 중…", "🧠 Planning the combat…")).color(MUTED));
+                    icons::show(ui, icons::UiIcon::AiStrategist, 16.0);
+                    ui.label(RichText::new(tr(en, "전투 전략 수립 중…", "Planning the combat…")).color(MUTED));
                 }
                 match &self.coach.live_state {
                     LiveState::Idle if mode == AutoMode::Off => {}
                     LiveState::Waiting => {
                         ui.label(tr(en, "AI 브리핑 분석 중…", "Analyzing turn…"));
-                        if ui.button(tr(en, "✕ 취소", "✕ Cancel")).clicked() {
+                        if let Some(tex) = icons::texture(ui.ctx(), icons::UiIcon::CloseX) {
+                            if ui.add(egui::Button::image_and_text((tex.id(), egui::vec2(13., 13.)), tr(en, "취소", "Cancel"))).clicked() {
+                                self.coach.cancel_combat();
+                            }
+                        } else if ui.button(tr(en, "취소", "Cancel")).clicked() {
                             self.coach.cancel_combat();
                         }
                     }
                     LiveState::CombatReady => {
-                        if ui.button(tr(en, "전략 브리핑", "Turn briefing")).clicked() {
+                        if let Some(tex) = icons::texture(ui.ctx(), icons::UiIcon::AiStrategist) {
+                            if ui.add(egui::Button::image_and_text((tex.id(), egui::vec2(15., 15.)), tr(en, "전략 브리핑", "Turn briefing"))).clicked() {
+                                self.coach.request_combat_with_focus(None, false);
+                            }
+                        } else if ui.button(tr(en, "전략 브리핑", "Turn briefing")).clicked() {
                             self.coach.request_combat_with_focus(None, false);
                         }
                     }
@@ -545,7 +571,11 @@ impl Desktop {
                         }
                     }
                     LiveState::Idle => {
-                        if ui.button(tr(en, "↻ 재분석", "↻ Re-analyze")).clicked() {
+                        if let Some(tex) = icons::texture(ui.ctx(), icons::UiIcon::AutoSync) {
+                            if ui.add(egui::Button::image_and_text((tex.id(), egui::vec2(14., 14.)), tr(en, "재분석", "Re-analyze"))).clicked() {
+                                self.coach.request_combat_with_focus(None, true);
+                            }
+                        } else if ui.button(tr(en, "재분석", "Re-analyze")).clicked() {
                             self.coach.request_combat_with_focus(None, true);
                         }
                     }
@@ -666,13 +696,15 @@ impl eframe::App for Desktop {
                 *prefs = Some(self.hud_client.display_settings(&self.coach.settings));
             }
             let reply = self.live.frame.as_deref().filter(|f| hud::integrated(f)).map(|frame| {
-                self.hud_client.reply_with_route(
+                self.hud_client.reply_with_combat(
                     frame,
                     &self.coach.settings,
                     &self.coach.live_state,
                     self.coach.advice.as_ref(),
                     self.hidden_revision == Some(self.coach.scene_revision()),
                     self.selected_route.as_deref(),
+                    &self.coach.combat_focus,
+                    self.coach.strategy_pending(),
                 )
             });
             if let Ok(mut slot) = self.watch.hud.lock() {

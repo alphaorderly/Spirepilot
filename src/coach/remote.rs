@@ -276,6 +276,15 @@ pub(super) fn generate_combat(
         Err(err) if is_flagged_prompt(&err) => {
             let mut neutral = input.clone();
             strip_names(&mut neutral["game"]);
+            // Also remove localized card display names from tactics.notSimulated and free-text strategy prose.
+            if let Some(tactics) = neutral.get_mut("tactics").and_then(Value::as_object_mut) {
+                tactics.remove("notSimulated");
+            }
+            if let Some(strat) = neutral.get_mut("strategy").and_then(Value::as_object_mut) {
+                strat.remove("winCondition");
+                strat.remove("threats");
+                strat.remove("potionPolicy");
+            }
             let system = format!(
                 "{system} Display names were removed from the game data; refer to cards by type or effect and to enemies by id."
             );
@@ -2300,11 +2309,8 @@ impl Codex {
 
         if refs {
             let mut ids = HashSet::new();
+            // Live combat briefings skip Codex fetches to stay fast (see coach::worker).
             let subjects: Vec<_> = match screen {
-                "combat" => items(input, "enemies")
-                    .iter()
-                    .map(|e| ("monsters", model(e)))
-                    .collect(),
                 "event" | "ancient" => vec![("events", s(input, "eventId"))],
                 "map" | "rest" => {
                     let mut bosses = vec![(
