@@ -1,5 +1,25 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect x="10" y="12" width="44" height="9" rx="3" fill="#EDE7DF" stroke="#101A20" stroke-width="3"/>
-  <rect x="10" y="27.5" width="44" height="9" rx="3" fill="#EDE7DF" stroke="#101A20" stroke-width="3"/>
-  <rect x="10" y="43" width="44" height="9" rx="3" fill="#EDE7DF" stroke="#101A20" stroke-width="3"/>
+  <defs>
+    <linearGradient id="bar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FAF6EE"/>
+      <stop offset="100%" stop-color="#B0BAC6"/>
+    </linearGradient>
+    <linearGradient id="pip" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFF2B8"/>
+      <stop offset="100%" stop-color="#C88224"/>
+    </linearGradient>
+  </defs>
+  <g stroke="#0E161C" stroke-width="3.0" stroke-linejoin="round">
+    <polygon points="12.5,9.5 18.5,15.5 12.5,21.5 6.5,15.5" fill="url(#pip)"/>
+    <polygon points="12.5,26.0 18.5,32.0 12.5,38.0 6.5,32.0" fill="url(#pip)"/>
+    <polygon points="12.5,42.5 18.5,48.5 12.5,54.5 6.5,48.5" fill="url(#pip)"/>
+    <rect x="23.5" y="10.5" width="33.5" height="10.0" rx="3.5" fill="url(#bar)"/>
+    <rect x="23.5" y="27.0" width="33.5" height="10.0" rx="3.5" fill="url(#bar)"/>
+    <rect x="23.5" y="43.5" width="33.5" height="10.0" rx="3.5" fill="url(#bar)"/>
+  </g>
+  <g stroke="#FFFFFF" stroke-width="1.4" stroke-linecap="round" opacity="0.7">
+    <line x1="27.5" y1="13.5" x2="53.0" y2="13.5"/>
+    <line x1="27.5" y1="30.0" x2="53.0" y2="30.0"/>
+    <line x1="27.5" y1="46.5" x2="53.0" y2="46.5"/>
+  </g>
 </svg>

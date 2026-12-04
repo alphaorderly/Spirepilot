@@ -1,6 +1,21 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect x="9" y="9" width="20" height="20" rx="3" fill="#EDE7DF" stroke="#101A20" stroke-width="3"/>
-  <rect x="35" y="9" width="20" height="20" rx="3" fill="#EDE7DF" stroke="#101A20" stroke-width="3"/>
-  <rect x="9" y="35" width="20" height="20" rx="3" fill="#EDE7DF" stroke="#101A20" stroke-width="3"/>
-  <rect x="35" y="35" width="20" height="20" rx="3" fill="#EDE7DF" stroke="#101A20" stroke-width="3"/>
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FAF6EE"/>
+      <stop offset="65%" stop-color="#DFD7CA"/>
+      <stop offset="100%" stop-color="#A6B0BC"/>
+    </linearGradient>
+  </defs>
+  <g stroke="#0E161C" stroke-width="3.2" stroke-linejoin="round">
+    <rect x="7" y="7" width="21.5" height="21.5" rx="4" fill="url(#tile)"/>
+    <rect x="35.5" y="7" width="21.5" height="21.5" rx="4" fill="url(#tile)"/>
+    <rect x="7" y="35.5" width="21.5" height="21.5" rx="4" fill="url(#tile)"/>
+    <rect x="35.5" y="35.5" width="21.5" height="21.5" rx="4" fill="url(#tile)"/>
+  </g>
+  <g stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" opacity="0.75">
+    <line x1="11.5" y1="11.2" x2="24" y2="11.2"/>
+    <line x1="40" y1="11.2" x2="52.5" y2="11.2"/>
+    <line x1="11.5" y1="39.7" x2="24" y2="39.7"/>
+    <line x1="40" y1="39.7" x2="52.5" y2="39.7"/>
+  </g>
 </svg>

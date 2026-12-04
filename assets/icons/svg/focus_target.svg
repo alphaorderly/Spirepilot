@@ -1,9 +1,25 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <circle cx="32" cy="32" r="20" fill="none" stroke="#101A20" stroke-width="8"/>
-  <circle cx="32" cy="32" r="20" fill="none" stroke="#EF8585" stroke-width="4"/>
-  <circle cx="32" cy="32" r="7" fill="#EF8585" stroke="#101A20" stroke-width="2.5"/>
-  <line x1="32" y1="4" x2="32" y2="16" stroke="#EF8585" stroke-width="4.5" stroke-linecap="round"/>
-  <line x1="32" y1="48" x2="32" y2="60" stroke="#EF8585" stroke-width="4.5" stroke-linecap="round"/>
-  <line x1="4" y1="32" x2="16" y2="32" stroke="#EF8585" stroke-width="4.5" stroke-linecap="round"/>
-  <line x1="48" y1="32" x2="60" y2="32" stroke="#EF8585" stroke-width="4.5" stroke-linecap="round"/>
+  <defs>
+    <linearGradient id="crim" x1="12" y1="8" x2="52" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFB8B8"/>
+      <stop offset="45%" stop-color="#EE6262"/>
+      <stop offset="100%" stop-color="#A8242E"/>
+    </linearGradient>
+    <radialGradient id="core" cx="42%" cy="38%" r="60%">
+      <stop offset="0%" stop-color="#FFE0D8"/>
+      <stop offset="45%" stop-color="#F25A5A"/>
+      <stop offset="100%" stop-color="#9A1D28"/>
+    </radialGradient>
+  </defs>
+  <!-- Outer forged ring (even-odd annulus with clean ink outline inside & out) -->
+  <path d="M32 10 A22 22 0 1 0 32 54 A22 22 0 1 0 32 10 Z M32 16.5 A15.5 15.5 0 1 1 32 47.5 A15.5 15.5 0 1 1 32 16.5 Z"
+        fill="url(#crim)" fill-rule="evenodd" stroke="#0E161C" stroke-width="2.8" stroke-linejoin="round"/>
+  <!-- 4 directional forged crosshair blades with full dark ink outlines -->
+  <polygon points="32,3.5 35.8,14.5 32,19.5 28.2,14.5" fill="url(#crim)" stroke="#0E161C" stroke-width="2.6" stroke-linejoin="round"/>
+  <polygon points="32,60.5 35.8,49.5 32,44.5 28.2,49.5" fill="url(#crim)" stroke="#0E161C" stroke-width="2.6" stroke-linejoin="round"/>
+  <polygon points="3.5,32 14.5,28.2 19.5,32 14.5,35.8" fill="url(#crim)" stroke="#0E161C" stroke-width="2.6" stroke-linejoin="round"/>
+  <polygon points="60.5,32 49.5,28.2 44.5,32 49.5,35.8" fill="url(#crim)" stroke="#0E161C" stroke-width="2.6" stroke-linejoin="round"/>
+  <!-- Center bullseye gem -->
+  <circle cx="32" cy="32" r="6.8" fill="url(#core)" stroke="#0E161C" stroke-width="2.8"/>
+  <circle cx="30.2" cy="30.2" r="2.0" fill="#FFF2EC" opacity="0.85"/>
 </svg>
