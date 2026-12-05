@@ -24,6 +24,9 @@ internal static class HudIcons {
     public static Texture2D? Quill => LoadGame("res://images/atlases/ui_atlas.sprites/cursor_quill.tres") ?? Svg("quill_pen");
     public static Texture2D? Reticle => LoadGame("res://images/ui/combat/combat_reticle.png") ?? Svg("focus_target");
     public static Texture2D? BackButton => LoadGame("res://images/atlases/ui_atlas.sprites/back_button.tres");
+    public static Texture2D? PatternArrow => LoadGame("res://images/atlases/ui_atlas.sprites/settings_tiny_right_arrow.tres")
+        ?? LoadGame("res://images/ui/cards/upgrade_preview/upgrade_arrow.png")
+        ?? ChevronRight;
     public static Texture2D? ColorTabBar => LoadGame("res://images/ui/color_tab_bar.png");
     public static Texture2D? HealthBarBg => LoadGame("res://images/ui/combat/health_bar_bg.png");
 

@@ -22,7 +22,8 @@ internal sealed record EnemyIntentGlyph(
     Texture2D? Icon,
     int? Damage,
     int Hits,
-    int? CardCount
+    int? CardCount,
+    int? Amount = null
 );
 
 internal sealed record EnemyMoveEffect(
@@ -63,10 +64,18 @@ internal sealed record EnemyMoveSummary(
     EnemyMoveEffect[]? Effects = null
 );
 
+internal sealed record EnemyCycleStep(
+    string StateId,
+    EnemyIntentGlyph[] Intents,
+    EnemyMoveEffect[] Effects,
+    string[] Details
+);
+
 internal sealed record EnemyCycleSummary(
     bool Deterministic,
     int CurrentIndex,
-    string[] Steps
+    string[] Steps,
+    EnemyCycleStep[]? StepDetails = null
 );
 
 internal sealed record EnemyPatternSnapshot(
@@ -255,12 +264,12 @@ internal static class MonsterPatternReader {
                 ? FormatMoveShortPair(enemy, state, currentMove)
                 : ("?", "?");
 
-            var currentIntents = currentMove != null
-                ? BuildIntentGlyphs(enemy, state, currentMove, isLiveCurrent: true)
-                : Array.Empty<EnemyIntentGlyph>();
             var currentEffects = currentMove != null
                 ? ResolveMoveEffects(currentMove, state)
                 : Array.Empty<EnemyMoveEffect>();
+            var currentIntents = currentMove != null
+                ? BuildIntentGlyphs(enemy, state, currentMove, isLiveCurrent: true, currentEffects)
+                : Array.Empty<EnemyIntentGlyph>();
             var activePowers = enemy.Powers.Where(p => p.IsVisible).Select(p => {
                 Texture2D? pIcon = null;
                 try { pIcon = p.Icon; } catch (Exception) { }
@@ -504,8 +513,8 @@ internal static class MonsterPatternReader {
         }
 
         string kind = kinds.Count > 0 ? string.Join(" + ", kinds) : "Unknown";
-        var intents = BuildIntentGlyphs(enemy, state, move, isLiveCurrent: false);
         var effects = ResolveMoveEffects(move, state);
+        var intents = BuildIntentGlyphs(enemy, state, move, isLiveCurrent: false, effects);
         var details = FormatEffectDetails(effects);
         return new EnemyMoveSummary(
             StateId: move.Id,
@@ -524,7 +533,12 @@ internal static class MonsterPatternReader {
         );
     }
 
-    private static EnemyIntentGlyph[] BuildIntentGlyphs(Creature enemy, ICombatState state, MoveState move, bool isLiveCurrent) {
+    private static EnemyIntentGlyph[] BuildIntentGlyphs(
+        Creature enemy, ICombatState state, MoveState move, bool isLiveCurrent, EnemyMoveEffect[]? effects = null) {
+        int? blockAmount = effects?.FirstOrDefault(e => e.Kind == "block" && e.Amount is > 0)?.Amount;
+        int? healAmount = effects?.FirstOrDefault(e => e.Kind == "heal" && e.Amount is > 0)?.Amount;
+        int? cardFallback = effects?.FirstOrDefault(e => e.Kind == "card" && e.Amount is > 0)?.Amount;
+
         var list = new List<EnemyIntentGlyph>(move.Intents.Count);
         foreach (var intent in move.Intents) {
             if (intent is AttackIntent atk) {
@@ -536,11 +550,18 @@ internal static class MonsterPatternReader {
                     : HudIcons.Intent(IntentType.Attack, total);
                 list.Add(new EnemyIntentGlyph(IntentType.Attack, icon, dmg, hits, null));
             } else {
-                int? cardCount = intent is StatusIntent si && si.CardCount > 0 ? si.CardCount : null;
+                int? cardCount = intent is StatusIntent si && si.CardCount > 0
+                    ? si.CardCount
+                    : intent.IntentType is IntentType.StatusCard or IntentType.CardDebuff ? cardFallback : null;
+                int? amount = intent.IntentType switch {
+                    IntentType.Defend => blockAmount,
+                    IntentType.Heal => healAmount,
+                    _ => null
+                };
                 var icon = isLiveCurrent
                     ? HudIcons.IntentFromLive(intent, state.PlayerCreatures, enemy)
                     : HudIcons.Intent(intent.IntentType);
-                list.Add(new EnemyIntentGlyph(intent.IntentType, icon, null, 1, cardCount));
+                list.Add(new EnemyIntentGlyph(intent.IntentType, icon, null, 1, cardCount, amount));
             }
         }
         return list.ToArray();
@@ -560,8 +581,16 @@ internal static class MonsterPatternReader {
             if (cursor is not MoveState ms) return null;
             if (indexById.TryGetValue(ms.Id, out int loopStart)) {
                 if (loopStart == 0 && ordered.Count >= 1 && ordered.Count <= 6) {
-                    var tokens = ordered.Select(m => FormatCompactToken(enemy, state, m)).ToArray();
-                    return new EnemyCycleSummary(true, 0, tokens);
+                    var tokens = new string[ordered.Count];
+                    var details = new EnemyCycleStep[ordered.Count];
+                    for (int i = 0; i < ordered.Count; i++) {
+                        var m = ordered[i];
+                        tokens[i] = FormatCompactToken(enemy, state, m);
+                        var eff = ResolveMoveEffects(m, state);
+                        var glyphs = BuildIntentGlyphs(enemy, state, m, isLiveCurrent: false, eff);
+                        details[i] = new EnemyCycleStep(m.Id, glyphs, eff, FormatEffectDetails(eff));
+                    }
+                    return new EnemyCycleSummary(true, 0, tokens, details);
                 }
                 return null;
             }
