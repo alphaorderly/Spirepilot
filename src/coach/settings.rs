@@ -38,7 +38,22 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), String> {
         stream.write_all(data)?;
         stream.sync_all()?;
         drop(stream);
-        fs::rename(&temp, path)
+        let mut last_err = None;
+        for attempt in 0..5u64 {
+            match fs::rename(&temp, path) {
+                Ok(()) => return Ok(()),
+                Err(err)
+                    if cfg!(windows)
+                        && err.kind() == std::io::ErrorKind::PermissionDenied
+                        && attempt < 4 =>
+                {
+                    last_err = Some(err);
+                    std::thread::sleep(std::time::Duration::from_millis(12 * (attempt + 1)));
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| std::io::Error::other("rename failed")))
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temp);
@@ -222,6 +237,25 @@ pub enum AutoMode {
 impl AutoMode {
     pub fn automatic(self) -> bool {
         matches!(self, Self::Danger | Self::Always)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Always => "always",
+            Self::Danger => "danger",
+            Self::Manual => "manual",
+            Self::Off => "off",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "always" => Some(Self::Always),
+            "danger" => Some(Self::Danger),
+            "manual" => Some(Self::Manual),
+            "off" => Some(Self::Off),
+            _ => None,
+        }
     }
 }
 

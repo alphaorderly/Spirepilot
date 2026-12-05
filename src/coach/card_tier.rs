@@ -61,7 +61,11 @@ pub(super) fn changed_cards(log: &Value, version: &str) -> Option<HashSet<String
             continue;
         }
         for field in ["added", "removed", "changed"] {
-            for card in category[field].as_array()? {
+            let list = match category.get(field) {
+                None | Some(Value::Null) => continue,
+                Some(v) => v.as_array()?,
+            };
+            for card in list {
                 // Cosmetic edits alone do not invalidate an otherwise usable sample.
                 if field == "changed"
                     && card["changes"].as_array().is_some_and(|changes| {

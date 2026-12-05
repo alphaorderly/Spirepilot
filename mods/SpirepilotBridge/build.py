@@ -35,12 +35,12 @@ def compiler_path():
 def check_named_bindings(references, work, compiler):
     # These references use names at runtime so a successful bridge compilation alone cannot check them.
     bindings = set()
-    sources = [ROOT / "src/SceneIndex.cs", ROOT / "src/CombatUiHider.cs", ROOT / "src/CombatHandLayout.cs", *sorted((ROOT / "src/Readers").glob("*.cs"))]
+    sources = sorted((ROOT / "src").rglob("*.cs"))
     for source in sources:
         for line in source.read_text(encoding="utf-8").splitlines():
             names = re.findall(r'"(N[A-Z]\w+)"', line)
-            fields = re.findall(r'typeof\((\w+)\)\.GetField\("(\w+)"', line)
-            for name in names + [f"{owner}.{field}" for owner, field in fields]:
+            members = re.findall(r'typeof\((\w+)\)\.Get(?:Field|Property|Method)\("(\w+)"', line)
+            for name in names + [f"{owner}.{member}" for owner, member in members]:
                 bindings.add((source.relative_to(ROOT).as_posix(), name))
     manifest = work / "bindings.tsv"
     manifest.write_text("".join(f"{path}\t{name}\n" for path, name in sorted(bindings)), encoding="utf-8")

@@ -139,17 +139,23 @@ internal static class CardEffectReader {
         return model;
     }
 
+    private static (decimal Vulnerable, decimal Weak) BaseDebuffMultipliers(Player player, Creature? enemy) {
+        decimal vulnerable = 1.5m, weak = 0.75m;
+        if (enemy != null) {
+            if (player.GetRelic<PaperPhrog>() is { } phrog)
+                vulnerable = phrog.ModifyVulnerableMultiplier(enemy, vulnerable, ValueProp.Move, player.Creature, null);
+            if (player.Creature.GetPower<CrueltyPower>() is { } cruelty)
+                vulnerable = cruelty.ModifyVulnerableMultiplier(enemy, vulnerable, ValueProp.Move, player.Creature, null);
+            if (player.GetRelic<PaperKrane>() is { } krane)
+                weak = krane.ModifyWeakMultiplier(player.Creature, weak, ValueProp.Move, enemy, null);
+        }
+        return (vulnerable, weak);
+    }
+
     /// <summary>Damage multipliers for debuffs applied mid-turn, including relics and powers that change them.</summary>
     public static void DebuffMultipliers(Fields run, Player player, IEnumerable<Creature> enemies) {
         try {
-            decimal vulnerable = 1.5m, weak = 0.75m;
-            var sample = enemies.FirstOrDefault();
-            if (player.GetRelic<PaperPhrog>() is { } phrog && sample != null)
-                vulnerable = phrog.ModifyVulnerableMultiplier(sample, vulnerable, ValueProp.Move, player.Creature, null);
-            if (player.Creature.GetPower<CrueltyPower>() is { } cruelty && sample != null)
-                vulnerable = cruelty.ModifyVulnerableMultiplier(sample, vulnerable, ValueProp.Move, player.Creature, null);
-            if (player.GetRelic<PaperKrane>() is { } krane && sample != null)
-                weak = krane.ModifyWeakMultiplier(player.Creature, weak, ValueProp.Move, sample, null);
+            var (vulnerable, weak) = BaseDebuffMultipliers(player, enemies.FirstOrDefault());
             // Vulnerable applied to enemies scales my attacks; Weak applied to enemies scales their attacks on me.
             run["enemyVulnerableMultiplier"] = (double)vulnerable;
             run["enemyWeakMultiplier"] = (double)weak;
@@ -160,14 +166,8 @@ internal static class CardEffectReader {
     public static void EnemyDebuffMultipliers(Fields enemyRow, Player player, Creature enemy) {
         try {
             if (enemy.GetPower<DebilitatePower>() is not { } debilitate) return;
-            decimal vulnerable = 1.5m, weak = 0.75m;
-            if (player.GetRelic<PaperPhrog>() is { } phrog)
-                vulnerable = phrog.ModifyVulnerableMultiplier(enemy, vulnerable, ValueProp.Move, player.Creature, null);
-            if (player.Creature.GetPower<CrueltyPower>() is { } cruelty)
-                vulnerable = cruelty.ModifyVulnerableMultiplier(enemy, vulnerable, ValueProp.Move, player.Creature, null);
+            var (vulnerable, weak) = BaseDebuffMultipliers(player, enemy);
             vulnerable = debilitate.ModifyVulnerableMultiplier(enemy, vulnerable, ValueProp.Move, player.Creature, null);
-            if (player.GetRelic<PaperKrane>() is { } krane)
-                weak = krane.ModifyWeakMultiplier(player.Creature, weak, ValueProp.Move, enemy, null);
             weak = debilitate.ModifyWeakMultiplier(player.Creature, weak, ValueProp.Move, enemy, null);
             enemyRow["vulnerableMultiplier"] = (double)vulnerable;
             enemyRow["weakMultiplier"] = (double)weak;
@@ -202,13 +202,11 @@ internal static class CardEffectReader {
     private static void ScanMethod(MethodInfo method, List<ScannedApply> applies, ref bool energy,
             ref bool energyConditional, ref bool damagesSelf, ref bool xHits, ref bool stars, ref bool incomplete, HashSet<MethodInfo> visited) {
         if (!visited.Add(method)) return;
-        var asyncType = method.GetCustomAttribute<AsyncStateMachineAttribute>()?.StateMachineType;
-        if (asyncType?.GetMethod("MoveNext", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic) is { } moveNext
-            && moveNext != method) {
+        if (IlReader.UnwrapAsyncMoveNext(method) is { } moveNext) {
             ScanMethod(moveNext, applies, ref energy, ref energyConditional, ref damagesSelf, ref xHits, ref stars, ref incomplete, visited);
             return;
         }
-        var instrs = MonsterPatternReader.ReadIl(method);
+        var instrs = IlReader.Read(method);
         if (instrs.Count == 0) incomplete = true;
         var locals = method.GetMethodBody()?.LocalVariables.Select(l => l.LocalType).ToArray() ?? Type.EmptyTypes;
         string TargetOf(int callIdx) => ReceiverOf(instrs, callIdx, locals);
@@ -285,7 +283,7 @@ internal static class CardEffectReader {
     /// awaiter (`ldarg.0; ldfld &lt;&gt;u__N`). Null-conditional (`?.`) branches land before the call.
     /// Loops also count as conditional, which only makes the simulator more cautious.
     /// </summary>
-    private static bool IsConditional(List<MonsterPatternReader.IlInstr> instrs, int callIdx) {
+    private static bool IsConditional(List<IlReader.IlInstr> instrs, int callIdx) {
         int call = instrs[callIdx].Offset;
         for (int i = 0; i < callIdx; i++) {
             var ins = instrs[i];
@@ -295,7 +293,7 @@ internal static class CardEffectReader {
         return false;
     }
 
-    private static bool IsAwaitResume(List<MonsterPatternReader.IlInstr> instrs, int offset) {
+    private static bool IsAwaitResume(List<IlReader.IlInstr> instrs, int offset) {
         int idx = instrs.FindIndex(x => x.Offset == offset);
         if (idx < 0) return false;
         for (int i = idx; i < Math.Min(instrs.Count, idx + 2); i++) {
@@ -308,7 +306,7 @@ internal static class CardEffectReader {
     }
 
     /// <summary>Amount negated in the argument setup (e.g. "-Strength" debuffs) since the previous command call.</summary>
-    private static bool IsNegated(List<MonsterPatternReader.IlInstr> instrs, int callIdx) {
+    private static bool IsNegated(List<IlReader.IlInstr> instrs, int callIdx) {
         for (int i = callIdx - 1; i >= Math.Max(0, callIdx - 40); i--) {
             if (instrs[i].Operand is not MethodInfo m) continue;
             if (IsBoundary(m)) break;
@@ -325,7 +323,7 @@ internal static class CardEffectReader {
     /// The argument setup since the previous command call reads the card's DynamicVars, directly or through
     /// a local hoisted earlier (`int amount = DynamicVars["Power"].IntValue;`).
     /// </summary>
-    private static bool ReadsVars(List<MonsterPatternReader.IlInstr> instrs, int callIdx, HashSet<object> varSlots) {
+    private static bool ReadsVars(List<IlReader.IlInstr> instrs, int callIdx, HashSet<object> varSlots) {
         for (int i = callIdx - 1; i >= Math.Max(0, callIdx - 40); i--) {
             var ins = instrs[i];
             if (ins.Operand is MethodInfo m) {
@@ -339,7 +337,7 @@ internal static class CardEffectReader {
     }
 
     /// <summary>Fields/locals whose stored value was computed from a DynamicVars read just before the store.</summary>
-    private static HashSet<object> VarDerivedSlots(List<MonsterPatternReader.IlInstr> instrs) {
+    private static HashSet<object> VarDerivedSlots(List<IlReader.IlInstr> instrs) {
         var slots = new HashSet<object>();
         for (int i = 0; i < instrs.Count; i++) {
             if (Slot(instrs[i], load: false) is not { } slot) continue;
@@ -352,7 +350,7 @@ internal static class CardEffectReader {
     }
 
     /// <summary>The field or local slot a load/store instruction touches.</summary>
-    private static object? Slot(MonsterPatternReader.IlInstr ins, bool load) {
+    private static object? Slot(IlReader.IlInstr ins, bool load) {
         if (ins.Operand is FieldInfo f && ins.OpCode == (load ? OpCodes.Ldfld : OpCodes.Stfld)) return f;
         int? n = load ? LocalLoaded(ins)
             : ins.OpCode == OpCodes.Stloc_0 ? 0 : ins.OpCode == OpCodes.Stloc_1 ? 1
@@ -369,7 +367,7 @@ internal static class CardEffectReader {
     /// the amount and the applier). Card target → "target", the owner's creature → "self", an enemy list →
     /// "allEnemies"; anything else (loop variables, random picks, other players) → "other".
     /// </summary>
-    private static string ReceiverOf(List<MonsterPatternReader.IlInstr> instrs, int callIdx, Type[] locals) {
+    private static string ReceiverOf(List<IlReader.IlInstr> instrs, int callIdx, Type[] locals) {
         int start = callIdx;
         while (start > 0 && callIdx - start < 40
                && !(instrs[start - 1].Operand is MethodInfo m && IsBoundary(m))) start--;
@@ -397,7 +395,7 @@ internal static class CardEffectReader {
         return "unknown";
     }
 
-    private static int? LocalLoaded(MonsterPatternReader.IlInstr ins) {
+    private static int? LocalLoaded(IlReader.IlInstr ins) {
         if (ins.OpCode == OpCodes.Ldloc_0) return 0;
         if (ins.OpCode == OpCodes.Ldloc_1) return 1;
         if (ins.OpCode == OpCodes.Ldloc_2) return 2;

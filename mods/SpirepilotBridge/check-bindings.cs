@@ -16,14 +16,16 @@ internal static class BindingCheck {
             var type = metadata.GetTypeDefinition(handle);
             if (!metadata.GetString(type.Namespace).StartsWith("MegaCrit.Sts2.", StringComparison.Ordinal)) continue;
             var name = metadata.GetString(type.Name);
-            if (!types.TryGetValue(name, out var fields)) types[name] = fields = new();
-            foreach (var field in type.GetFields()) fields.Add(metadata.GetString(metadata.GetFieldDefinition(field).Name));
+            if (!types.TryGetValue(name, out var members)) types[name] = members = new(StringComparer.Ordinal);
+            foreach (var field in type.GetFields()) members.Add(metadata.GetString(metadata.GetFieldDefinition(field).Name));
+            foreach (var prop in type.GetProperties()) members.Add(metadata.GetString(metadata.GetPropertyDefinition(prop).Name));
+            foreach (var method in type.GetMethods()) members.Add(metadata.GetString(metadata.GetMethodDefinition(method).Name));
         }
         int missing = 0;
         foreach (string line in File.ReadAllLines(args[1])) {
             var entry = line.Split('\t');
             string[] name = entry[1].Split('.');
-            if (types.TryGetValue(name[0], out var fields) && (name.Length == 1 || fields.Contains(name[1]))) continue;
+            if (types.TryGetValue(name[0], out var members) && (name.Length == 1 || members.Contains(name[1]))) continue;
             Console.Error.WriteLine($"{entry[0]}: missing game binding {entry[1]}");
             missing++;
         }

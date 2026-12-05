@@ -1,5 +1,5 @@
 use super::theme::{
-    bold_font, tr, DANGER, DANGER_DARK, DIM, GOLD, GOLD_DARK, GOLD_DIM, INK, IRON_INNER, IRON_OUTER,
+    bold_font, DANGER, DANGER_DARK, DIM, GOLD, GOLD_DARK, GOLD_DIM, INK, IRON_INNER, IRON_OUTER,
     MUTED, POSITIVE, SURFACE, SURFACE_ELEVATED,
 };
 use crate::coach::OptionInsight;
@@ -189,44 +189,6 @@ pub fn paint_divider(painter: &Painter, left: f32, right: f32, y: f32, tone: Fra
     painter.line_segment([pos2(left, y), pos2(right, y)], Stroke::new(1.0_f32, color));
 }
 
-/// Leader-line ledger row (`SOURCE ──────── Spire Codex`). Returns row height.
-pub fn paint_ledger_row(
-    painter: &Painter,
-    x_left: f32,
-    x_right: f32,
-    y: f32,
-    label: &str,
-    value: &str,
-    value_color: Color32,
-    font_size: f32,
-) -> f32 {
-    let label_g = painter.layout_no_wrap(label.to_owned(), FontId::proportional(font_size), DIM);
-    let max_val_w = (x_right - x_left - label_g.size().x - 16.0).max(40.0);
-    let val_g = painter.layout(
-        value.to_owned(),
-        FontId::proportional(font_size),
-        value_color,
-        max_val_w,
-    );
-    let h = label_g.size().y.max(val_g.size().y);
-    let label_w = label_g.size().x;
-    let val_w = val_g.size().x;
-    painter.galley(pos2(x_left, y), label_g, DIM);
-    let val_x = (x_right - val_w).max(x_left + label_w + 10.0);
-    painter.galley(pos2(val_x, y), val_g, value_color);
-
-    let line_start = x_left + label_w + 6.0;
-    let line_end = val_x - 6.0;
-    if line_end > line_start + 4.0 {
-        let mid_y = y + (font_size * 0.62);
-        painter.line_segment(
-            [pos2(line_start, mid_y), pos2(line_end, mid_y)],
-            Stroke::new(1.0_f32, IRON_INNER),
-        );
-    }
-    h
-}
-
 /// Measures a wrapped vertical-bar note row.
 pub fn measure_bar_note(
     painter: &Painter,
@@ -304,18 +266,23 @@ pub fn ui_ledger_row(ui: &mut Ui, label: &str, value: &str, value_color: Color32
         value_color,
         max_val_w,
     );
+    let label_w = label_g.size().x;
+    let val_w = val_g.size().x;
     let h = label_g.size().y.max(val_g.size().y).max(16.0);
     let (rect, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
-    paint_ledger_row(
-        ui.painter(),
-        rect.left(),
-        rect.right(),
-        rect.top(),
-        label,
-        value,
-        value_color,
-        font_size,
-    );
+    let p = ui.painter();
+    p.galley(pos2(rect.left(), rect.top()), label_g, DIM);
+    let val_x = (rect.right() - val_w).max(rect.left() + label_w + 10.0);
+    p.galley(pos2(val_x, rect.top()), val_g, value_color);
+    let line_start = rect.left() + label_w + 6.0;
+    let line_end = val_x - 6.0;
+    if line_end > line_start + 4.0 {
+        let mid_y = rect.top() + (font_size * 0.62);
+        p.line_segment(
+            [pos2(line_start, mid_y), pos2(line_end, mid_y)],
+            Stroke::new(1.0_f32, IRON_INNER),
+        );
+    }
 }
 
 pub fn ui_bar_note(ui: &mut Ui, bar_color: Color32, text: &str, text_color: Color32) {
@@ -484,85 +451,10 @@ pub fn paint_brand_emblem(painter: &Painter, rect: Rect) {
     painter.add(Shape::convex_polygon(h_star, bg_teal, Stroke::NONE));
 }
 
-pub fn format_pct(v: f64) -> String {
-    if v > 0.0 && v < 0.05 {
-        return "<0.1%".into();
-    }
-    if v > 99.95 && v < 100.0 {
-        return ">99.9%".into();
-    }
-    let rounded = format!("{v:.1}");
-    format!("{}%", rounded.strip_suffix(".0").unwrap_or(&rounded))
-}
-
-pub fn choice_rate_label(ins: &OptionInsight, screen: &str, en: bool) -> &'static str {
-    if ins.free_relic_offer {
-        tr(en, "무료 유물 선택률", "Free relic pick rate")
-    } else if screen == "shop" {
-        tr(en, "구매율", "Buy rate")
-    } else {
-        tr(en, "선택률", "Pick rate")
-    }
-}
-
-pub fn observed_win_label(ins: &OptionInsight, en: bool) -> &'static str {
-    if ins.free_relic_offer {
-        tr(en, "유물 획득 런 승률", "Relic-run win rate")
-    } else {
-        tr(en, "관측 승률", "Observed wins")
-    }
-}
-
-pub fn win_delta(value: f64, en: bool) -> String {
-    let rounded = (value * 10.0).round() / 10.0;
-    let unit = tr(en, "%p", " pp");
-    if rounded == 0.0 {
-        format!("0.0{unit}")
-    } else {
-        format!("{rounded:+.1}{unit}")
-    }
-}
-
-/// Each endpoint counts a different population. In card rewards an act-specific rate
-/// can be accompanied by all-act counts, while SKIP has per-act counts of its own.
-pub fn choice_sample(ins: &OptionInsight, screen: &str, en: bool) -> String {
-    let mut parts = Vec::new();
-    if let Some(act) = ins.rate_act {
-        parts.push(if en {
-            format!("Act {act} pick rate")
-        } else {
-            format!("{act}막 선택률")
-        });
-    }
-    if let Some(n) = ins.sample {
-        let label = match screen {
-            "reward" if ins.rate_act.is_some() && !ins.id.eq_ignore_ascii_case("skip") => {
-                tr(en, "전체 막 제시", "Offered across acts")
-            }
-            "ancient" if ins.free_relic_offer => tr(en, "무료 유물 제시", "Free offers"),
-            "reward" => tr(en, "제시", "Offered"),
-            "shop" => tr(en, "진열", "Stocked"),
-            "event" | "ancient" | "rest" => tr(en, "선택", "Chosen"),
-            _ => tr(en, "표본", "Sample"),
-        };
-        parts.push(format!("{label} {n}{}", tr(en, "회", "")));
-    }
-    if let Some(n) = ins.taken {
-        let label = if screen == "shop" {
-            tr(en, "구매", "Bought")
-        } else {
-            tr(en, "선택", "Chosen")
-        };
-        parts.push(format!("{label} {n}{}", tr(en, "회", "")));
-    }
-    if let Some(n) = ins.lift_sample.filter(|_| ins.lift.is_some()) {
-        parts.push(format!(
-            "{} {n}",
-            tr(en, "승률 차이 표본", "Win difference sample")
-        ));
-    }
-    parts.join(" · ")
-}
+pub use crate::protocol::format::{
+    choice_rate_label, choice_sample, format_encounter_risk, format_pct, observed_win_label,
+    win_delta,
+};
 
 pub fn wr_color(insight: &OptionInsight, all_insights: &[OptionInsight], is_selected: bool) -> Color32 {
     if let Some(lift) = insight.lift {
@@ -672,14 +564,15 @@ pub fn ui_button(ui: &mut Ui, label: &str, tone: FrameTone, enabled: bool) -> Re
 
 /// Horizontal forged sub-tab button with gold bottom accent bar when active.
 pub fn ui_tab_button(ui: &mut Ui, label: &str, selected: bool) -> Response {
-    let color = if selected { GOLD } else { MUTED };
     let font = if selected {
         bold_font(14.0)
     } else {
         FontId::proportional(14.0)
     };
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, color);
-    let size = vec2(galley.size().x + 24.0, 32.0);
+    let measure = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), MUTED);
+    let size = vec2(measure.size().x + 24.0, 32.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let p = ui.painter();
     if selected {
@@ -699,6 +592,7 @@ pub fn ui_tab_button(ui: &mut Ui, label: &str, selected: bool) -> Response {
     } else {
         MUTED
     };
+    let galley = p.layout_no_wrap(label.to_owned(), font, text_color);
     p.galley(
         pos2(
             rect.center().x - galley.size().x * 0.5,
@@ -735,57 +629,4 @@ pub fn section_box<R>(
             add_contents(ui)
         },
     )
-}
-
-/// Humanizes internal encounter risk lines (`CORPSE_SLUGS_WEAK · ...` -> clean label).
-pub fn format_encounter_risk(raw: &str, screen: &str, en: bool) -> String {
-    fn is_internal(token: &str) -> bool {
-        !token.is_empty()
-            && token.contains('_')
-            && token
-                .bytes()
-                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-    }
-    fn humanize(id: &str) -> String {
-        let trimmed = id
-            .trim_end_matches("_WEAK")
-            .trim_end_matches("_NORMAL")
-            .trim_end_matches("_ELITE")
-            .trim_end_matches("_BOSS");
-        trimmed
-            .split('_')
-            .filter(|w| !w.is_empty())
-            .map(|w| {
-                let mut chars = w.chars();
-                match chars.next() {
-                    Some(first) => {
-                        first.to_ascii_uppercase().to_string()
-                            + &chars.as_str().to_ascii_lowercase()
-                    }
-                    None => String::new(),
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" ")
-    }
-    if screen == "combat" {
-        if let Some((head, rest)) = raw.split_once(" · ") {
-            if is_internal(head.trim()) {
-                return format!(
-                    "{} · {rest}",
-                    super::theme::tr(en, "현재 전투 통계", "Fight stats")
-                );
-            }
-        }
-    }
-    if let Some((head, rest)) = raw.split_once(" · ") {
-        if let Some((tag, id)) = head.rsplit_once(' ') {
-            if is_internal(id) {
-                return format!("{tag} {} · {rest}", humanize(id));
-            }
-        } else if is_internal(head.trim()) {
-            return format!("{} · {rest}", humanize(head.trim()));
-        }
-    }
-    raw.to_owned()
 }

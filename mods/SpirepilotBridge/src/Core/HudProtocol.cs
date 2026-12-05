@@ -1,0 +1,229 @@
+using System;
+using System.Collections.Generic;
+
+namespace SpirepilotBridge;
+
+// Only presentation fields cross the return channel. File access stays on the snapshot worker.
+internal sealed class HudOption {
+    public string Key { get; set; } = "";
+    public string Badge { get; set; } = "";
+    public string? Condition { get; set; }
+    public string Metrics { get; set; } = "";
+    public string Facts { get; set; } = "";
+    // Absent on older v2 desktops, which send the display strings above.
+    public HudStat[]? Stats { get; set; }
+    public string? Tier { get; set; }
+    public string[] TierDetails { get; set; } = Array.Empty<string>();
+    public string? Reason { get; set; }
+    public string? RouteSummary { get; set; }
+}
+internal sealed record HudStat(string Kind, string Label, string Value, double? Percent = null);
+internal sealed class HudRouteStats {
+    public int Fights { get; set; }
+    public int Elites { get; set; }
+    public int Rests { get; set; }
+    public int Shops { get; set; }
+    public int Unknowns { get; set; }
+    public int Quests { get; set; }
+    public int MaxNoRestCombats { get; set; }
+    public double? MaxNoRestEstDamage { get; set; }
+    public bool UsesBoots { get; set; }
+}
+internal sealed class HudRoute {
+    public string Key { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string? Reason { get; set; }
+    public int[][] Nodes { get; set; } = Array.Empty<int[]>();
+    public HudRouteStats? Stats { get; set; }
+}
+internal sealed class HudCombatOutcome {
+    public bool Estimated { get; set; }
+    public long ExpectedBlock { get; set; }
+    public long ExpectedDamageTaken { get; set; }
+    public int ExpectedKills { get; set; }
+    public long EnergyLeft { get; set; }
+}
+internal sealed class HudAlternativePlan {
+    public string Label { get; set; } = "";
+    public string Reason { get; set; } = "";
+    public HudStep[] Steps { get; set; } = Array.Empty<HudStep>();
+    public HudCombatOutcome? Outcome { get; set; }
+}
+internal sealed class HudCardGuide {
+    public string Key { get; set; } = "";
+    public string Label { get; set; } = "";
+    public string Role { get; set; } = "";
+    public int Priority { get; set; }
+    public string Target { get; set; } = "";
+    public string TargetLabel { get; set; } = "";
+    public string Note { get; set; } = "";
+    public bool Playable { get; set; } = true;
+}
+internal sealed class HudBriefing {
+    public string Headline { get; set; } = "";
+    public string PlanStyle { get; set; } = "";
+    public string Focus { get; set; } = "";
+    public string Summary { get; set; } = "";
+    public string PriorityTarget { get; set; } = "";
+    public string PriorityTargetName { get; set; } = "";
+    public string TargetReason { get; set; } = "";
+    public HudCardGuide[] CardGuides { get; set; } = Array.Empty<HudCardGuide>();
+    public string[] Contingencies { get; set; } = Array.Empty<string>();
+    public string CoopNote { get; set; } = "";
+    public HudStep[] OpeningSteps { get; set; } = Array.Empty<HudStep>();
+    public int OpeningNext { get; set; }
+    public bool OpeningStale { get; set; }
+    public bool NeedsReassessment { get; set; }
+    public int DrawnSince { get; set; }
+    public string? StaleHint { get; set; }
+}
+internal sealed class HudLiveTactics {
+    public Dictionary<string, string> CardPreviews { get; set; } = new();
+    public HudCombatOutcome? LethalOutcome { get; set; }
+    public long IncomingDamage { get; set; }
+    public long CurrentBlock { get; set; }
+    public long UnblockedIncoming { get; set; }
+    public long MinDamageTaken { get; set; }
+    public long MaxTotalBlock { get; set; }
+    public long NextTurnGuaranteedDamage { get; set; }
+    public long NextTurnMaxDamage { get; set; }
+    public string[] KillableEnemies { get; set; } = Array.Empty<string>();
+    public int AlliesActing { get; set; }
+    public int AlliesTotal { get; set; }
+    public bool LethalFound { get; set; }
+    public HudStep[] LethalSteps { get; set; } = Array.Empty<HudStep>();
+    public string? SafetyWarning { get; set; }
+    public bool Estimated { get; set; }
+    public string[] ExcludedCards { get; set; } = Array.Empty<string>();
+}
+internal sealed class HudPlan {
+    public int Next { get; set; }
+    public HudStep[] Steps { get; set; } = Array.Empty<HudStep>();
+    public HudCombatOutcome? Outcome { get; set; }
+    public HudAlternativePlan? Alternative { get; set; }
+    public bool IsLocalLethal { get; set; }
+    public string? SafetyWarning { get; set; }
+    public HudBriefing? Briefing { get; set; }
+}
+internal sealed class HudStep {
+    public string Key { get; set; } = "";
+    public string Target { get; set; } = "";
+    public string Label { get; set; } = "";
+    public string Why { get; set; } = "";
+}
+internal sealed class HudPurchase {
+    public bool Alternative { get; set; }
+    public string[] Keys { get; set; } = Array.Empty<string>();
+    public long Cost { get; set; }
+    public long Remaining { get; set; }
+}
+internal sealed class Presentation {
+    public string Source { get; set; } = "";
+    // The provider and model alone, shown in the panel footer.
+    public string Model { get; set; } = "";
+    public HudPurchase[] Purchases { get; set; } = Array.Empty<HudPurchase>();
+    public string Title { get; set; } = "";
+    public string Tab { get; set; } = "";
+    public string Summary { get; set; } = "";
+    public string[] Notes { get; set; } = Array.Empty<string>();
+    public string[] Ledger { get; set; } = Array.Empty<string>();
+    public HudStat[]? Sources { get; set; }
+    public HudOption[] Options { get; set; } = Array.Empty<HudOption>();
+    public HudRoute[] Routes { get; set; } = Array.Empty<HudRoute>();
+    public HudPlan? Plan { get; set; }
+}
+internal sealed class HudReply {
+    public string? Screen { get; set; }
+    public long? Request { get; set; }
+    public Presentation? Presentation { get; set; }
+    public int Protocol { get; set; }
+    public string? Session { get; set; }
+    public long Revision { get; set; }
+    public int? CombatState { get; set; }
+    public string? Client { get; set; }
+    public string? Language { get; set; }
+    public string? Position { get; set; }
+    public int FontSize { get; set; } = 14;
+    public bool Overlay { get; set; } = true;
+    public bool Guide { get; set; } = true;
+    public bool Hidden { get; set; }
+    public string? Status { get; set; }
+    public string? Choice { get; set; }
+    /// <summary>Creature the highlighted play is aimed at; null for cards that pick no creature.</summary>
+    public string? Target { get; set; }
+    /// <summary>The briefing's focus enemy for the turn, independent of the highlighted card.</summary>
+    public string? FocusTarget { get; set; }
+    public string? SelectedRoute { get; set; }
+    public string? CombatAutoMode { get; set; }
+    public string? CombatFocus { get; set; }
+    public bool StrategyPending { get; set; }
+    public string? CombatGuard { get; set; }
+    public HudLiveTactics? CombatTactics { get; set; }
+    internal DateTime Written;
+    internal bool Recent {
+        get {
+            var age = DateTime.UtcNow - Written;
+            return age >= TimeSpan.FromSeconds(-1) && age < TimeSpan.FromSeconds(6);
+        }
+    }
+    internal bool Fresh(string session, long revision) => Session == session && Revision == revision && Recent;
+    internal bool Matches(string session, long revision, string screen, HudReply? settings, long? request) =>
+        Protocol == 2 && Fresh(session, revision) && Screen == screen && settings?.Recent == true
+        && !string.IsNullOrEmpty(Client) && Client == settings.Client && Request == request;
+
+    // Guard against explicit JSON nulls overwriting non-null default collections/strings.
+    internal void Normalize() {
+        if (Presentation is { } p) {
+            p.Source ??= "";
+            p.Model ??= "";
+            p.Title ??= "";
+            p.Tab ??= "";
+            p.Summary ??= "";
+            p.Purchases ??= Array.Empty<HudPurchase>();
+            foreach (var purchase in p.Purchases) purchase.Keys ??= Array.Empty<string>();
+            p.Notes ??= Array.Empty<string>();
+            p.Ledger ??= Array.Empty<string>();
+            p.Options ??= Array.Empty<HudOption>();
+            foreach (var opt in p.Options) {
+                opt.Key ??= "";
+                opt.Badge ??= "";
+                opt.Metrics ??= "";
+                opt.Facts ??= "";
+                opt.TierDetails ??= Array.Empty<string>();
+            }
+            p.Routes ??= Array.Empty<HudRoute>();
+            foreach (var route in p.Routes) {
+                route.Key ??= "";
+                route.Name ??= "";
+                route.Nodes ??= Array.Empty<int[]>();
+            }
+            if (p.Plan is { } plan) {
+                plan.Steps ??= Array.Empty<HudStep>();
+                if (plan.Alternative is { } alt) {
+                    alt.Label ??= "";
+                    alt.Reason ??= "";
+                    alt.Steps ??= Array.Empty<HudStep>();
+                }
+                if (plan.Briefing is { } b) {
+                    b.Headline ??= "";
+                    b.PlanStyle ??= "";
+                    b.Focus ??= "";
+                    b.Summary ??= "";
+                    b.PriorityTarget ??= "";
+                    b.PriorityTargetName ??= "";
+                    b.TargetReason ??= "";
+                    b.CoopNote ??= "";
+                    b.CardGuides ??= Array.Empty<HudCardGuide>();
+                    b.Contingencies ??= Array.Empty<string>();
+                    b.OpeningSteps ??= Array.Empty<HudStep>();
+                }
+            }
+        }
+        if (CombatTactics is { } t) {
+            t.CardPreviews ??= new();
+            t.KillableEnemies ??= Array.Empty<string>();
+            t.LethalSteps ??= Array.Empty<HudStep>();
+            t.ExcludedCards ??= Array.Empty<string>();
+        }
+    }
+}

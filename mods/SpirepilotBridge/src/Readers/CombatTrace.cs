@@ -1,9 +1,11 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Threading;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Combat.History.Entries;
 using MegaCrit.Sts2.Core.Entities.Creatures;
@@ -30,9 +32,11 @@ internal static class CombatTrace {
         public readonly List<Fields> Powers = new();
     }
 
-    private static readonly string Directory = Environment.GetEnvironmentVariable("SPIREPILOT_BRIDGE_DIR")
-        ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".spirepilot");
+    private sealed record WriteOp(string FileName, string Content, bool Append);
+    private static readonly string Directory = BridgePaths.Directory;
     private static readonly ConditionalWeakTable<CardModel, Prediction> Predictions = new();
+    private static readonly BlockingCollection<WriteOp> WriteQueue = new(256);
+    private static int writerStarted;
     private static long checkedAt = long.MinValue;
     private static bool enabled;
     private static bool audited;
@@ -129,15 +133,34 @@ internal static class CombatTrace {
         Append("combat-trace.jsonl", JsonSerializer.Serialize(line) + "\n");
     }
 
-    private static void WriteAudit() {
-        var rows = CardEffectReader.AuditAllCards();
-        System.IO.Directory.CreateDirectory(Directory);
-        File.WriteAllText(Path.Combine(Directory, "card-effects-audit.json"),
-            JsonSerializer.Serialize(rows, new JsonSerializerOptions { WriteIndented = true }));
+    private static void EnsureWriter() {
+        if (Interlocked.Exchange(ref writerStarted, 1) != 0) return;
+        var thread = new Thread(() => {
+            foreach (var op in WriteQueue.GetConsumingEnumerable()) {
+                try {
+                    System.IO.Directory.CreateDirectory(Directory);
+                    string path = Path.Combine(Directory, op.FileName);
+                    if (op.Append) File.AppendAllText(path, op.Content);
+                    else File.WriteAllText(path, op.Content);
+                } catch (Exception ex) {
+                    Diagnostics.Warn("combatTrace.write", ex);
+                }
+            }
+        }) { Name = "Spirepilot combat trace writer", IsBackground = true };
+        thread.Start();
     }
 
-    private static void Append(string name, string text) {
-        System.IO.Directory.CreateDirectory(Directory);
-        File.AppendAllText(Path.Combine(Directory, name), text);
+    private static void WriteAudit() {
+        var rows = CardEffectReader.AuditAllCards();
+        Enqueue(new WriteOp("card-effects-audit.json",
+            JsonSerializer.Serialize(rows, new JsonSerializerOptions { WriteIndented = true }), Append: false));
+    }
+
+    private static void Append(string name, string text) =>
+        Enqueue(new WriteOp(name, text, Append: true));
+
+    private static void Enqueue(WriteOp op) {
+        EnsureWriter();
+        WriteQueue.TryAdd(op);
     }
 }

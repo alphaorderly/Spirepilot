@@ -141,21 +141,19 @@ fn catalog() -> &'static CardIndex {
     INDEX.get_or_init(|| {
         let mut by_id = HashMap::new();
         let mut by_name = HashMap::new();
-        let cards: Vec<Value> = serde_json::from_str(include_str!("../../assets/cards.json"))
-            .expect("valid bundled card catalog");
-        for card in cards {
-            let id = s(&card, "id").trim().to_ascii_uppercase();
+        for card in super::catalog::all_cards() {
+            let id = s(card, "id").trim().to_ascii_uppercase();
             if id.is_empty() {
                 continue;
             }
-            let color = s(&card, "color").trim().to_ascii_uppercase();
+            let color = s(card, "color").trim().to_ascii_uppercase();
             let char_key = if color.is_empty() {
                 "ALL".to_owned()
             } else {
                 color
             };
             by_id.insert(id.clone(), char_key.clone());
-            let name = s(&card, "name");
+            let name = s(card, "name");
             let norm = normalize_key(name);
             if !norm.is_empty() {
                 by_name
@@ -743,6 +741,11 @@ pub fn load_pack(app_dir: &Path, id: &str) -> Result<Option<TierPack>, String> {
         return Ok(None);
     }
     let path = packs_dir(app_dir).join(format!("{trimmed}.json"));
+    if let Ok(meta) = fs::metadata(&path) {
+        if meta.len() > MAX_PACK_BYTES as u64 {
+            return Err(format!("{}: file exceeds max tier pack size", path.display()));
+        }
+    }
     match fs::read(&path) {
         Ok(bytes) => serde_json::from_slice(&bytes)
             .map(Some)
@@ -774,6 +777,9 @@ pub fn list_packs(app_dir: &Path) -> Vec<TierPackSummary> {
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        if fs::metadata(&path).is_ok_and(|m| m.len() > MAX_PACK_BYTES as u64) {
             continue;
         }
         let Ok(bytes) = fs::read(&path) else {

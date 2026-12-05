@@ -112,8 +112,6 @@ internal static class MonsterPatternReader {
     private enum RawDetailKind { Power, Card, Block, Heal, Summon }
     private enum RawTargetHint { Auto, Self, AllEnemies, Player, AllPlayers }
     private sealed record RawMoveDetail(RawDetailKind Kind, Type? ModelType, int? Amount, RawTargetHint Target = RawTargetHint.Auto, PileType? DestPile = null);
-    /// <summary>One decoded IL instruction; Target is the absolute offset a branch jumps to.</summary>
-    internal sealed record IlInstr(OpCode OpCode, object? Operand, int Offset = 0, int? Target = null);
 
     private static readonly FieldInfo? InitialStateField =
         typeof(MonsterMoveStateMachine).GetField("_initialState", BindingFlags.NonPublic | BindingFlags.Instance);
@@ -128,9 +126,6 @@ internal static class MonsterPatternReader {
     private static readonly ConditionalWeakTable<MoveState, List<RawMoveDetail>> IlDetailCache = new();
     private static readonly Dictionary<string, EnemyPatternSnapshot> LiveSnapshots = new();
     private static readonly List<EnemyPatternSnapshot> LiveOrder = new();
-
-    private static readonly OpCode[] SingleByteOpCodes = new OpCode[0x100];
-    private static readonly OpCode[] MultiByteOpCodes = new OpCode[0x100];
 
     // Minimal dictionary for vanilla ConditionalBranchState labels that cannot be inferred from lambdas.
     // Key format: "MonsterClass|BranchStateId|ChildStateId" (OrdinalIgnoreCase).
@@ -158,15 +153,6 @@ internal static class MonsterPatternReader {
         ["TestSubject|REVIVE_BRANCH|MULTI_CLAW_MOVE"] = ("1차 부활", "1st revive"),
         ["TestSubject|REVIVE_BRANCH|PHASE3_LACERATE_MOVE"] = ("2차 부활", "2nd revive"),
     };
-
-    static MonsterPatternReader() {
-        foreach (var field in typeof(OpCodes).GetFields(BindingFlags.Public | BindingFlags.Static)) {
-            if (field.GetValue(null) is not OpCode op) continue;
-            var val = unchecked((ushort)op.Value);
-            if (val < 0x100) SingleByteOpCodes[val] = op;
-            else if ((val & 0xff00) == 0xfe00) MultiByteOpCodes[val & 0xff] = op;
-        }
-    }
 
     public static void BeginCombatSample() {
         LiveSnapshots.Clear();
@@ -782,16 +768,33 @@ internal static class MonsterPatternReader {
         return result;
     }
 
+    private static readonly Dictionary<Type, (MethodInfo? Eval, FieldInfo? Id)> ConditionalItemMembers = new();
+
+    private static (MethodInfo? Eval, FieldInfo? Id) GetConditionalItemMembers(Type type) {
+        if (!ConditionalItemMembers.TryGetValue(type, out var cached)) {
+            cached = (
+                type.GetMethod("Evaluate", BindingFlags.Public | BindingFlags.Instance),
+                type.GetField("id", BindingFlags.Public | BindingFlags.Instance)
+            );
+            ConditionalItemMembers[type] = cached;
+        }
+        return cached;
+    }
+
     private static string? EvaluateConditionalState(ConditionalBranchState branch) {
         try {
             if (ConditionalStatesProp?.GetValue(branch) is IList list) {
                 foreach (var item in list) {
-                    var eval = item?.GetType().GetMethod("Evaluate", BindingFlags.Public | BindingFlags.Instance)?.Invoke(item, null);
+                    if (item == null) continue;
+                    var (evalMethod, idField) = GetConditionalItemMembers(item.GetType());
+                    var eval = evalMethod?.Invoke(item, null);
                     if (eval is float f && f > 0f)
-                        return item?.GetType().GetField("id", BindingFlags.Public | BindingFlags.Instance)?.GetValue(item) as string;
+                        return idField?.GetValue(item) as string;
                 }
             }
-        } catch (Exception) { }
+        } catch (Exception ex) {
+            Diagnostics.Warn("pattern.conditionalEval", ex);
+        }
         return null;
     }
 
@@ -935,16 +938,12 @@ internal static class MonsterPatternReader {
 
     private static void ScanMethodIl(MethodInfo method, object? target, List<RawMoveDetail> dest, HashSet<MethodInfo> visited) {
         if (!visited.Add(method)) return;
-        var asyncType = method.GetCustomAttribute<AsyncStateMachineAttribute>()?.StateMachineType;
-        if (asyncType != null) {
-            var moveNext = asyncType.GetMethod("MoveNext", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-            if (moveNext != null && moveNext != method) {
-                ScanMethodIl(moveNext, target, dest, visited);
-                return;
-            }
+        if (IlReader.UnwrapAsyncMoveNext(method) is { } moveNext) {
+            ScanMethodIl(moveNext, target, dest, visited);
+            return;
         }
 
-        var instrs = ReadIl(method);
+        var instrs = IlReader.Read(method);
         var powerCandidates = new List<(Type Type, bool Used)>();
         for (int i = 0; i < instrs.Count; i++) {
             if (instrs[i].Operand is not MethodInfo called) continue;
@@ -1003,7 +1002,7 @@ internal static class MonsterPatternReader {
         }
     }
 
-    private static RawTargetHint InferTargetHintBefore(List<IlInstr> instrs, int callIdx) {
+    private static RawTargetHint InferTargetHintBefore(List<IlReader.IlInstr> instrs, int callIdx) {
         int start = Math.Max(0, callIdx - 28);
         bool sawCreature = false;
         bool sawPlayers = false;
@@ -1029,7 +1028,7 @@ internal static class MonsterPatternReader {
         return RawTargetHint.Auto;
     }
 
-    private static PileType InferPileTypeBefore(List<IlInstr> instrs, int callIdx) {
+    private static PileType InferPileTypeBefore(List<IlReader.IlInstr> instrs, int callIdx) {
         int start = Math.Max(0, callIdx - 16);
         for (int i = callIdx - 1; i >= start; i--) {
             if (TryGetConstInt(instrs[i], out int val) && val is >= 1 and <= 5) {
@@ -1041,7 +1040,7 @@ internal static class MonsterPatternReader {
         return PileType.Discard;
     }
 
-    private static int? ScanSimpleCountBefore(List<IlInstr> instrs, int callIdx, object? target) {
+    private static int? ScanSimpleCountBefore(List<IlReader.IlInstr> instrs, int callIdx, object? target) {
         int start = Math.Max(0, callIdx - 12);
         for (int i = callIdx - 1; i >= start; i--) {
             if (TryEvalSimpleInt(instrs, i, target, out int v) && v is >= 1 and <= 10)
@@ -1050,7 +1049,7 @@ internal static class MonsterPatternReader {
         return null;
     }
 
-    private static int? ScanDecimalAmountBefore(List<IlInstr> instrs, int callIdx, object? target) {
+    private static int? ScanDecimalAmountBefore(List<IlReader.IlInstr> instrs, int callIdx, object? target) {
         int start = Math.Max(0, callIdx - 32);
         for (int i = callIdx - 1; i >= start; i--) {
             if (instrs[i].Operand is FieldInfo df && df.DeclaringType == typeof(decimal) && df.IsStatic) {
@@ -1069,7 +1068,7 @@ internal static class MonsterPatternReader {
         return null;
     }
 
-    private static bool TryEvalSimpleInt(List<IlInstr> instrs, int idx, object? target, out int value) {
+    private static bool TryEvalSimpleInt(List<IlReader.IlInstr> instrs, int idx, object? target, out int value) {
         var ins = instrs[idx];
         if (TryGetConstInt(ins, out value)) return true;
         if (ins.Operand is MethodInfo mi && (ins.OpCode == OpCodes.Call || ins.OpCode == OpCodes.Callvirt)
@@ -1095,7 +1094,7 @@ internal static class MonsterPatternReader {
         }
     }
 
-    private static bool TryGetConstInt(IlInstr ins, out int value) {
+    private static bool TryGetConstInt(IlReader.IlInstr ins, out int value) {
         if (ins.OpCode == OpCodes.Ldc_I4_M1) { value = -1; return true; }
         if (ins.OpCode == OpCodes.Ldc_I4_0) { value = 0; return true; }
         if (ins.OpCode == OpCodes.Ldc_I4_1) { value = 1; return true; }
@@ -1112,71 +1111,5 @@ internal static class MonsterPatternReader {
         }
         value = 0;
         return false;
-    }
-
-    internal static List<IlInstr> ReadIl(MethodInfo method) {
-        var il = method.GetMethodBody()?.GetILAsByteArray();
-        var list = new List<IlInstr>();
-        if (il == null) return list;
-        var typeArgs = method.DeclaringType?.IsGenericType == true ? method.DeclaringType.GetGenericArguments() : Type.EmptyTypes;
-        var methodArgs = method.IsGenericMethod ? method.GetGenericArguments() : Type.EmptyTypes;
-        int offset = 0;
-        while (offset < il.Length) {
-            int start = offset;
-            int? branchTarget = null;
-            byte b = il[offset++];
-            OpCode op;
-            if (b == 0xfe) {
-                if (offset >= il.Length) break;
-                op = MultiByteOpCodes[il[offset++]];
-            } else {
-                op = SingleByteOpCodes[b];
-            }
-            object? operand = null;
-            try {
-                switch (op.OperandType) {
-                    case OperandType.InlineNone: break;
-                    case OperandType.ShortInlineBrTarget:
-                        branchTarget = offset + 1 + (sbyte)il[offset];
-                        offset += 1;
-                        break;
-                    case OperandType.ShortInlineVar: operand = (int)il[offset++]; break;
-                    case OperandType.ShortInlineI: operand = (int)(sbyte)il[offset++]; break;
-                    case OperandType.InlineVar: operand = (int)BitConverter.ToUInt16(il, offset); offset += 2; break;
-                    case OperandType.InlineBrTarget:
-                        branchTarget = offset + 4 + BitConverter.ToInt32(il, offset);
-                        offset += 4;
-                        break;
-                    case OperandType.ShortInlineR: offset += 4; break;
-                    case OperandType.InlineI: operand = BitConverter.ToInt32(il, offset); offset += 4; break;
-                    case OperandType.InlineI8:
-                    case OperandType.InlineR: offset += 8; break;
-                    case OperandType.InlineSwitch:
-                        int count = BitConverter.ToInt32(il, offset);
-                        offset += 4 + count * 4;
-                        break;
-                    case OperandType.InlineString: offset += 4; break;
-                    case OperandType.InlineSig: offset += 4; break;
-                    case OperandType.InlineMethod:
-                        operand = method.Module.ResolveMethod(BitConverter.ToInt32(il, offset), typeArgs, methodArgs);
-                        offset += 4;
-                        break;
-                    case OperandType.InlineField:
-                        operand = method.Module.ResolveField(BitConverter.ToInt32(il, offset), typeArgs, methodArgs);
-                        offset += 4;
-                        break;
-                    case OperandType.InlineType:
-                        operand = method.Module.ResolveType(BitConverter.ToInt32(il, offset), typeArgs, methodArgs);
-                        offset += 4;
-                        break;
-                    case OperandType.InlineTok:
-                        operand = method.Module.ResolveMember(BitConverter.ToInt32(il, offset), typeArgs, methodArgs);
-                        offset += 4;
-                        break;
-                }
-            } catch (Exception) { break; }
-            list.Add(new IlInstr(op, operand, start, branchTarget));
-        }
-        return list;
     }
 }

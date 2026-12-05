@@ -1,17 +1,17 @@
 mod art_cache;
-mod hud;
 mod controls;
 mod icons;
 mod live;
-mod hud_presentation;
+mod metrics;
 mod preferences;
 mod reward;
 mod style_kit;
 mod theme;
 
 use crate::{
-    bridge::BridgeFeed,
     coach::{AutoMode, Coach},
+    platform::bridge::{live_snapshot_path, BridgeFeed},
+    protocol::hud,
 };
 use art_cache::ArtCache;
 use controls::{Command, Controls};
@@ -35,7 +35,7 @@ use theme::{
     bold_font, tr, BG, CAUTION, DIM, GOLD, INK, MUTED, POSITIVE, SIDEBAR, SURFACE_ALT,
 };
 
-pub fn run() -> eframe::Result<()> {
+pub fn run(replay_file: Option<std::path::PathBuf>) -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
         viewport: ViewportBuilder::default()
@@ -49,7 +49,7 @@ pub fn run() -> eframe::Result<()> {
     eframe::run_native(
         "Spirepilot",
         options,
-        Box::new(|cc| Ok(Box::new(Desktop::new(&cc.egui_ctx)))),
+        Box::new(move |cc| Ok(Box::new(Desktop::new(&cc.egui_ctx, replay_file)))),
     )
 }
 
@@ -72,7 +72,12 @@ struct Watch {
     stop: Arc<AtomicBool>,
 }
 impl Watch {
-    fn start(ctx: egui::Context, replay: bool, smoke: bool) -> Self {
+    fn start(
+        ctx: egui::Context,
+        replay_file: Option<std::path::PathBuf>,
+        replay: bool,
+        smoke: bool,
+    ) -> Self {
         let latest = Arc::new(Mutex::new(None));
         let stop = Arc::new(AtomicBool::new(false));
         let inbox = Arc::clone(&latest);
@@ -82,11 +87,11 @@ impl Watch {
         let display = Arc::new(Mutex::new(None::<Value>));
         let prefs = Arc::clone(&display);
         thread::spawn(move || {
-            let path = crate::bridge::live_snapshot_path();
+            let path = live_snapshot_path();
             let mut writer = hud::Writer::new(path.with_file_name("hud-v2.json"));
             let mut settings_writer = hud::Writer::new(path.with_file_name("hud-settings-v2.json"));
             let mut hud_error = None;
-            let mut feed = BridgeFeed::new();
+            let mut feed = BridgeFeed::open(replay_file);
             let mut frame = None;
             let mut first = true;
             while !stopped.load(Ordering::Relaxed) {
@@ -96,7 +101,7 @@ impl Watch {
                 }
                 let previous_error = hud_error.clone();
                 if !replay && !smoke {
-                    let message = outbox.lock().ok().and_then(|slot| slot.clone());
+                    let message = outbox.lock().unwrap_or_else(|e| e.into_inner()).clone();
                     let current = message.as_deref().filter(|v| {
                         frame.as_deref().is_some_and(|f| {
                             hud::integrated(f)
@@ -106,7 +111,7 @@ impl Watch {
                                 && f["hudRequest"]["number"] == v["request"]
                         })
                     });
-                    let settings = prefs.lock().ok().and_then(|v| v.clone());
+                    let settings = prefs.lock().unwrap_or_else(|e| e.into_inner()).clone();
                     match settings_writer.poll(settings.as_ref()).and_then(|_| writer.poll(current)) {
                         Ok(true) => hud_error = None,
                         Ok(false) if current.is_none() => hud_error = None,
@@ -115,14 +120,13 @@ impl Watch {
                     }
                 }
                 if first || changed || previous_error != hud_error {
-                    if let Ok(mut slot) = inbox.lock() {
-                        *slot = Some(Live {
-                            frame: frame.clone(),
-                            status: hud_error.as_ref()
-                                .map(|e| format!("HUD: {e}"))
-                                .unwrap_or_else(|| feed.status().to_owned()),
-                        });
-                    }
+                    *inbox.lock().unwrap_or_else(|e| e.into_inner()) = Some(Live {
+                        frame: frame.clone(),
+                        status: hud_error
+                            .as_ref()
+                            .map(|e| format!("HUD: {e}"))
+                            .unwrap_or_else(|| feed.status().to_owned()),
+                    });
                     first = false;
                     ctx.request_repaint_of(ViewportId::ROOT);
                 }
@@ -163,11 +167,12 @@ struct Desktop {
     _sandbox: Option<tempfile::TempDir>,
 }
 impl Desktop {
-    fn new(ctx: &egui::Context) -> Self {
+    fn new(ctx: &egui::Context, replay_file: Option<std::path::PathBuf>) -> Self {
         theme::setup(ctx);
-        let replay = std::env::var_os("SPIREPILOT_REPLAY_FILE")
-            .or_else(|| std::env::var_os("SPIRESMITH_REPLAY_FILE"))
-            .is_some();
+        let replay = replay_file.is_some()
+            || std::env::var_os("SPIREPILOT_REPLAY_FILE")
+                .or_else(|| std::env::var_os("SPIRESMITH_REPLAY_FILE"))
+                .is_some();
         let smoke = std::env::var_os("SPIREPILOT_SMOKE")
             .or_else(|| std::env::var_os("SPIRESMITH_SMOKE"))
             .is_some();
@@ -179,13 +184,13 @@ impl Desktop {
         let dir = sandbox
             .as_ref()
             .map(|s| s.path().to_owned())
-            .unwrap_or_else(crate::game::data_dir);
+            .unwrap_or_else(crate::platform::game::data_dir);
         let mut coach = Coach::open(dir);
         coach.set_offline(replay || smoke);
         let prefs = Preferences::new(&coach.settings);
         let controls = Controls::new(ctx, coach.settings.language == "en", smoke);
         Self {
-            watch: Watch::start(ctx.clone(), replay, smoke),
+            watch: Watch::start(ctx.clone(), replay_file, replay, smoke),
             hud_client: hud::Client::new(),
             live: Live::default(),
             coach,
@@ -211,8 +216,8 @@ impl Desktop {
             .watch
             .latest
             .lock()
-            .ok()
-            .and_then(|mut slot| slot.take());
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         if let Some(live) = incoming {
             let previous_scene = self.coach.scene_revision();
             match (&live.frame, &self.live.frame) {
@@ -692,9 +697,12 @@ impl eframe::App for Desktop {
                     });
             });
         if !self.replay && !self.smoke {
-            if let Ok(mut prefs) = self.watch.display.lock() {
-                *prefs = Some(self.hud_client.display_settings(&self.coach.settings));
-            }
+            *self
+                .watch
+                .display
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) =
+                Some(self.hud_client.display_settings(&self.coach.settings));
             let reply = self.live.frame.as_deref().filter(|f| hud::integrated(f)).map(|frame| {
                 self.hud_client.reply_with_combat(
                     frame,
@@ -707,9 +715,7 @@ impl eframe::App for Desktop {
                     self.coach.strategy_pending(),
                 )
             });
-            if let Ok(mut slot) = self.watch.hud.lock() {
-                *slot = reply.map(Arc::new);
-            }
+            *self.watch.hud.lock().unwrap_or_else(|e| e.into_inner()) = reply.map(Arc::new);
         }
         if self.smoke {
             let waited = self.started.elapsed();

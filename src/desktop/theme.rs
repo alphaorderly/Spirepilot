@@ -25,20 +25,14 @@ pub const DANGER: Color32 = Color32::from_rgb(239, 122, 118);
 pub const DANGER_DARK: Color32 = Color32::from_rgb(46, 24, 28);
 pub const BLOCK_COLOR: Color32 = Color32::from_rgb(111, 194, 235);
 
-pub fn tr(en: bool, korean: &'static str, english: &'static str) -> &'static str {
-    if en {
-        english
-    } else {
-        korean
-    }
-}
+pub(crate) use crate::coach::tr;
 
 pub fn bold_font(size: f32) -> egui::FontId {
     egui::FontId::new(size, FontFamily::Name("bold".into()))
 }
 
 pub fn setup(ctx: &egui::Context) {
-    re_ui::apply_style_and_install_loaders(ctx);
+    ctx.set_visuals(egui::Visuals::dark());
     ctx.add_font(FontInsert::new(
         "GyeonggiBatang",
         FontData::from_static(include_bytes!(

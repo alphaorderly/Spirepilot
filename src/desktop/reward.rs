@@ -1,20 +1,16 @@
 use super::{
     art_cache::{art_key, option_key, ArtCache},
-    icons::{self, UiIcon},
+    metrics::{card_cost, details_toggle_button, option_thumbnail, scope_widened_banner},
     style_kit::{
         bevel_box, format_pct, ui_bar_note, ui_cost_emblem, ui_divider, ui_stat_bar, wr_color,
         FrameTone,
     },
     theme::{
-        bold_font, tr, CAUTION, DANGER, DIM, GOLD, GOLD_DIM, INK, MUTED, POSITIVE, SURFACE,
-        SURFACE_ALT,
+        bold_font, tr, DANGER, DIM, GOLD, GOLD_DIM, INK, MUTED, POSITIVE, SURFACE, SURFACE_ALT,
     },
 };
 use crate::coach::{plain, Advice, OptionInsight};
-use eframe::egui::{
-    self, pos2, vec2, Align, Color32, Layout, Margin, Rect, RichText, Sense, Stroke,
-    TextureHandle, Ui,
-};
+use eframe::egui::{self, vec2, Color32, Margin, RichText, TextureHandle, Ui};
 use serde_json::Value;
 
 fn name(option: &Value) -> &str {
@@ -34,41 +30,8 @@ pub(super) fn is_skip(option: &Value) -> bool {
             .is_some_and(|id| id.eq_ignore_ascii_case("skip"))
 }
 
-fn card_cost(option: &Value) -> Option<String> {
-    if option["costX"] == true || option["costsX"] == true {
-        Some("X".to_owned())
-    } else {
-        option["cost"]
-            .as_i64()
-            .filter(|&n| n >= 0)
-            .map(|n| n.to_string())
-    }
-}
-
 fn portrait(ui: &mut Ui, texture: Option<&TextureHandle>, tone: FrameTone, size: egui::Vec2) {
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let p = ui.painter();
-    p.rect_filled(rect, 3.0, Color32::from_rgb(16, 17, 22));
-    if let Some(texture) = texture {
-        let source = texture.size_vec2();
-        let scale = (size.x / source.x).max(size.y / source.y);
-        let uv = Rect::from_center_size(pos2(0.5, 0.5), size / (source * scale));
-        p.image(texture.id(), rect.shrink(1.5), uv, Color32::WHITE);
-    } else if let Some(diamond) = icons::texture(ui.ctx(), UiIcon::StatusDiamond) {
-        let icon_rect = Rect::from_center_size(rect.center(), vec2(20.0, 20.0));
-        p.image(
-            diamond.id(),
-            icon_rect,
-            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-            Color32::from_rgba_unmultiplied(200, 210, 220, 160),
-        );
-    }
-    p.rect_stroke(
-        rect,
-        3.0,
-        Stroke::new(1.2_f32, tone.inner_stroke()),
-        egui::StrokeKind::Inside,
-    );
+    option_thumbnail(ui, texture, tone, size, 20.0, 1.2);
 }
 
 struct Offer<'a> {
@@ -194,31 +157,9 @@ impl Offer<'_> {
                 }
             }
 
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let chevron = if expanded {
-                    UiIcon::ChevronUp
-                } else {
-                    UiIcon::ChevronDown
-                };
-                let toggle_label = if expanded {
-                    tr(en, "접기", "Hide")
-                } else {
-                    tr(en, "상세", "Details")
-                };
-                let color = if self.recommended || expanded {
-                    GOLD
-                } else {
-                    MUTED
-                };
-                icons::show_tinted(ui, chevron, 12.0, color);
-                let resp = ui.add(
-                    egui::Button::new(RichText::new(toggle_label).font(bold_font(12.5)).color(color))
-                        .frame(false),
-                );
-                if resp.clicked() {
-                    toggled = true;
-                }
-            });
+            if details_toggle_button(ui, expanded, self.recommended, 12.5, en) {
+                toggled = true;
+            }
         });
         toggled
     }
@@ -480,24 +421,7 @@ pub fn show(
             }
         });
         if let Some(meta) = &advice.meta {
-            if meta.widened && !meta.requested_scope.is_empty() && !meta.applied_scope.is_empty() {
-                ui_bar_note(
-                    ui,
-                    CAUTION,
-                    &if en {
-                        format!(
-                            "Patch sample insufficient ({}) -> widened to {}",
-                            meta.requested_scope, meta.applied_scope
-                        )
-                    } else {
-                        format!(
-                            "패치 표본 부족({})으로 {} 전체 기준 적용",
-                            meta.requested_scope, meta.applied_scope
-                        )
-                    },
-                    CAUTION,
-                );
-            }
+            scope_widened_banner(ui, meta, en, true);
         }
         if !advice.detail.is_empty()
         {
@@ -623,18 +547,15 @@ mod tests {
     }
 
     fn render(width: f32, draw: impl Fn(&mut Ui, &mut ArtCache)) -> HashMap<String, Pos2> {
-        use re_ui::UiExt as _;
         let ctx = egui::Context::default();
         super::super::theme::setup(&ctx);
         let mut art = ArtCache::new(ctx.clone());
         let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 1600.))),
+            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(width, 1600.))),
             ..Default::default()
         };
         let out = ctx.run(input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                ui.list_item_scope("test", |ui| draw(ui, &mut art));
-            });
+            egui::CentralPanel::default().show(ctx, |ui| draw(ui, &mut art));
         });
         out.shapes
             .into_iter()

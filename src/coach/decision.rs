@@ -1,5 +1,4 @@
 use serde_json::{json, Value};
-use std::{collections::HashMap, sync::OnceLock};
 
 pub fn items<'a>(v: &'a Value, field: &str) -> &'a [Value] {
     v[field].as_array().map(Vec::as_slice).unwrap_or_default()
@@ -58,17 +57,7 @@ pub fn screen_name(key: &str, en: bool) -> &str {
 }
 
 pub fn card(id: &str) -> Option<&'static Value> {
-    static CATALOG: OnceLock<HashMap<String, Value>> = OnceLock::new();
-    CATALOG
-        .get_or_init(|| {
-            let cards: Vec<Value> = serde_json::from_str(include_str!("../../assets/cards.json"))
-                .expect("valid bundled card catalog");
-            cards
-                .into_iter()
-                .map(|v| (s(&v, "id").to_owned(), v))
-                .collect()
-        })
-        .get(id)
+    super::catalog::card_by_id(id)
 }
 pub(super) fn upgraded(v: &Value) -> bool {
     [

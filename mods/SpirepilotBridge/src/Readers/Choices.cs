@@ -25,6 +25,13 @@ internal static class ChoiceReaders {
     // The game builds translated buttons from the corresponding entries in this model list.
     private static readonly FieldInfo? Alternatives = typeof(NCardRewardSelectionScreen).GetField("_extraOptions", BindingFlags.Instance | BindingFlags.NonPublic);
     private static readonly FieldInfo? SpecialCard = typeof(SpecialCardReward).GetField("_card", BindingFlags.Instance | BindingFlags.NonPublic);
+    private static readonly Dictionary<Type, FieldInfo?> InfoLabelFields = new();
+
+    private static FieldInfo? InfoLabelField(Type type) {
+        if (!InfoLabelFields.TryGetValue(type, out var field))
+            InfoLabelFields[type] = field = type.GetField("_infoLabel", BindingFlags.NonPublic | BindingFlags.Instance);
+        return field;
+    }
 
     // Upgrade, transform and enchant screens show the picked card again in a confirmation preview.
     // Those copies are not choices; reading them would renumber the options on every click.
@@ -73,9 +80,14 @@ internal static class ChoiceReaders {
                 var label = SceneIndex.VisibleText(button);
                 string? semantic = "SKIP";
                 if (button is NCardRewardAlternativeButton) {
-                    var siblings = button.GetParent().GetChildren().OfType<NCardRewardAlternativeButton>().Where(b => !b.IsQueuedForDeletion()).ToList();
-                    int index = siblings.IndexOf((NCardRewardAlternativeButton)button);
-                    semantic = alternatives != null && index >= 0 && index < alternatives.Count ? alternatives[index].OptionId : null;
+                    var parent = button.GetParent();
+                    if (parent != null && GodotObject.IsInstanceValid(parent)) {
+                        var siblings = parent.GetChildren().OfType<NCardRewardAlternativeButton>().Where(b => GodotObject.IsInstanceValid(b) && !b.IsQueuedForDeletion()).ToList();
+                        int index = siblings.IndexOf((NCardRewardAlternativeButton)button);
+                        semantic = alternatives != null && index >= 0 && index < alternatives.Count ? alternatives[index].OptionId : null;
+                    } else {
+                        semantic = null;
+                    }
                 }
                 bool skip = string.Equals(semantic, "skip", StringComparison.OrdinalIgnoreCase);
                 var row = new Fields { ["id"] = skip ? "SKIP" : semantic ?? "ALTERNATIVE:" + options.Count,
@@ -89,8 +101,8 @@ internal static class ChoiceReaders {
         frame["screen"] = kind;
         frame["subscreen"] = screen.GetType().Name;
         if (kind is "upgrade" or "selection" &&
-            screen.GetType().GetField("_infoLabel", BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(screen) is Control prompt &&
-            prompt.IsVisibleInTree()) frame["prompt"] = SceneIndex.VisibleText(prompt);
+            InfoLabelField(screen.GetType())?.GetValue(screen) is Control prompt &&
+            GodotObject.IsInstanceValid(prompt) && prompt.IsVisibleInTree()) frame["prompt"] = SceneIndex.VisibleText(prompt);
         if (screen is NDeckEnchantSelectScreen &&
             screen.GetNodeOrNull<Control>("%EnchantmentDescriptionContainer") is { } enchantment && enchantment.IsVisibleInTree())
             frame["description"] = SceneIndex.VisibleText(enchantment);
@@ -102,7 +114,7 @@ internal static class ChoiceReaders {
         var layout = room.Layout;
         if (layout == null || !layout.IsVisibleInTree()) return;
         var options = new List<Fields>();
-        foreach (var button in layout.OptionButtons.Where(b => b != null && b.IsVisibleInTree())) {
+        foreach (var button in layout.OptionButtons.Where(b => b != null && GodotObject.IsInstanceValid(b) && b.IsVisibleInTree())) {
             var option = button.Option;
             if (option == null) continue;
             string title = RunReader.Text(option.Title.GetFormattedText, option.TextKey);

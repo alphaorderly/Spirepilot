@@ -44,9 +44,6 @@ impl Preferences {
             ui.separator();
             ui.vertical(|ui| self.ai_page(ui, coach, en));
         });
-        if !self.notice.is_empty() {
-            ui.label(RichText::new(&self.notice).color(MUTED));
-        }
     }
 
     fn open_page(&mut self, page: AiPage, coach: &mut Coach) {

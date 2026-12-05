@@ -1,4 +1,4 @@
-use crate::art::GameArt;
+use crate::platform::art::GameArt;
 use eframe::egui::{self, TextureHandle};
 use serde_json::Value;
 use std::{

@@ -27,13 +27,13 @@ Windows x64에서는 MSVC Rust와 Windows SDK를, Apple Silicon에서는 기본 
 
 | 수정 대상 | 위치 |
 | --- | --- |
-| 게임 내부 타입과 화면별 수집 | `mods/SpirepilotBridge/src/Readers/` |
-| 브리지 연결, 게임 설치 경로 탐색 | `src/bridge.rs`, `src/game.rs` |
-| 게임 상태 정리와 선택 가능 여부 확인 | `src/coach/decision.rs` |
-| 공개 통계, AI, 프로필 | `src/coach/` |
-| 게임 화면별 HUD·표식·경로 | `mods/SpirepilotBridge/src/RunHud*.cs`, `HudMarks.cs`, `HudStyle.cs` |
-| 데스크톱 앱, 인게임 HUD에 보낼 추천·통계 | `src/desktop/` |
-| 설치된 게임의 PCK 리소스 | `src/art.rs` |
+| 게임 내부 타입과 화면별 수집 · IL 분석 | `mods/SpirepilotBridge/src/Readers/` |
+| 브리지 진입점, IPC 채널, 씬 인덱스 | `mods/SpirepilotBridge/src/Core/` |
+| 게임 화면별 HUD · 전투 도크 · 덱 모달 · 위젯 | `mods/SpirepilotBridge/src/{Views,Combat,Modal,Widgets,Theme}/` |
+| 게임 설치 탐지, PCK 리소스, 브리지 연결 | `src/platform/` (`game.rs`, `art.rs`, `bridge.rs`) |
+| 브리지↔HUD 와이어 프로토콜 및 표시 포맷 | `src/protocol/` (`hud.rs`, `hud_presentation.rs`, `format.rs`) |
+| 코치 엔진, 전투 시뮬레이터, 지도 분석, 공개 통계, AI | `src/coach/` (`combat/`, `map/`, `remote/`, `catalog.rs` 등) |
+| 데스크톱 앱 UI (실시간 화면, 보상, 설정) | `src/desktop/` (`live/`, `preferences/`, `reward.rs`, `metrics.rs` 등) |
 
 공개 통계는 Spire Codex에서 받습니다. AI는 현재 게임 상태와 조회된 공개 통계를 참고합니다. 설정에서 플레이에 사용할 AI 프로필을 선택할 수 있습니다. 카드 그림과 유물 아이콘은 사용자의 게임 파일에서 읽습니다. 번들 영문 카드 목록은 개발 시 `node scripts/update-card-snapshot.cjs`로 갱신합니다. 정식 채널 데이터만 받으려면 `--release`를 붙입니다.
 

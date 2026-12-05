@@ -20,7 +20,7 @@ internal static class FeatureRouter {
         if (!guard("run", () => RunReader.Current(out state, out player)) || state == null || player == null) return;
         frame["inCombat"] = CombatManager.Instance.IsInProgress;
         bool atRest = false;
-        guard("restPreview", () => atRest = NRestSiteRoom.Instance?.IsVisibleInTree() == true);
+        guard("restPreview", () => atRest = NRestSiteRoom.Instance is { } rr && GodotObject.IsInstanceValid(rr) && rr.IsVisibleInTree());
         if (guard("runState", () => frame["run"] = RunReader.Read(state, player, atRest)))
             capabilities.Add("run");
         var run = (Fields)frame["run"]!;
@@ -57,7 +57,7 @@ internal static class FeatureRouter {
                     or "NDeckTransformSelectScreen" or "NDeckEnchantSelectScreen" => "selection",
                 _ => null
             };
-            if (kind != null && top.IsVisibleInTree()) {
+            if (kind != null && GodotObject.IsInstanceValid(top) && top.IsVisibleInTree()) {
                 if (!guard(kind, () => ChoiceReaders.Cards(frame, scene, top, kind))) capabilities.Remove(kind);
             }
             return;
@@ -72,11 +72,11 @@ internal static class FeatureRouter {
         })) capabilities.Remove("combat");
         if (!Equals(frame["screen"], "idle")) return;
         if (!guard("rest", () => {
-            if (NRestSiteRoom.Instance is { } rest && rest.IsVisibleInTree()) ChoiceReaders.Rest(frame, scene, player, rest);
+            if (NRestSiteRoom.Instance is { } rest && GodotObject.IsInstanceValid(rest) && rest.IsVisibleInTree()) ChoiceReaders.Rest(frame, scene, player, rest);
         })) capabilities.Remove("rest");
         if (!Equals(frame["screen"], "idle")) return;
         if (!guard("event", () => {
-            if (NEventRoom.Instance is { } room && room.IsVisibleInTree()) ChoiceReaders.Event(frame, scene, room);
+            if (NEventRoom.Instance is { } room && GodotObject.IsInstanceValid(room) && room.IsVisibleInTree()) ChoiceReaders.Event(frame, scene, room);
         })) {
             capabilities.Remove("event");
             capabilities.Remove("ancient");
