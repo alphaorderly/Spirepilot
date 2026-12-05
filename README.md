@@ -1,40 +1,192 @@
-# Spirepilot 런 코치
+<div align="center">
 
-Slay the Spire 2의 손패·적 의도, 카드 보상, 상점, 지도, 휴식, 강화, 이벤트·고대인 선택을 비교하는 Rust + egui 데스크톱 코치입니다. 게임에 설치하는 C# 모드가 전투·카드 보상·상점·지도·이벤트·고대인·휴식·카드 선택·강화 화면에 가이드를 표시하고 게임 상태를 앱에 전달합니다. 전투에서는 앱을 열기 전에도 뽑을 카드의 남은 매수와 동료의 손패·HP·방어도·상태 효과를 확인할 수 있습니다. 실시간 추천에는 모델 프로필과 API 키가 필요합니다. 전투는 내 차례에 **연계 요청**을 누르면 AI가 카드 사용 순서와 대상을 제시합니다. 비전투 결정 화면에서는 선택지가 뜨면 자동으로 요청합니다. 앱을 닫으면 추천이 만료되고 모드의 로컬 정보와 상세 보기를 계속 사용할 수 있습니다.
+<p>
+  <b>English</b> · <a href="docs/README.ko.md">한국어</a>
+</p>
 
-## 설치
+![Spirepilot — Real-Time Run Coach & In-Game Overlay for Slay the Spire 2](docs/images/banner.webp)
 
-| 환경 | 배포 파일 |
+<br>
+
+[![Latest Release](https://img.shields.io/github/v/release/alphaorderly/Spirepilot?style=flat-square&color=E5B769&labelColor=0D2729&label=Release)](https://github.com/alphaorderly/Spirepilot/releases/latest)
+[![Build](https://img.shields.io/github/actions/workflow/status/alphaorderly/Spirepilot/build.yml?branch=main&style=flat-square&labelColor=0D2729&label=Build)](https://github.com/alphaorderly/Spirepilot/actions/workflows/build.yml)
+![Platforms](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20macOS%20arm64-95D5B2?style=flat-square&labelColor=0D2729)
+![Stack](https://img.shields.io/badge/Built%20with-Rust%20%2B%20egui%20%7C%20C%23%20Bridge-7FB7BE?style=flat-square&labelColor=0D2729)
+
+<p>
+  <strong>A native Rust + egui desktop run coach and C# in-game HUD overlay for Slay the Spire 2.</strong><br>
+  Compare combat lines, card rewards, shops, maps, events, ancients, rest sites, and upgrades in real time with Spire Codex stats and optional LLM coaching.
+</p>
+
+<p>
+  <a href="https://github.com/alphaorderly/Spirepilot/releases/latest"><b>Download Latest Release</b></a> ·
+  <a href="#preview">Preview</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#in-game-shortcuts">Shortcuts</a> ·
+  <a href="#build-from-source">Build from Source</a>
+</p>
+
+</div>
+
+---
+
+## Preview
+
+### Live Combat AI Briefing & Target Highlights
+
+Request a **turn briefing** on your turn and Spirepilot evaluates your hand, energy, and enemy intents—highlighting the recommended play order, target reticle, and card roles directly inside the game.
+
+<div align="center">
+  <img src="docs/images/demo-combat-ai.webp" alt="Live in-game AI combat combo request and card play demo" width="920">
+</div>
+
+<br>
+
+<table>
+  <tr>
+    <th width="50%">Card Reward Stats · Detail Breakdown → Map Routing</th>
+    <th width="50%">Spirepilot Desktop App (Live View · Settings)</th>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="docs/images/demo-reward-map.webp" alt="Card reward AI recommendation, Spire Codex detail breakdown, and map route demo" width="100%">
+      <sub>Non-combat screens automatically display Spire Codex stats and AI recommendations (<code>★</code>), while the map draws recommended routes.</sub>
+    </td>
+    <td align="center">
+      <img src="docs/images/demo-desktop-app.webp" alt="Spirepilot desktop app combat briefing, card reward, map graph, and settings tour" width="100%">
+      <sub>Loads card art and relic icons straight from your local game files for live briefings, reward comparisons, interactive map routing, and overlay settings.</sub>
+    </td>
+  </tr>
+</table>
+
+### In-Game Overlays by Screen
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/images/ingame-combat-lethal.webp" alt="Automatic combat lethal detection overlay" width="100%">
+      <br><sub><b>Combat · Auto Lethal Detection</b> — Exact kill line with numbered target highlights (<code>① → ②</code>)</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/images/ingame-reward.webp" alt="Card reward overlay with Spire Codex stats and AI pick" width="100%">
+      <br><sub><b>Card Rewards</b> — Spire Codex tier, pick/win rates, and AI pick highlight (<code>✦</code>)</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/images/ingame-map.webp" alt="Map route recommendation overlay" width="100%">
+      <br><sub><b>Map Routing</b> — Recommended path overlay with elite, rest, and shop counts</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/images/ingame-event.webp" alt="Event choice stats and AI recommendation overlay" width="100%">
+      <br><sub><b>Events &amp; Ancients</b> — Per-option public stats and deck-aware AI reasoning</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Features
+
+| Area | What Spirepilot Does |
 | --- | --- |
-| Windows x64 | `Spirepilot-Windows-x64-Setup.exe` |
-| Apple Silicon Mac | `Spirepilot-macOS-arm64.zip` 안의 `Spirepilot.app` |
+| **Combat Coach & HUD** | Click **Briefing / Request Line** (or press `R`) on your turn to receive step-by-step card play order and target highlights directly on screen. Includes live incoming damage, block, minimum damage taken, and automatic lethal detection. |
+| **Non-Combat Decision Analysis** | Automatically evaluates card rewards, shops, events, ancients, rest sites, card selection, and upgrades as soon as choices appear—combining **Spire Codex** public stats (tier, pick/buy rate, observed win rate, win-rate delta) with deck-aware AI picks (`★`). |
+| **Map Path Analysis** | Compares routes from every fork to the boss using your current HP, deck, relics, potions, and gold. Draws the recommended route directly on the in-game map and lets you preview alternate starting paths. |
+| **Co-op & Offline Local HUD** | Even before opening or after closing the desktop app, the bridge mod continues showing remaining **draw pile counts**, **co-op teammates' hands, HP, block, and status effects**, shop prices, and upgrade previews. |
+| **Bring Your Own AI Profile** | Configure **OpenAI**, **Anthropic**, **DeepSeek**, or **Z.AI** with your own model and API key in Settings. AI coaching is off by default; closing the app expires AI hints while keeping local mod info active. |
 
-브리지 DLL과 매니페스트는 Windows와 macOS 실행 파일에 내장되어 있습니다. 게임 안에서 추천과 단축키를 사용하려면 브리지 1.4.0 이상이 필요합니다.
+---
 
-1. 게임을 종료하고 Spirepilot을 엽니다.
-2. **설정 → Steam 게임에 브리지 설치 / 갱신**을 누릅니다.
-3. 게임을 다시 열고 게임의 모드 사용 안내를 확인합니다. **실시간** 화면에서 연결 상태를 볼 수 있습니다. 설치 경로를 직접 지정하려면 `SPIREPILOT_GAME_DIR`을 Steam 게임 폴더로 설정합니다.
+## Quick Start
 
-[최신 릴리스 다운로드](https://github.com/alphaorderly/Spirepilot/releases/latest) · [사용법과 데이터 이전](docs/llm-guide-setup.md)
+### 1. Download
 
-## 소스에서 실행
+| Platform | Package |
+| --- | --- |
+| **Windows x64** | `Spirepilot-Windows-x64-Setup.exe` |
+| **Apple Silicon Mac** | `Spirepilot.app` inside `Spirepilot-macOS-arm64.zip` |
+
+> [!NOTE]
+> The bridge DLL and manifest are embedded inside both Windows and macOS executables.  
+> **Bridge 1.4.0 or newer** is required for in-game AI recommendations and shortcuts.
+
+### 2. Install the Bridge Mod
+
+1. **Close Slay the Spire 2** and launch Spirepilot.
+2. Open **Settings → Install / Update Bridge in Steam Game**.
+3. Restart the game and accept the in-game mod prompt. Connection status appears live in the **Live** tab.
+
+> [!TIP]
+> To specify a custom Steam installation folder, set the `SPIREPILOT_GAME_DIR` environment variable to your Slay the Spire 2 directory.
+
+### 3. Configure an AI Profile (Optional)
+
+Real-time AI recommendations require a model profile and API key. Go to **Settings → AI** to select a provider (`OpenAI`, `Anthropic`, `DeepSeek`, or `Z.AI`), choose a model, enter your key, and enable AI recommendations. See the [Setup & Migration Guide (Korean)](docs/llm-guide-setup.md) for detailed usage and migrating legacy Spiresmith settings.
+
+---
+
+## In-Game Shortcuts
+
+While the Slay the Spire 2 window is focused, hold `Alt + Shift` on Windows or `Option + Shift` on macOS together with:
+
+| Key | Action |
+| :---: | --- |
+| `R` | Request AI combat line / turn briefing on your turn |
+| `G` | Toggle the current in-game guide overlay |
+| `D` | Toggle detailed reasoning (cycles pages when multi-page) |
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Game["Slay the Spire 2 (C# SpirepilotBridge Mod)"] <-->|"Local IPC (Game State / HUD Guide)"| App["Spirepilot Desktop App (Rust + egui)"]
+    App -->|"Public Stats & Tiers"| Codex["Spire Codex API"]
+    App -->|"Combat Lines & Choice Analysis"| LLM["User AI Profile (OpenAI / Anthropic / DeepSeek / Z.AI)"]
+    Pck["SlayTheSpire2.pck"] -.->|"Card Art & Relic Icons"| App
+```
+
+- Public card, relic, and choice statistics are fetched from **Spire Codex**, and AI recommendations consider both the live game state and public statistics.
+- Card artwork and relic icons are read directly from your local **Slay the Spire 2** game files.
+
+---
+
+## Build from Source
 
 ```sh
 cargo run --release --locked
 ```
 
-Windows x64에서는 MSVC Rust와 Windows SDK를, Apple Silicon에서는 기본 Rust 도구 체인과 Xcode Command Line Tools를 사용합니다. 배포 패키지는 Python 3.11 이상에서 `python scripts/package-native.py`로 만듭니다. Windows 설치본에는 NSIS 3이 필요합니다. `main`의 양쪽 빌드가 통과하면 GitHub Actions가 `Cargo.toml`의 버전으로 릴리스를 작성합니다. 같은 버전의 릴리스는 유지합니다.
+- **Toolchains**: MSVC Rust + Windows SDK on Windows x64; standard Rust toolchain + Xcode Command Line Tools on Apple Silicon macOS.
+- **Native Packaging**: Run `python scripts/package-native.py` with Python 3.11+. Building the Windows installer requires NSIS 3.
+- **Automated Releases**: When both Windows and macOS builds pass on `main`, GitHub Actions publishes a release tagged with the version in `Cargo.toml` (existing versions are kept intact).
+- **Bundled Card Snapshot**: Update the bundled English card snapshot during development with `node scripts/update-card-snapshot.cjs` (pass `--release` for release-channel data only).
 
-| 수정 대상 | 위치 |
+<details>
+<summary><b>Project Directory Structure</b></summary>
+
+<br>
+
+| Area | Location |
 | --- | --- |
-| 게임 내부 타입과 화면별 수집 · IL 분석 | `mods/SpirepilotBridge/src/Readers/` |
-| 브리지 진입점, IPC 채널, 씬 인덱스 | `mods/SpirepilotBridge/src/Core/` |
-| 게임 화면별 HUD · 전투 도크 · 덱 모달 · 위젯 | `mods/SpirepilotBridge/src/{Views,Combat,Modal,Widgets,Theme}/` |
-| 게임 설치 탐지, PCK 리소스, 브리지 연결 | `src/platform/` (`game.rs`, `art.rs`, `bridge.rs`) |
-| 브리지↔HUD 와이어 프로토콜 및 표시 포맷 | `src/protocol/` (`hud.rs`, `hud_presentation.rs`, `format.rs`) |
-| 코치 엔진, 전투 시뮬레이터, 지도 분석, 공개 통계, AI | `src/coach/` (`combat/`, `map/`, `remote/`, `catalog.rs` 등) |
-| 데스크톱 앱 UI (실시간 화면, 보상, 설정) | `src/desktop/` (`live/`, `preferences/`, `reward.rs`, `metrics.rs` 등) |
+| Game internal types, screen readers & IL inspection | `mods/SpirepilotBridge/src/Readers/` |
+| Bridge entrypoint, IPC channel & scene index | `mods/SpirepilotBridge/src/Core/` |
+| In-game HUD views, combat dock, deck modal & widgets | `mods/SpirepilotBridge/src/{Views,Combat,Modal,Widgets,Theme}/` |
+| Game installation detection, PCK resources & bridge sync | `src/platform/` (`game.rs`, `art.rs`, `bridge.rs`) |
+| Bridge ↔ HUD wire protocol & presentation formatting | `src/protocol/` (`hud.rs`, `hud_presentation.rs`, `format.rs`) |
+| Coach engine, combat simulator, map analyzer, stats & AI | `src/coach/` (`combat/`, `map/`, `remote/`, `catalog.rs`, etc.) |
+| Desktop app UI (live screen, rewards, metrics, settings) | `src/desktop/` (`live/`, `preferences/`, `reward.rs`, `metrics.rs`, etc.) |
 
-공개 통계는 Spire Codex에서 받습니다. AI는 현재 게임 상태와 조회된 공개 통계를 참고합니다. 설정에서 플레이에 사용할 AI 프로필을 선택할 수 있습니다. 카드 그림과 유물 아이콘은 사용자의 게임 파일에서 읽습니다. 번들 영문 카드 목록은 개발 시 `node scripts/update-card-snapshot.cjs`로 갱신합니다. 정식 채널 데이터만 받으려면 `--release`를 붙입니다.
+</details>
 
-[게임 업데이트 대응 절차](docs/playtest-overlay-plan.md) · [오프라인 재생](docs/coach-evaluation.md)
+---
+
+## Documentation
+
+- [한국어 README](docs/README.ko.md)
+- [Usage, AI Setup & Data Migration (Korean)](docs/llm-guide-setup.md)
+- [Game Update & Playtest Procedure (Korean)](docs/playtest-overlay-plan.md)
+- [Offline Replay & Package Smoke Verification (Korean)](docs/coach-evaluation.md)
