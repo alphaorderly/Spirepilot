@@ -405,8 +405,7 @@ internal sealed class EnemyIntelPanel : IDisposable {
             var (bg, accent, nameColor) = EffectPalette(eff.Kind);
             er.Box.AddThemeStyleboxOverride("panel", bg);
             er.AccentBar.Color = accent;
-            if (er.Icon.Texture != eff.Icon) er.Icon.Texture = eff.Icon;
-            er.Icon.Visible = eff.Icon != null;
+            er.Icon.Visible = HudIcons.SetTexture(er.Icon, eff.Icon);
 
             string baseName = ko ? eff.NameKo : eff.NameEn;
             string amountStr = eff.Amount is int amt && amt != 0
@@ -440,8 +439,7 @@ internal sealed class EnemyIntelPanel : IDisposable {
             pc.Box.Visible = i < shownPowers;
             if (!pc.Box.Visible) continue;
             var p = powers[i];
-            if (pc.Icon.Texture != p.Icon) pc.Icon.Texture = p.Icon;
-            pc.Icon.Visible = p.Icon != null;
+            pc.Icon.Visible = HudIcons.SetTexture(pc.Icon, p.Icon);
             pc.Box.AddThemeStyleboxOverride("panel",
                 p.Type == PowerType.Debuff ? PowerDebuff : p.Type == PowerType.Buff ? PowerBuff : PowerNeutral);
             string pText = p.Amount != 0 ? $"{p.Title} {p.Amount}" : p.Title;
@@ -531,8 +529,7 @@ internal sealed class EnemyIntelPanel : IDisposable {
             chip.Row.Visible = i < glyphs.Length;
             if (!chip.Row.Visible) continue;
             var g = glyphs[i];
-            if (chip.Icon.Texture != g.Icon) chip.Icon.Texture = g.Icon;
-            chip.Icon.Visible = g.Icon != null;
+            chip.Icon.Visible = HudIcons.SetTexture(chip.Icon, g.Icon);
             if (g.Damage is int dmg) {
                 chip.Value.Visible = true;
                 HudStyle.SetText(chip.Value, g.Hits > 1 ? $"{dmg}×{g.Hits}" : dmg.ToString());

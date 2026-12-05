@@ -225,6 +225,101 @@ impl AutoMode {
     }
 }
 
+/// Spire Codex skill / ascension bracket used for card tiers and choice statistics.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CodexBracket {
+    /// All submitted runs for the current party size (`solo`, `2p`, ...).
+    #[default]
+    All,
+    /// Ascension 10 runs (`solo:a10`, `2p:a10`, ...).
+    A10,
+    /// A10 runs from players with >= 30% lifetime win rate (`solo:wr30`).
+    Wr30,
+    /// A10 runs from players with >= 50% lifetime win rate (`solo:wr50`).
+    Wr50,
+    /// A10 runs from players with >= 75% lifetime win rate (`solo:wr75`).
+    Wr75,
+}
+impl CodexBracket {
+    pub const ALL: [Self; 5] = [Self::All, Self::A10, Self::Wr30, Self::Wr50, Self::Wr75];
+
+    /// Compose the Spire Codex `bracket` query key for `players` (1 = solo, 2–4 = co-op).
+    /// Win-rate tiers are defined over solo A10 claimed runs, so co-op uses `{n}p:a10`.
+    pub fn compose(self, players: i64) -> String {
+        let base = if players <= 1 {
+            "solo".to_owned()
+        } else {
+            format!("{}p", players.min(4))
+        };
+        match (self, players <= 1) {
+            (Self::All, _) => base,
+            (Self::A10, _) => format!("{base}:a10"),
+            (Self::Wr30, true) => format!("{base}:wr30"),
+            (Self::Wr50, true) => format!("{base}:wr50"),
+            (Self::Wr75, true) => format!("{base}:wr75"),
+            (_, false) => format!("{base}:a10"),
+        }
+    }
+
+    pub fn label(self, en: bool) -> &'static str {
+        match (self, en) {
+            (Self::All, false) => "전체 (All)",
+            (Self::All, true) => "All runs",
+            (Self::A10, false) => "승천 10 (A10)",
+            (Self::A10, true) => "Ascension 10",
+            (Self::Wr30, false) => "A10 승률 30%+",
+            (Self::Wr30, true) => "A10 WR 30%+",
+            (Self::Wr50, false) => "A10 승률 50%+",
+            (Self::Wr50, true) => "A10 WR 50%+",
+            (Self::Wr75, false) => "A10 승률 75%+",
+            (Self::Wr75, true) => "A10 WR 75%+",
+        }
+    }
+
+    pub fn description(self, en: bool) -> &'static str {
+        match (self, en) {
+            (Self::All, false) => "모든 승천의 공개 런을 합산합니다. 표본이 가장 많습니다.",
+            (Self::All, true) => "Combines all ascensions for the largest sample size.",
+            (Self::A10, false) => "승천 10 런만 집계해 저승천 초보자 표본 왜곡을 줄입니다.",
+            (Self::A10, true) => "Filters to Ascension 10 runs to reduce low-ascension noise.",
+            (Self::Wr30, false) => "승천 10에서 통산 승률 30% 이상 플레이어의 런만 집계합니다.",
+            (Self::Wr30, true) => "A10 runs from players with >= 30% lifetime win rate.",
+            (Self::Wr50, false) => "승천 10에서 통산 승률 50% 이상 숙련자의 런만 집계합니다.",
+            (Self::Wr50, true) => "A10 runs from experienced players with >= 50% lifetime win rate.",
+            (Self::Wr75, false) => "승천 10에서 통산 승률 75% 이상 최상위권의 런만 집계합니다. (표본 적음)",
+            (Self::Wr75, true) => "A10 runs from top players with >= 75% lifetime win rate (smaller sample).",
+        }
+    }
+}
+
+/// How Spire Codex statistical tiers and an active custom tier pack are combined.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TierDisplayMode {
+    /// Show Spire Codex stats first, with the active custom pack beside it.
+    #[default]
+    Both,
+    /// Prioritize the active custom pack on badges while keeping Spire Codex stats in details.
+    CustomFirst,
+    /// Show Spire Codex statistical tiers only.
+    CodexOnly,
+}
+impl TierDisplayMode {
+    pub const ALL: [Self; 3] = [Self::Both, Self::CustomFirst, Self::CodexOnly];
+
+    pub fn label(self, en: bool) -> &'static str {
+        match (self, en) {
+            (Self::Both, false) => "통계 + 커스텀 함께",
+            (Self::Both, true) => "Stats + Custom",
+            (Self::CustomFirst, false) => "커스텀 우선",
+            (Self::CustomFirst, true) => "Custom first",
+            (Self::CodexOnly, false) => "통계만",
+            (Self::CodexOnly, true) => "Stats only",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -251,6 +346,12 @@ pub struct Settings {
     pub auto_turn_budget: u8,
     /// Strategy requests allowed per combat; 0 disables them.
     pub auto_combat_budget: u8,
+    /// Spire Codex skill / ascension bracket for card tiers and public stats.
+    pub codex_bracket: CodexBracket,
+    /// Active custom tier pack ID stored under `tier-packs/<id>.json` (empty = none).
+    pub active_tier_pack: String,
+    /// How Spire Codex statistical tiers and an active custom pack are combined.
+    pub tier_display: TierDisplayMode,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -271,6 +372,9 @@ impl Default for Settings {
             auto_reanalyze_allies: true,
             auto_turn_budget: 3,
             auto_combat_budget: 3,
+            codex_bracket: CodexBracket::All,
+            active_tier_pack: String::new(),
+            tier_display: TierDisplayMode::Both,
         }
     }
 }
@@ -333,6 +437,9 @@ impl Settings {
             || !(10.0..=36.0).contains(&self.font_size)
         {
             return Err("Invalid display settings".into());
+        }
+        if !self.active_tier_pack.is_empty() && !safe_id(&self.active_tier_pack) {
+            return Err("Invalid custom tier pack ID".into());
         }
         Ok(())
     }

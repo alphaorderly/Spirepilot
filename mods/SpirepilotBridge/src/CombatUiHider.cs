@@ -8,8 +8,9 @@ using MegaCrit.Sts2.Core.Nodes.Rooms;
 
 namespace SpirepilotBridge;
 
-// Non-destructively hides native DrawPile/DiscardPile/RelicInventory/MultiplayerContainer and smoothly relocates & scales
-// the native EnergyCounterContainer (plus any sibling Star/Fool resource UI) into the bottom-left dock slot.
+// Non-destructively hides native DrawPile/DiscardPile/ExhaustPile/RelicInventory/MultiplayerContainer and smoothly
+// relocates & scales the native EnergyCounterContainer (plus any sibling Star/Fool resource UI) into the bottom-left
+// dock slot, and the native EndTurnButton (plus multiplayer PingButton) into the bottom-right corner slot.
 // Restores every modified node's visibility, mouse filter, and transform when leaving combat or hiding HUD.
 internal sealed class CombatUiHider : IDisposable {
     private sealed record SavedTransform(Vector2 Position, Vector2 Scale, Vector2 PivotOffset);
@@ -20,16 +21,33 @@ internal sealed class CombatUiHider : IDisposable {
         typeof(NCombatUi).GetField("_starCounter", BindingFlags.Instance | BindingFlags.NonPublic);
     private static readonly FieldInfo? FoolCombatUiField =
         typeof(NCombatUi).GetField("_foolCombatUi", BindingFlags.Instance | BindingFlags.NonPublic);
+    private static readonly FieldInfo? EndTurnStateField =
+        typeof(NEndTurnButton).GetField("_state", BindingFlags.Instance | BindingFlags.NonPublic);
+    private static readonly FieldInfo? EndTurnTweenField =
+        typeof(NEndTurnButton).GetField("_positionTween", BindingFlags.Instance | BindingFlags.NonPublic);
+    private static readonly FieldInfo? EndTurnVisualsField =
+        typeof(NEndTurnButton).GetField("_visuals", BindingFlags.Instance | BindingFlags.NonPublic);
+    private static readonly FieldInfo? PingStateField =
+        typeof(NPingButton).GetField("_state", BindingFlags.Instance | BindingFlags.NonPublic);
+    private static readonly FieldInfo? PingTweenField =
+        typeof(NPingButton).GetField("_positionTween", BindingFlags.Instance | BindingFlags.NonPublic);
+    private static readonly FieldInfo? PingVisualsField =
+        typeof(NPingButton).GetField("_visuals", BindingFlags.Instance | BindingFlags.NonPublic);
 
     private readonly Dictionary<CanvasItem, Color> savedModulate = new();
     private readonly Dictionary<Control, Control.MouseFilterEnum> savedFilters = new();
     private readonly Dictionary<Control, SavedTransform> savedTransforms = new();
+    private readonly CombatHandLayout handLayout = new();
+    private Tween? endTurnRelocateTween;
+    private Tween? pingRelocateTween;
     private bool active;
 
     /// <summary>Size of the relocated resource group (energy orb plus Star / Fool UI) after the last relocation.</summary>
     public Vector2 ResourceGroupSize { get; private set; }
+    /// <summary>Sticky measured size of the relocated End Turn button so right-column layout never bounces on enemy turns.</summary>
+    public Vector2 EndTurnGroupSize { get; private set; }
 
-    public void Sync(bool hide, bool hideMultiplayer, Rect2 energySlot, float energyScale = 0.70f) {
+    public void Sync(bool hide, bool hideMultiplayer, Rect2 energySlot, Rect2 endTurnSlot, Rect2 handSlot, float energyScale = 0.70f, float endTurnScale = 0.88f) {
         if (!hide) {
             Restore();
             return;
@@ -39,8 +57,11 @@ internal sealed class CombatUiHider : IDisposable {
         if (NCombatRoom.Instance?.Ui is { } ui && GodotObject.IsInstanceValid(ui)) {
             if (ui.DrawPile is { } draw) hideTargets.Add(draw);
             if (ui.DiscardPile is { } discard) hideTargets.Add(discard);
+            if (ui.ExhaustPile is { } exhaust) hideTargets.Add(exhaust);
             RelocateResources(ui, energySlot, energyScale);
+            RelocateEndTurn(ui, endTurnSlot, endTurnScale);
         }
+        handLayout.Sync(handSlot);
         if (NRun.Instance?.GlobalUi is { } global && GodotObject.IsInstanceValid(global)) {
             if (global.RelicInventory is { } relics) hideTargets.Add(relics);
             if (hideMultiplayer && global.MultiplayerPlayerContainer is { } party) hideTargets.Add(party);
@@ -51,10 +72,13 @@ internal sealed class CombatUiHider : IDisposable {
         PruneDead();
     }
 
-    public void RefreshRelocation(Rect2 energySlot, float energyScale = 0.70f) {
+    public void RefreshRelocation(Rect2 energySlot, Rect2 endTurnSlot, Rect2 handSlot, float energyScale = 0.70f, float endTurnScale = 0.88f) {
         if (!active) return;
-        if (NCombatRoom.Instance?.Ui is { } ui && GodotObject.IsInstanceValid(ui))
+        if (NCombatRoom.Instance?.Ui is { } ui && GodotObject.IsInstanceValid(ui)) {
             RelocateResources(ui, energySlot, energyScale);
+            RelocateEndTurn(ui, endTurnSlot, endTurnScale);
+        }
+        handLayout.Sync(handSlot);
     }
 
     // Lay the resources out around a provisional center, then shift the whole group so its real bounds
@@ -98,6 +122,108 @@ internal sealed class CombatUiHider : IDisposable {
             foreach (var c in moved) c.GlobalPosition += shift;
         }
         ResourceGroupSize = group.Size;
+    }
+
+    private static readonly PropertyInfo? PingButtonProp =
+        typeof(NCombatUi).GetProperty("PingButton", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+    private static readonly PropertyInfo? EndTurnShowPosProp =
+        typeof(NEndTurnButton).GetProperty("ShowPos", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+    private static readonly PropertyInfo? PingShowPosProp =
+        typeof(NPingButton).GetProperty("ShowPos", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+
+    private void RelocateEndTurn(NCombatUi ui, Rect2 slot, float scale) {
+        const float pad = 2f;
+        float endTurnWidth = EndTurnGroupSize.X > 24f ? EndTurnGroupSize.X : 196f * scale;
+        float endTurnHeight = EndTurnGroupSize.Y > 20f ? EndTurnGroupSize.Y : 78f * scale;
+
+        if (ui.EndTurnButton is { } endTurn && GodotObject.IsInstanceValid(endTurn) && endTurn.IsInsideTree()) {
+            var desiredBottomRight = new Vector2(slot.End.X - pad, slot.End.Y - pad);
+            if (RelocateTweenedButton(endTurn, EndTurnStateField, EndTurnTweenField, EndTurnVisualsField,
+                    desiredBottomRight, scale, ref endTurnRelocateTween) is Vector2 measured) {
+                EndTurnGroupSize = measured;
+                endTurnWidth = measured.X;
+                endTurnHeight = measured.Y;
+            }
+        }
+
+        if (PingButtonProp?.GetValue(ui) is NPingButton ping && GodotObject.IsInstanceValid(ping) && ping.IsInsideTree() && ping.IsVisibleInTree()) {
+            // In multiplayer, place the native Ping button cleanly to the left of End Turn on the same bottom line.
+            float pingRight = slot.End.X - pad - endTurnWidth - 8f;
+            var pingBottomRight = new Vector2(pingRight, slot.End.Y - pad);
+            RelocateTweenedButton(ping, PingStateField, PingTweenField, PingVisualsField,
+                pingBottomRight, scale, ref pingRelocateTween, verticalCenterY: slot.End.Y - pad - endTurnHeight * 0.5f);
+        }
+    }
+
+    private Vector2? RelocateTweenedButton(
+        Control ctrl,
+        FieldInfo? stateField,
+        FieldInfo? tweenField,
+        FieldInfo? visualsField,
+        Vector2 desiredBottomRight,
+        float scale,
+        ref Tween? ourTween,
+        float? verticalCenterY = null) {
+        if (!savedTransforms.ContainsKey(ctrl))
+            savedTransforms[ctrl] = new SavedTransform(ctrl.Position, ctrl.Scale, ctrl.PivotOffset);
+
+        bool isHidden = string.Equals(stateField?.GetValue(ctrl)?.ToString(), "Hidden", StringComparison.Ordinal);
+        if (isHidden) {
+            // Let STS2's native AnimOut() slide the button offscreen during enemy turns without interference.
+            ourTween = null;
+            return null;
+        }
+
+        var desiredScale = new Vector2(scale, scale);
+        if ((ctrl.Scale - desiredScale).LengthSquared() > 0.0001f)
+            ctrl.Scale = desiredScale;
+
+        var visuals = visualsField?.GetValue(ctrl) as Control;
+        var rect = MeasureControlRect(ctrl, visuals);
+        if (rect.Size.X is < 16f or > 520f || rect.Size.Y is < 14f or > 300f)
+            return null;
+
+        float targetBottomY = verticalCenterY is float cy
+            ? Math.Min(desiredBottomRight.Y, cy + rect.Size.Y * 0.5f)
+            : desiredBottomRight.Y;
+        var delta = new Vector2(desiredBottomRight.X - rect.End.X, targetBottomY - rect.End.Y);
+
+        var activeTween = tweenField?.GetValue(ctrl) as Tween;
+        bool tweenRunning = activeTween != null && GodotObject.IsInstanceValid(activeTween) && activeTween.IsRunning();
+        if (tweenRunning) {
+            if (!ReferenceEquals(activeTween, ourTween)) {
+                // STS2's AnimIn() just started sliding toward the old ShowPos: redirect smoothly to our bottom-right slot.
+                var targetPos = ComputeLocalTarget(ctrl, delta);
+                activeTween!.Kill();
+                var tween = ctrl.CreateTween();
+                tween.TweenProperty(ctrl, "position", targetPos, 0.25f)
+                    .SetEase(Tween.EaseType.Out)
+                    .SetTrans(Tween.TransitionType.Expo);
+                ourTween = tween;
+                try { tweenField?.SetValue(ctrl, tween); } catch (Exception) { }
+            }
+        } else {
+            ourTween = null;
+            if (delta.LengthSquared() > 0.25f)
+                ctrl.GlobalPosition += delta;
+        }
+        return rect.Size;
+    }
+
+    private static Rect2 MeasureControlRect(Control ctrl, Control? visualChild) {
+        if (ctrl.Size.X is > 24f and < 520f && ctrl.Size.Y is > 16f and < 300f)
+            return ctrl.GetGlobalRect();
+        if (visualChild != null && GodotObject.IsInstanceValid(visualChild) && visualChild.Size.X > 16f && visualChild.Size.Y > 14f)
+            return visualChild.GetGlobalRect();
+        return ctrl.GetGlobalRect();
+    }
+
+    private static Vector2 ComputeLocalTarget(Control ctrl, Vector2 globalDelta) {
+        var start = ctrl.Position;
+        ctrl.GlobalPosition += globalDelta;
+        var target = ctrl.Position;
+        ctrl.Position = start;
+        return target;
     }
 
     private void RelocateControl(Control ctrl, Control? visualChild, Vector2 desiredCenter, float scale) {
@@ -158,8 +284,17 @@ internal sealed class CombatUiHider : IDisposable {
     }
 
     public void Restore() {
+        handLayout.Restore();
         if (!active && savedModulate.Count == 0 && savedFilters.Count == 0 && savedTransforms.Count == 0) return;
         active = false;
+        if (endTurnRelocateTween != null && GodotObject.IsInstanceValid(endTurnRelocateTween))
+            endTurnRelocateTween.Kill();
+        if (pingRelocateTween != null && GodotObject.IsInstanceValid(pingRelocateTween))
+            pingRelocateTween.Kill();
+        endTurnRelocateTween = null;
+        pingRelocateTween = null;
+        ResourceGroupSize = Vector2.Zero;
+        EndTurnGroupSize = Vector2.Zero;
         foreach (var (item, orig) in savedModulate)
             if (GodotObject.IsInstanceValid(item)) item.Modulate = orig;
         foreach (var (ctrl, filter) in savedFilters)
@@ -168,11 +303,33 @@ internal sealed class CombatUiHider : IDisposable {
             if (!GodotObject.IsInstanceValid(ctrl)) continue;
             ctrl.PivotOffset = t.PivotOffset;
             ctrl.Scale = t.Scale;
-            ctrl.Position = t.Position;
+            if (!TryRestoreNativeShowPos(ctrl))
+                ctrl.Position = t.Position;
         }
         savedModulate.Clear();
         savedFilters.Clear();
         savedTransforms.Clear();
+    }
+
+    private static bool TryRestoreNativeShowPos(Control ctrl) {
+        try {
+            if (ctrl is NEndTurnButton) {
+                if (string.Equals(EndTurnStateField?.GetValue(ctrl)?.ToString(), "Hidden", StringComparison.Ordinal))
+                    return true; // Leave hidden offscreen rather than popping back in during enemy turn.
+                if (EndTurnShowPosProp?.GetValue(ctrl) is Vector2 showPos && showPos.LengthSquared() > 1f) {
+                    ctrl.Position = showPos;
+                    return true;
+                }
+            } else if (ctrl is NPingButton) {
+                if (string.Equals(PingStateField?.GetValue(ctrl)?.ToString(), "Hidden", StringComparison.Ordinal))
+                    return true;
+                if (PingShowPosProp?.GetValue(ctrl) is Vector2 showPos && showPos.LengthSquared() > 1f) {
+                    ctrl.Position = showPos;
+                    return true;
+                }
+            }
+        } catch (Exception) { }
+        return false;
     }
 
     private void PruneDead() {

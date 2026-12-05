@@ -16,26 +16,19 @@ internal static class HudIcons {
     private static readonly Dictionary<string, Texture2D?> EmbeddedCache = new(StringComparer.Ordinal);
 
     // --- Official STS2 UI & combat resources ---
-    public static Texture2D? Heart => LoadGame("res://images/atlases/ui_atlas.sprites/top_bar/top_bar_heart.tres");
     public static Texture2D? Block => LoadGame("res://images/ui/combat/block.png");
     public static Texture2D? Star => LoadGame("res://images/packed/sprite_fonts/star_icon.png")
         ?? LoadGame("res://images/ui/combat/energy_star.png");
     public static Texture2D? CardIcon => LoadGame("res://images/packed/sprite_fonts/card_icon.png");
-    public static Texture2D? PotionIcon => LoadGame("res://images/packed/sprite_fonts/potion_icon.png");
-    public static Texture2D? GoldIcon => LoadGame("res://images/packed/sprite_fonts/gold_icon.png");
     public static Texture2D? DeckIcon => LoadGame("res://images/atlases/ui_atlas.sprites/top_bar/top_bar_deck.tres");
     public static Texture2D? Quill => LoadGame("res://images/atlases/ui_atlas.sprites/cursor_quill.tres") ?? Svg("quill_pen");
-    public static Texture2D? CheckBoxTicked => LoadGame("res://images/atlases/ui_atlas.sprites/checkbox_ticked.tres") ?? Svg("check_mark");
     public static Texture2D? Reticle => LoadGame("res://images/ui/combat/combat_reticle.png") ?? Svg("focus_target");
     public static Texture2D? BackButton => LoadGame("res://images/atlases/ui_atlas.sprites/back_button.tres");
     public static Texture2D? ColorTabBar => LoadGame("res://images/ui/color_tab_bar.png");
     public static Texture2D? HealthBarBg => LoadGame("res://images/ui/combat/health_bar_bg.png");
-    public static Texture2D? HealthBarFill => LoadGame("res://images/ui/combat/health_bar_fill.png");
-    public static Texture2D? HealthBarStroke => LoadGame("res://images/ui/combat/health_bar_stroke.png");
 
     // --- Embedded high-res Spirepilot emblems (image-cli generated) ---
     public static Texture2D? AiStrategist => LoadEmblem("ai_strategist");
-    public static Texture2D? AiRealtime => LoadEmblem("ai_realtime");
     public static Texture2D? CoopCrest => LoadEmblem("coop_crest");
     public static Texture2D? LethalEmblem => LoadEmblem("lethal_emblem");
     public static Texture2D? SafetyWarning => LoadEmblem("safety_warning");
@@ -99,28 +92,60 @@ internal static class HudIcons {
         return LoadGame(path) ?? (type == IntentType.DebuffStrong ? LoadGame("res://images/packed/intents/intent_debuff.png") : null);
     }
 
+    public static Texture2D? Safe(Texture2D? tex) {
+        if (tex == null || !GodotObject.IsInstanceValid(tex)) return null;
+        if (tex is AtlasTexture atlas) {
+            try {
+                var inner = atlas.Atlas;
+                if (inner != null && !GodotObject.IsInstanceValid(inner)) return null;
+            } catch (ObjectDisposedException) {
+                return null;
+            }
+        }
+        return tex;
+    }
+
     public static Texture2D? IntentFromLive(AbstractIntent intent, IEnumerable<Creature> targets, Creature owner, int totalDamage = 0) {
         try {
-            var tex = intent.GetTexture(targets, owner);
+            var tex = Safe(intent.GetTexture(targets, owner));
             if (tex != null) return tex;
         } catch (Exception) { }
         return Intent(intent.IntentType, totalDamage);
     }
 
     public static Texture2D? LoadGame(string resPath) {
-        if (GameCache.TryGetValue(resPath, out var cached)) return cached;
+        if (GameCache.TryGetValue(resPath, out var cached)) {
+            if (cached == null) return null;
+            var valid = Safe(cached);
+            if (valid != null) return valid;
+            GameCache.Remove(resPath);
+        }
+        bool exists = false;
+        try { exists = ResourceLoader.Exists(resPath); } catch (Exception) { }
+        if (!exists) {
+            GameCache[resPath] = null;
+            return null;
+        }
         Texture2D? loaded = null;
         try {
-            if (ResourceLoader.Exists(resPath))
-                loaded = ResourceLoader.Load<Texture2D>(resPath);
+            // Load an uncached wrapper so STS2's AssetCache.UnloadMissedCacheAssets() cannot dispose our cached icon.
+            loaded = Safe(ResourceLoader.Load<Texture2D>(resPath, cacheMode: ResourceLoader.CacheMode.Ignore));
         } catch (Exception) { }
-        GameCache[resPath] = loaded;
+        if (loaded == null) {
+            try { loaded = Safe(ResourceLoader.Load<Texture2D>(resPath)); } catch (Exception) { }
+        }
+        if (loaded != null) GameCache[resPath] = loaded;
         return loaded;
     }
 
     public static Texture2D? Svg(string name, float scale = 1.5f) {
         string key = $"svg/{name}.svg@{scale:0.0}";
-        if (EmbeddedCache.TryGetValue(key, out var cached)) return cached;
+        if (EmbeddedCache.TryGetValue(key, out var cached)) {
+            if (cached == null) return null;
+            var valid = Safe(cached);
+            if (valid != null) return valid;
+            EmbeddedCache.Remove(key);
+        }
         Texture2D? tex = null;
         try {
             using var stream = typeof(HudIcons).Assembly.GetManifestResourceStream($"svg/{name}.svg");
@@ -140,7 +165,12 @@ internal static class HudIcons {
 
     public static Texture2D? LoadEmblem(string name) {
         string key = $"emblem/{name}.png";
-        if (EmbeddedCache.TryGetValue(key, out var cached)) return cached;
+        if (EmbeddedCache.TryGetValue(key, out var cached)) {
+            if (cached == null) return null;
+            var valid = Safe(cached);
+            if (valid != null) return valid;
+            EmbeddedCache.Remove(key);
+        }
         Texture2D? tex = null;
         try {
             using var stream = typeof(HudIcons).Assembly.GetManifestResourceStream(key);
@@ -159,7 +189,7 @@ internal static class HudIcons {
     }
 
     public static TextureRect MakeIcon(Texture2D? tex, int size = 16) => new() {
-        Texture = tex,
+        Texture = Safe(tex),
         CustomMinimumSize = new Vector2(size, size),
         SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
         ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
@@ -167,8 +197,25 @@ internal static class HudIcons {
         MouseFilter = Control.MouseFilterEnum.Ignore
     };
 
+    public static bool SetTexture(TextureRect rect, Texture2D? tex) {
+        if (!GodotObject.IsInstanceValid(rect)) return false;
+        var valid = Safe(tex);
+        try {
+            if (!ReferenceEquals(rect.Texture, valid)) rect.Texture = valid;
+        } catch (ObjectDisposedException) {
+            try { rect.Texture = valid; } catch (ObjectDisposedException) { rect.Texture = null; return false; }
+        }
+        return valid != null;
+    }
+
     public static void SetButtonIcon(Button btn, Texture2D? tex, int maxSize = 15) {
-        if (btn.Icon != tex) btn.Icon = tex;
+        if (!GodotObject.IsInstanceValid(btn)) return;
+        var valid = Safe(tex);
+        try {
+            if (!ReferenceEquals(btn.Icon, valid)) btn.Icon = valid;
+        } catch (ObjectDisposedException) {
+            try { btn.Icon = valid; } catch (ObjectDisposedException) { btn.Icon = null; }
+        }
         btn.ExpandIcon = false;
         btn.AddThemeConstantOverride("icon_max_width", maxSize);
     }

@@ -97,7 +97,7 @@ internal static class HudBindings {
     internal static void Artwork(Fields row, Func<Texture2D?> fetch) => portraits[row] = fetch;
     internal static Texture2D? Portrait(Fields row) {
         // Modded cards and transitioning holders may have no loadable art.
-        try { return portraits.GetValueOrDefault(row)?.Invoke(); }
+        try { return HudIcons.Safe(portraits.GetValueOrDefault(row)?.Invoke()); }
         catch (Exception) { return null; }
     }
     internal static Control? Bound(Fields row) => anchors.GetValueOrDefault(row);

@@ -63,19 +63,10 @@ internal sealed record EnemyMoveSummary(
     EnemyMoveEffect[]? Effects = null
 );
 
-internal sealed record EnemyCycleStep(
-    string StateId,
-    EnemyIntentGlyph[] Intents,
-    string TextKo,
-    string TextEn
-);
-
 internal sealed record EnemyCycleSummary(
     bool Deterministic,
     int CurrentIndex,
-    string[] Steps,
-    string[] StateIds,
-    EnemyCycleStep[]? DetailedSteps = null
+    string[] Steps
 );
 
 internal sealed record EnemyPatternSnapshot(
@@ -103,8 +94,7 @@ internal sealed record EnemyPatternSnapshot(
     int Block = 0,
     EnemyIntentGlyph[]? CurrentIntents = null,
     EnemyMoveEffect[]? CurrentEffects = null,
-    EnemyActivePower[]? ActivePowers = null,
-    Control? Hitbox = null
+    EnemyActivePower[]? ActivePowers = null
 );
 
 // Zero-hook runtime inspector for STS2's MonsterMoveStateMachine.
@@ -188,7 +178,7 @@ internal static class MonsterPatternReader {
 
     public static IReadOnlyList<EnemyPatternSnapshot> GetAllLive() => LiveOrder;
 
-    public static Fields? ReadAndCache(Creature enemy, ICombatState state, int playerHp, Control? hitbox = null) {
+    public static Fields? ReadAndCache(Creature enemy, ICombatState state, int playerHp) {
         try {
             var monster = enemy.Monster;
             var sm = monster?.MoveStateMachine;
@@ -324,8 +314,7 @@ internal static class MonsterPatternReader {
                 Block: enemy.Block,
                 CurrentIntents: currentIntents,
                 CurrentEffects: currentEffects,
-                ActivePowers: activePowers,
-                Hitbox: hitbox
+                ActivePowers: activePowers
             );
             LiveSnapshots[enemyId] = snap;
             LiveOrder.Add(snap);
@@ -586,12 +575,7 @@ internal static class MonsterPatternReader {
             if (indexById.TryGetValue(ms.Id, out int loopStart)) {
                 if (loopStart == 0 && ordered.Count >= 1 && ordered.Count <= 6) {
                     var tokens = ordered.Select(m => FormatCompactToken(enemy, state, m)).ToArray();
-                    var ids = ordered.Select(m => m.Id).ToArray();
-                    var detailed = ordered.Select(m => {
-                        var (mk, me) = FormatMoveShortPair(enemy, state, m);
-                        return new EnemyCycleStep(m.Id, BuildIntentGlyphs(enemy, state, m, isLiveCurrent: false), mk, me);
-                    }).ToArray();
-                    return new EnemyCycleSummary(true, 0, tokens, ids, detailed);
+                    return new EnemyCycleSummary(true, 0, tokens);
                 }
                 return null;
             }
@@ -1194,75 +1178,5 @@ internal static class MonsterPatternReader {
             list.Add(new IlInstr(op, operand, start, branchTarget));
         }
         return list;
-    }
-
-    // -----------------------------------------------------------------------
-    // Compact tooltip text formatter for InfoHoverTooltip (zero-hook hover)
-    // -----------------------------------------------------------------------
-
-    public static string FormatTooltipBody(EnemyPatternSnapshot snap, bool ko, bool expanded) {
-        var lines = new List<string>();
-        string L(string k, string e) => ko ? k : e;
-
-        // 1. Next turn 1-step lookahead (always shown first)
-        if (snap.Next.Length == 0) {
-            lines.Add(L("다음 턴: 패턴 정보 없음", "Next turn: No transition data"));
-        } else if (snap.Next.Length == 1 && snap.Next[0].ConditionEn == null) {
-            var m = snap.Next[0];
-            lines.Add(L("다음 턴 (확정): ", "Next turn (100%): ") + FormatMoveEntry(m, ko));
-        } else {
-            lines.Add(snap.HistoryGap
-                ? L("다음 턴 후보 (기록 불완전, 확률 미표시):", "Next turn candidates (incomplete history, no odds):")
-                : L("다음 턴 예상:", "Next turn:"));
-            foreach (var m in snap.Next.Take(4)) {
-                string tag = m.ConditionEn != null
-                    ? (ko ? m.ConditionKo! : m.ConditionEn!)
-                    : m.Prob is int prob ? $"{prob}%" : L("후보", "maybe");
-                string rule = ko ? (m.RuleKo ?? "") : (m.RuleEn ?? "");
-                string rulePart = rule.Length > 0 ? $" ({rule})" : "";
-                lines.Add($"• {tag}{rulePart} — {FormatMoveEntry(m, ko)}");
-            }
-        }
-
-        // 2. Compact 1-line deterministic cycle strip (takes almost zero space!)
-        if (snap.Cycle is { Steps.Length: > 0 } cyc) {
-            var parts = new string[cyc.Steps.Length];
-            for (int i = 0; i < cyc.Steps.Length; i++)
-                parts[i] = i == cyc.CurrentIndex ? $"[{cyc.Steps[i]}]" : cyc.Steps[i];
-            lines.Add("");
-            lines.Add(L("패턴 순환: ", "Cycle: ") + string.Join(" → ", parts) + " ↻");
-        }
-
-        // 3. Expanded multi-turn / multi-phase view on Alt hold
-        var exp = ko ? snap.ExpandedLinesKo : snap.ExpandedLinesEn;
-        if (expanded && exp.Length > 0) {
-            lines.Add("");
-            lines.Add(L("전체 패턴:", "Full pattern:"));
-            lines.AddRange(exp);
-        } else if (exp.Length > 1 && snap.Cycle == null) {
-            lines.Add("");
-            lines.Add(L("Alt 길게 누르면 전체 패턴 보기", "Hold Alt for full pattern"));
-        }
-
-        return string.Join("\n", lines);
-    }
-
-    private static string FormatMoveEntry(EnemyMoveSummary m, bool ko) {
-        string head;
-        if (m.Damage.HasValue) {
-            string dmg = m.Hits > 1 ? $"{(ko ? "공격 " : "Atk ")}{m.Damage.Value}×{m.Hits}" : $"{(ko ? "공격 " : "Atk ")}{m.Damage.Value}";
-            // Check if there are additional non-attack intents combined
-            var extraKinds = m.Kind.Split(" + ", StringSplitOptions.RemoveEmptyEntries)
-                .Where(k => !k.Equals("Attack", StringComparison.OrdinalIgnoreCase))
-                .Select(k => Enum.TryParse<IntentType>(k, out var it) ? (ko ? IntentLabel(it).Ko : IntentLabel(it).En) : k)
-                .ToArray();
-            head = extraKinds.Length > 0 ? $"{dmg} + {string.Join(" + ", extraKinds)}" : dmg;
-        } else {
-            var kinds = m.Kind.Split(" + ", StringSplitOptions.RemoveEmptyEntries)
-                .Select(k => Enum.TryParse<IntentType>(k, out var it) ? (ko ? IntentLabel(it).Ko : IntentLabel(it).En) : k)
-                .ToArray();
-            head = kinds.Length > 0 ? string.Join(" + ", kinds) : m.Kind;
-        }
-        return m.Details.Length > 0 ? $"{head} [{string.Join(", ", m.Details)}]" : head;
     }
 }

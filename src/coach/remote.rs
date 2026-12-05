@@ -1,6 +1,8 @@
 use super::{
     card_tier::{self, CardTier},
     decision::{self, items, key, model, name, number, s, tr},
+    settings::{CodexBracket, TierDisplayMode},
+    tier_pack::TierPack,
     Advice, CodexMeta, OptionInsight, Profile,
 };
 use reqwest::RequestBuilder;
@@ -442,6 +444,7 @@ pub fn preview(input: &Value, stats: &Value, en: bool) -> Option<Advice> {
     })
 }
 
+#[cfg(test)]
 pub fn advise(
     http: &Client,
     p: &Profile,
@@ -936,6 +939,103 @@ pub(crate) fn test_codex_at(
     }
 }
 
+pub fn fetch_shared_tierlist(
+    http: &Client,
+    api_key: Option<&str>,
+    share_id: &str,
+    en: bool,
+) -> Result<Value, String> {
+    fetch_shared_tierlist_at(http, DEFAULT_CODEX_BASE, api_key, share_id, en)
+}
+
+pub fn fetch_shared_tierlist_at(
+    http: &Client,
+    base_url: &str,
+    api_key: Option<&str>,
+    share_id: &str,
+    en: bool,
+) -> Result<Value, String> {
+    let base = base_url.trim_end_matches('/');
+    let url = format!("{base}/tierlists/shared/{share_id}");
+    let mut req = http.network.get(url).timeout(Duration::from_secs(6));
+    if let Some(k) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
+        req = req.header("X-API-Key", k);
+    }
+    match send_codex(http, req, &|| true) {
+        Ok((body, _)) => Ok(body),
+        Err(CodexError::NotFoundOrInvalid) => Err(tr(
+            en,
+            "공유 티어리스트를 찾을 수 없습니다. 링크나 공유 ID를 확인하세요.",
+            "Shared tier list not found. Check the URL or share ID.",
+        )
+        .into()),
+        Err(CodexError::RateLimited { retry_after }) => Err(format!(
+            "{} ({}s)",
+            tr(
+                en,
+                "Spire Codex 호출 한도를 초과했습니다. 잠시 후 다시 시도하세요",
+                "Spire Codex rate limited. Retry later"
+            ),
+            retry_after.as_secs()
+        )),
+        Err(CodexError::Timeout) => Err(tr(
+            en,
+            "Spire Codex 공유 티어리스트 요청 시간이 초과되었습니다.",
+            "Shared tier list request timed out.",
+        )
+        .into()),
+        Err(_) => Err(tr(
+            en,
+            "Spire Codex에서 공유 티어리스트를 불러오지 못했습니다.",
+            "Could not load the shared tier list from Spire Codex.",
+        )
+        .into()),
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct TierQuery<'a> {
+    pub bracket: CodexBracket,
+    pub display: TierDisplayMode,
+    pub custom_pack: Option<&'a TierPack>,
+}
+
+/// Build custom-pack-only card tiers locally (used when Spire Codex is disabled/offline).
+pub fn custom_only_stats(input: &Value, pack: &TierPack) -> Value {
+    let screen = s(input, "screen");
+    if screen == "combat" {
+        return Value::Null;
+    }
+    let options = items(input, "options");
+    let character = model(&input["run"]["character"]);
+    let raw_version = s(input, "gameVersion");
+    let version = (!raw_version.is_empty() && raw_version != "unknown").then_some(raw_version);
+    let mut card_tiers = serde_json::Map::new();
+    for o in options {
+        let tiers: Vec<_> = card_tier::cards(o)
+            .filter_map(|c| {
+                let entry = pack.lookup(character, model(c))?;
+                Some(CardTier::resolve_custom(
+                    c,
+                    s(o, "kind") != "card",
+                    pack,
+                    entry,
+                    version,
+                    None,
+                ))
+            })
+            .collect();
+        if !tiers.is_empty() {
+            card_tiers.insert(key(o).to_owned(), json!(tiers));
+        }
+    }
+    if card_tiers.is_empty() {
+        Value::Null
+    } else {
+        json!({ "cardTiers": card_tiers })
+    }
+}
+
 pub struct Codex {
     base_url: String,
     api_key: Option<String>,
@@ -1172,12 +1272,25 @@ impl Codex {
         None
     }
 
+    #[cfg(test)]
     pub fn data(
         &mut self,
         http: &Client,
         input: &Value,
         refs: bool,
         en: bool,
+        active: impl Fn() -> bool,
+    ) -> Value {
+        self.data_with_tiers(http, input, refs, en, TierQuery::default(), active)
+    }
+
+    pub fn data_with_tiers(
+        &mut self,
+        http: &Client,
+        input: &Value,
+        refs: bool,
+        en: bool,
+        tier_query: TierQuery<'_>,
         active: impl Fn() -> bool,
     ) -> Value {
         self.last_status = None;
@@ -1190,11 +1303,7 @@ impl Codex {
         let players = number(run, "playerCount")
             .or_else(|| number(run, "players"))
             .unwrap_or(1);
-        let bracket = if players <= 1 {
-            "solo".to_owned()
-        } else {
-            format!("{}p", players.min(4))
-        };
+        let bracket = tier_query.bracket.compose(players);
         let raw_version = s(input, "gameVersion");
         let version = (!raw_version.is_empty() && raw_version != "unknown").then_some(raw_version);
         let patch_bracket = version.map(|v| format!("{bracket}:{v}"));
@@ -1232,6 +1341,9 @@ impl Codex {
         let has_cards =
             screen != "combat" && options.iter().flat_map(card_tier::cards).next().is_some();
         if has_cards {
+            let active_pack = (tier_query.display != TierDisplayMode::CodexOnly)
+                .then_some(tier_query.custom_pack)
+                .flatten();
             let mut table = |scope: &str| {
                 let mut params = vec![("bracket", scope)];
                 if !character.is_empty() {
@@ -1261,10 +1373,22 @@ impl Codex {
                     && s(t, "character") == character
                     && s(t, "bracket") == bracket
             });
-            let verify_patch = options.iter().flat_map(card_tier::cards).any(|c| {
-                card_tier::graded(card_tier::tier_row(exact_grades, c)).is_none()
-                    && card_tier::graded(card_tier::tier_row(broad_grades, c)).is_some()
+            let cur_tag = version
+                .map(|v| v.trim().trim_start_matches('v'))
+                .filter(|v| !v.is_empty());
+            let pack_verify = active_pack.is_some_and(|pack| {
+                pack.normalized_version()
+                    .is_some_and(|pt| cur_tag.is_some_and(|ct| pt != ct))
+                    && options
+                        .iter()
+                        .flat_map(card_tier::cards)
+                        .any(|c| pack.lookup(character, model(c)).is_some())
             });
+            let verify_patch = pack_verify
+                || options.iter().flat_map(card_tier::cards).any(|c| {
+                    card_tier::graded(card_tier::tier_row(exact_grades, c)).is_none()
+                        && card_tier::graded(card_tier::tier_row(broad_grades, c)).is_some()
+                });
             let changed = version.filter(|_| verify_patch).and_then(|v| {
                 let tag = v.trim_start_matches('v');
                 if tag.is_empty() || !tag.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
@@ -1286,21 +1410,43 @@ impl Codex {
             let mut data_through: Option<String> = None;
 
             for o in options {
-                let tiers: Vec<_> = card_tier::cards(o)
-                    .map(|c| {
-                        let patch_row = card_tier::tier_row(exact_grades, c);
-                        let broad_row = card_tier::tier_row(broad_grades, c);
-                        CardTier::resolve(
+                let nested = s(o, "kind") != "card";
+                let mut tiers = Vec::new();
+                for c in card_tier::cards(o) {
+                    let patch_row = card_tier::tier_row(exact_grades, c);
+                    let broad_row = card_tier::tier_row(broad_grades, c);
+                    let codex_tier = CardTier::resolve(
+                        c,
+                        nested,
+                        patch_row,
+                        broad_row,
+                        patch_bracket.as_deref(),
+                        &bracket,
+                        changed.as_ref(),
+                    );
+                    let custom_tier = active_pack.and_then(|pack| {
+                        let entry = pack.lookup(character, model(c))?;
+                        Some(CardTier::resolve_custom(
                             c,
-                            s(o, "kind") != "card",
-                            patch_row,
-                            broad_row,
-                            patch_bracket.as_deref(),
-                            &bracket,
+                            nested,
+                            pack,
+                            entry,
+                            version,
                             changed.as_ref(),
-                        )
-                    })
-                    .collect();
+                        ))
+                    });
+                    match (tier_query.display, custom_tier) {
+                        (TierDisplayMode::CustomFirst, Some(custom)) => {
+                            tiers.push(custom);
+                            tiers.push(codex_tier);
+                        }
+                        (TierDisplayMode::Both, Some(custom)) => {
+                            tiers.push(codex_tier);
+                            tiers.push(custom);
+                        }
+                        _ => tiers.push(codex_tier),
+                    }
+                }
                 if !tiers.is_empty() {
                     result["cardTiers"][key(o)] = json!(tiers);
                 }

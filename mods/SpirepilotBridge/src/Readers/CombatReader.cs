@@ -95,7 +95,7 @@ internal static class CombatReader {
             if (enemy.IsSecondaryEnemy) row["isSecondary"] = true;
             if (enemy.IsStunned) row["stunned"] = true;
             if (enemy.Monster?.NextMove?.Id is { Length: > 0 } moveId) row["moveId"] = moveId;
-            if (MonsterPatternReader.ReadAndCache(enemy, state, playerHp, view.Hitbox ?? view) is { } pattern)
+            if (MonsterPatternReader.ReadAndCache(enemy, state, playerHp) is { } pattern)
                 row["pattern"] = pattern;
             CardEffectReader.EnemyDebuffMultipliers(row, player, enemy);
             // For several attack intents, preserve damage * hits == total while also exporting true totalHits.

@@ -293,18 +293,40 @@ fn option_data(ins: &OptionInsight, screen: &str, selected: bool, en: bool) -> V
     let tier_details: Vec<_> = ins
         .card_tiers
         .iter()
-        .map(|tier| match &tier.grade {
-            Some(grade) => match &tier.name {
-                Some(name) => format!("{name} {grade} · {}", tier.basis_summary(en)),
-                None => format!("{grade} · {}", tier.basis_summary(en)),
-            },
-            None => format!("{} · {}", tier.label(en), tier.basis_summary(en)),
+        .map(|tier| {
+            let mut line = match (&tier.grade, &tier.source) {
+                (Some(grade), Some(src)) => match &tier.name {
+                    Some(name) => format!("{name} {grade} · {src} · {}", tier.basis_summary(en)),
+                    None => format!("{grade} · {src} · {}", tier.basis_summary(en)),
+                },
+                (None, Some(src)) => {
+                    format!("{} · {src} · {}", tier.label(en), tier.basis_summary(en))
+                }
+                (Some(grade), None) => match &tier.name {
+                    Some(name) => format!("{name} {grade} · {}", tier.basis_summary(en)),
+                    None => format!("{grade} · {}", tier.basis_summary(en)),
+                },
+                (None, None) => format!("{} · {}", tier.label(en), tier.basis_summary(en)),
+            };
+            if let Some(note) = &tier.note {
+                if !note.is_empty() {
+                    line.push_str(" · ");
+                    line.push_str(note);
+                }
+            }
+            line
         })
         .collect();
     let mut details: Vec<String> = ins
         .card_tiers
         .iter()
-        .map(|tier| tier.basis_summary(en))
+        .map(|tier| {
+            if tier.is_custom() {
+                tier.detail(en)
+            } else {
+                tier.basis_summary(en)
+            }
+        })
         .collect();
     details.extend([
         choice_sample(ins, screen, en),

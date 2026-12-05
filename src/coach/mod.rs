@@ -6,6 +6,7 @@ mod remote;
 mod reward;
 mod settings;
 mod strategy;
+mod tier_pack;
 mod triggers;
 
 pub(crate) fn analyze_combat(frame: &Value, en: bool) -> combat::TacticalAnalysis {
@@ -16,8 +17,9 @@ pub(crate) use map::entry_label_in_context as map_entry_label_in_context;
 use decision::{items, s, tr};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-pub use settings::{AutoMode, Profile, Settings, PROVIDERS};
+pub use settings::{AutoMode, CodexBracket, Profile, Settings, TierDisplayMode, PROVIDERS};
 pub use strategy::CombatStrategy;
+pub use tier_pack::{sample_template as sample_tier_pack_template, ImportReport, TierPackSummary};
 pub(crate) use settings::atomic_write;
 use std::{
     collections::VecDeque,
@@ -124,25 +126,40 @@ impl OptionInsight {
                 .as_ref()
                 .map(|grade| format!("{} {grade}", tr(en, "티어", "Tier")));
         }
+        let has_custom = self.card_tiers.iter().any(|c| c.is_custom());
+        if !has_custom {
+            return Some(
+                self.card_tiers
+                    .iter()
+                    .map(|c| c.label(en))
+                    .collect::<Vec<_>>()
+                    .join(" / "),
+            );
+        }
         Some(
             self.card_tiers
                 .iter()
-                .map(|c| c.label(en))
+                .map(|c| c.compact_source_label(en))
                 .collect::<Vec<_>>()
-                .join(" / "),
+                .join(" · "),
         )
     }
 
     /// Short grade-only label for in-game badges (e.g. `D` instead of `티어 D`).
+    /// Keeps the first graded entry per card ID so in-game pill coloring stays unambiguous.
     pub fn badge_tier(&self) -> Option<String> {
         if self.card_tiers.is_empty() {
             return self.tier.clone();
         }
+        let mut seen = std::collections::HashSet::new();
         let labels: Vec<String> = self
             .card_tiers
             .iter()
             .filter_map(|c| {
                 let grade = c.grade.as_deref()?;
+                if !c.id.is_empty() && !seen.insert(c.id.as_str()) {
+                    return None;
+                }
                 Some(match &c.name {
                     Some(name) => format!("{name} {grade}"),
                     None => grade.to_owned(),
@@ -278,6 +295,13 @@ pub enum CodexConnection {
 }
 
 #[derive(Debug, PartialEq)]
+pub enum TierImportState {
+    Idle,
+    Fetching,
+    Finished(Result<String, String>),
+}
+
+#[derive(Debug, PartialEq)]
 pub enum ProfileConnection {
     Idle,
     Testing,
@@ -291,6 +315,9 @@ struct LiveJob {
     /// None fetches public statistics only, for a scene without a usable AI profile.
     profile: Option<(Profile, String)>,
     codex_key: Option<String>,
+    codex_bracket: CodexBracket,
+    tier_display: TierDisplayMode,
+    custom_pack: Option<tier_pack::TierPack>,
     combat_focus: String,
     strategy: Option<CombatStrategy>,
     en: bool,
@@ -311,6 +338,7 @@ enum Event {
     Models(u64, Result<Vec<String>, String>),
     Test(u64, Result<(), String>),
     CodexTest(u64, Result<String, String>),
+    TierImport(u64, Result<(tier_pack::TierPack, ImportReport), String>),
 }
 /// Latest-wins hand-off to one worker thread: a newer job replaces one the worker has not started.
 struct JobQueue<T> {
@@ -365,7 +393,18 @@ fn worker(
             let data = if combat && model {
                 Value::Null
             } else {
-                codex.data(http, &job.input, model, job.en, || current() && Instant::now() < deadline)
+                codex.data_with_tiers(
+                    http,
+                    &job.input,
+                    model,
+                    job.en,
+                    remote::TierQuery {
+                        bracket: job.codex_bracket,
+                        display: job.tier_display,
+                        custom_pack: job.custom_pack.as_ref(),
+                    },
+                    || current() && Instant::now() < deadline,
+                )
             };
             if !current() {
                 continue;
@@ -432,6 +471,9 @@ struct AdviceCacheKey {
     effort: String,
     thinking: String,
     max_tokens: u32,
+    codex_bracket: CodexBracket,
+    tier_display: TierDisplayMode,
+    active_tier_pack: String,
     en: bool,
 }
 
@@ -818,8 +860,11 @@ pub struct Coach {
     advice_cache: VecDeque<(AdviceCacheKey, Advice)>,
     pub status: String,
     pub codex_connection: CodexConnection,
+    pub tier_import: TierImportState,
     pub profile_connection: ProfileConnection,
     pub models: Vec<String>,
+    tier_packs: Vec<TierPackSummary>,
+    active_pack_cache: Option<tier_pack::TierPack>,
     dir: PathBuf,
     current: Option<Value>,
     rev: Arc<AtomicU64>,
@@ -835,6 +880,7 @@ pub struct Coach {
     models_version: u64,
     test_version: u64,
     codex_test_version: u64,
+    tier_import_version: u64,
     protected_storage: bool,
 }
 impl Drop for Coach {
@@ -870,8 +916,11 @@ impl Coach {
             advice_cache: VecDeque::new(),
             status: String::new(),
             codex_connection: CodexConnection::Idle,
+            tier_import: TierImportState::Idle,
             profile_connection: ProfileConnection::Idle,
             models: vec![],
+            tier_packs: vec![],
+            active_pack_cache: None,
             dir,
             current: None,
             rev,
@@ -886,12 +935,14 @@ impl Coach {
             models_version: 0,
             test_version: 0,
             codex_test_version: 0,
+            tier_import_version: 0,
             protected_storage: false,
         };
         if let Err(err) = obj.load() {
             obj.status = err;
             obj.protected_storage = true;
         }
+        obj.reload_tier_packs();
         obj
     }
     fn load(&mut self) -> Result<(), String> {
@@ -1021,7 +1072,11 @@ impl Coach {
             || self.settings.analysis() != proposed.analysis()
             || proposed.combat_auto_mode == AutoMode::Off
             || key_changed;
+        let tier_changed = self.settings.codex_bracket != proposed.codex_bracket
+            || self.settings.active_tier_pack != proposed.active_tier_pack
+            || self.settings.tier_display != proposed.tier_display;
         let model_changed = strategy_changed
+            || tier_changed
             || self.settings.show_guide != proposed.show_guide
             || self.settings.live_profile != proposed.live_profile
             || self.settings.combat_auto_mode != proposed.combat_auto_mode
@@ -1031,8 +1086,11 @@ impl Coach {
             || self.settings.auto_turn_budget != proposed.auto_turn_budget
             || old_live != new_live;
         self.settings = proposed;
+        if tier_changed {
+            self.reload_tier_packs();
+        }
         if model_changed {
-            if key_changed {
+            if key_changed || tier_changed {
                 self.advice_cache.clear();
             }
             self.refresh_inner(strategy_changed);
@@ -1144,6 +1202,104 @@ impl Coach {
             let _ = tx.send(Event::CodexTest(version, r));
         });
     }
+    pub fn reload_tier_packs(&mut self) {
+        self.tier_packs = tier_pack::list_packs(&self.dir);
+        self.active_pack_cache = if self.settings.active_tier_pack.is_empty() {
+            None
+        } else {
+            tier_pack::load_pack(&self.dir, &self.settings.active_tier_pack)
+                .ok()
+                .flatten()
+        };
+    }
+    pub fn tier_packs(&self) -> &[TierPackSummary] {
+        &self.tier_packs
+    }
+    pub fn clear_tier_import(&mut self) {
+        self.tier_import_version += 1;
+        self.tier_import = TierImportState::Idle;
+    }
+    fn persist_and_activate_pack(&mut self, pack: tier_pack::TierPack) -> Result<TierPackSummary, String> {
+        tier_pack::save_pack(&self.dir, &pack)?;
+        let summary = pack.summary();
+        let mut proposed = self.settings.clone();
+        proposed.active_tier_pack = pack.id.clone();
+        if proposed.tier_display == TierDisplayMode::CodexOnly {
+            proposed.tier_display = TierDisplayMode::Both;
+        }
+        let live = proposed.live_profile.clone();
+        self.reload_tier_packs();
+        self.apply_settings(proposed, &live, None)?;
+        Ok(summary)
+    }
+    pub fn import_tier_pack_text(
+        &mut self,
+        raw: &str,
+        name_hint: &str,
+        author_hint: &str,
+        version_hint: &str,
+    ) -> Result<(TierPackSummary, ImportReport), String> {
+        let (pack, report) =
+            tier_pack::parse_pack_input(raw, name_hint, author_hint, version_hint)?;
+        let summary = self.persist_and_activate_pack(pack)?;
+        Ok((summary, report))
+    }
+    pub fn import_tier_pack_file(
+        &mut self,
+        path: &Path,
+    ) -> Result<(TierPackSummary, ImportReport), String> {
+        let raw = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Custom Tier Pack");
+        self.import_tier_pack_text(&raw, stem, "", "")
+    }
+    pub fn import_codex_shared_tierlist(&mut self, input: &str) {
+        self.clear_tier_import();
+        let en = self.settings.language == "en";
+        let Some(share_id) = tier_pack::extract_codex_share_id(input) else {
+            self.tier_import = TierImportState::Finished(Err(tr(
+                en,
+                "Spire Codex 공유 링크 또는 공유 ID를 입력하세요.",
+                "Enter a Spire Codex shared tier list URL or share ID.",
+            )
+            .into()));
+            return;
+        };
+        if self.offline {
+            self.tier_import = TierImportState::Finished(Err(tr(
+                en,
+                "오프라인 모드에서는 공유 티어리스트를 불러올 수 없습니다.",
+                "Cannot fetch shared tier lists in offline mode.",
+            )
+            .into()));
+            return;
+        }
+        let key = self.codex_request_key("").ok().flatten();
+        let tx = self.tx.clone();
+        let version = self.tier_import_version;
+        self.tier_import = TierImportState::Fetching;
+        self.extra_jobs += 1;
+        thread::spawn(move || {
+            let r = remote::client()
+                .and_then(|h| remote::fetch_shared_tierlist(&h, key.as_deref(), &share_id, en))
+                .and_then(|payload| tier_pack::parse_codex_shared_tierlist(&share_id, &payload));
+            let _ = tx.send(Event::TierImport(version, r));
+        });
+    }
+    pub fn delete_tier_pack(&mut self, id: &str) -> Result<(), String> {
+        tier_pack::delete_pack(&self.dir, id)?;
+        let was_active = self.settings.active_tier_pack == id;
+        self.reload_tier_packs();
+        if was_active {
+            let mut proposed = self.settings.clone();
+            proposed.active_tier_pack.clear();
+            let live = proposed.live_profile.clone();
+            self.apply_settings(proposed, &live, None)?;
+        }
+        Ok(())
+    }
     pub fn set_offline(&mut self, offline: bool) {
         if self.offline != offline {
             self.offline = offline;
@@ -1179,6 +1335,9 @@ impl Coach {
             effort: profile.effort.clone(),
             thinking: profile.thinking.clone(),
             max_tokens: profile.max_tokens,
+            codex_bracket: self.settings.codex_bracket,
+            tier_display: self.settings.tier_display,
+            active_tier_pack: self.settings.active_tier_pack.clone(),
             en: self.settings.language == "en",
         })
     }
@@ -1785,6 +1944,20 @@ impl Coach {
                 return;
             };
             if self.offline {
+                if self.settings.tier_display != TierDisplayMode::CodexOnly {
+                    if let Some(pack) = &self.active_pack_cache {
+                        let stats = remote::custom_only_stats(input, pack);
+                        if !stats.is_null() {
+                            if let Some(preview) =
+                                remote::preview(input, &stats, self.settings.language == "en")
+                            {
+                                if self.advice.is_none() {
+                                    self.advice = Some(preview);
+                                }
+                            }
+                        }
+                    }
+                }
                 return;
             }
             let combat = s(input, "screen") == "combat";
@@ -1817,6 +1990,9 @@ impl Coach {
                 input: input.clone(),
                 profile,
                 codex_key: self.codex_request_key("").ok().flatten(),
+                codex_bracket: self.settings.codex_bracket,
+                tier_display: self.settings.tier_display,
+                custom_pack: self.active_pack_cache.clone(),
                 combat_focus: self.combat_focus.clone(),
                 strategy: combat.then(|| self.strategy.strategy.clone()).flatten(),
                 en: self.settings.language == "en",
@@ -1962,6 +2138,33 @@ impl Coach {
                 self.extra_jobs = self.extra_jobs.saturating_sub(1);
                 if self.codex_test_version == version {
                     self.codex_connection = CodexConnection::Finished(result);
+                }
+            }
+            Event::TierImport(version, result) => {
+                self.extra_jobs = self.extra_jobs.saturating_sub(1);
+                if self.tier_import_version == version {
+                    let en = self.settings.language == "en";
+                    self.tier_import = TierImportState::Finished(match result {
+                        Ok((pack, report)) => match self.persist_and_activate_pack(pack) {
+                            Ok(summary) => {
+                                let mut msg = if en {
+                                    format!("Loaded '{}' ({} cards matched)", summary.name, report.matched)
+                                } else {
+                                    format!("'{}' 불러옴 ({}장 매칭)", summary.name, report.matched)
+                                };
+                                if !report.unmatched.is_empty() {
+                                    msg.push_str(&if en {
+                                        format!(" · {} unmatched", report.unmatched.len())
+                                    } else {
+                                        format!(" · 미인식 {}건", report.unmatched.len())
+                                    });
+                                }
+                                Ok(msg)
+                            }
+                            Err(e) => Err(e),
+                        },
+                        Err(e) => Err(e),
+                    });
                 }
             }
             _ => {}
@@ -4209,5 +4412,159 @@ mod tests {
         f["combatTurn"]["ready"] = json!(true);
         coach.update(&f);
         assert_eq!(coach.live_state, LiveState::CombatReady, "Cancel must stay suppressed for the rest of the turn");
+    }
+
+    #[test]
+    fn skill_brackets_compose_and_custom_tier_pack_validates_patch_changes() {
+        assert_eq!(CodexBracket::All.compose(1), "solo");
+        assert_eq!(CodexBracket::A10.compose(1), "solo:a10");
+        assert_eq!(CodexBracket::Wr50.compose(1), "solo:wr50");
+        assert_eq!(CodexBracket::Wr50.compose(2), "2p:a10");
+
+        let base = spawn_mock(|_, path, _, _| {
+            if path.starts_with("/api/runs/metrics/cards?") {
+                assert!(path.contains("bracket=solo%3Awr50%3Av0.114.0"));
+                return (
+                    200,
+                    "",
+                    json!({
+                        "character": "IRONCLAD",
+                        "bracket": "solo:wr50:v0.114.0",
+                        "rows": [
+                            {"id": "ASHEN_STRIKE", "offered": 250, "tier": "B", "win_rate": 52.0, "pick_rate": 21.0},
+                            {"id": "BODY_SLAM", "offered": 220, "tier": "C", "win_rate": 48.0, "pick_rate": 14.0}
+                        ]
+                    })
+                    .to_string(),
+                );
+            }
+            if path.starts_with("/api/changelogs/0.114.0") {
+                return (
+                    200,
+                    "",
+                    json!({
+                        "game_version": "0.114.0",
+                        "categories": [{
+                            "id": "cards",
+                            "added": [],
+                            "removed": [],
+                            "changed": [{"id": "BODY_SLAM", "changes": [{"field": "cost"}]}]
+                        }]
+                    })
+                    .to_string(),
+                );
+            }
+            if path == "/api/tierlists/shared/test_share" {
+                return (
+                    200,
+                    "",
+                    json!({
+                        "title": "Community A10",
+                        "entity_type": "cards",
+                        "username": "TopRunner",
+                        "tiers": [
+                            {"id": "s", "label": "S", "color": "#ffd700", "items": ["ASHEN_STRIKE"]}
+                        ]
+                    })
+                    .to_string(),
+                );
+            }
+            (404, "", "{}".into())
+        });
+
+        let (pack, _) = tier_pack::parse_pack_input(
+            "[IRONCLAD]\nS: Ashen Strike - exhaust core\nA: Body Slam - block payoff\n",
+            "My Pack",
+            "Tester",
+            "v0.113.1",
+        )
+        .unwrap();
+
+        let http = remote::client().unwrap();
+        let mut codex = remote::Codex::with_base_url(&base);
+        let frame = decision::semantic(&json!({
+            "gameVersion": "v0.114.0",
+            "screen": "reward",
+            "run": {"character": "IRONCLAD", "playerCount": 1, "act": 1},
+            "options": [
+                {"id": "ASHEN_STRIKE", "kind": "card", "name": "Ashen Strike"},
+                {"id": "BODY_SLAM", "kind": "card", "name": "Body Slam"}
+            ]
+        }));
+
+        // Both mode: Codex first, custom second; unchanged custom stays graded while changed card is invalidated.
+        let stats_both = codex.data_with_tiers(
+            &http,
+            &frame,
+            false,
+            true,
+            remote::TierQuery {
+                bracket: CodexBracket::Wr50,
+                display: TierDisplayMode::Both,
+                custom_pack: Some(&pack),
+            },
+            || true,
+        );
+        let preview_both = remote::preview(&frame, &stats_both, true).unwrap();
+        let ash = preview_both
+            .insights
+            .iter()
+            .find(|i| i.id == "ASHEN_STRIKE")
+            .unwrap();
+        assert_eq!(ash.card_tiers.len(), 2);
+        assert_eq!(ash.badge_tier().as_deref(), Some("B"));
+        assert_eq!(ash.tier_label(true).as_deref(), Some("Tier B · My Pack S"));
+        assert_eq!(ash.card_tiers[1].basis, card_tier::TierBasis::AcrossPatches);
+        assert_eq!(ash.card_tiers[1].note.as_deref(), Some("exhaust core"));
+
+        let slam = preview_both
+            .insights
+            .iter()
+            .find(|i| i.id == "BODY_SLAM")
+            .unwrap();
+        assert_eq!(slam.card_tiers.len(), 2);
+        assert_eq!(slam.card_tiers[1].basis, card_tier::TierBasis::CardChanged);
+        assert!(slam.card_tiers[1].grade.is_none());
+
+        // CustomFirst mode puts custom grade on the compact HUD badge.
+        let stats_custom = codex.data_with_tiers(
+            &http,
+            &frame,
+            false,
+            true,
+            remote::TierQuery {
+                bracket: CodexBracket::Wr50,
+                display: TierDisplayMode::CustomFirst,
+                custom_pack: Some(&pack),
+            },
+            || true,
+        );
+        let preview_custom = remote::preview(&frame, &stats_custom, true).unwrap();
+        let ash_custom = preview_custom
+            .insights
+            .iter()
+            .find(|i| i.id == "ASHEN_STRIKE")
+            .unwrap();
+        assert_eq!(ash_custom.badge_tier().as_deref(), Some("S"));
+
+        // Shared tier list endpoint fetch & parse.
+        let shared = remote::fetch_shared_tierlist_at(&http, &base, None, "test_share", true).unwrap();
+        let (shared_pack, report) = tier_pack::parse_codex_shared_tierlist("test_share", &shared).unwrap();
+        assert_eq!(shared_pack.name, "Community A10");
+        assert_eq!(report.matched, 1);
+
+        // Offline custom-only stats keep older-patch grades visible as CustomUnverified.
+        let offline_stats = remote::custom_only_stats(&frame, &pack);
+        let offline_preview = remote::preview(&frame, &offline_stats, true).unwrap();
+        let ash_offline = offline_preview
+            .insights
+            .iter()
+            .find(|i| i.id == "ASHEN_STRIKE")
+            .unwrap();
+        assert_eq!(ash_offline.badge_tier().as_deref(), Some("S"));
+        assert_eq!(
+            ash_offline.card_tiers[0].basis,
+            card_tier::TierBasis::CustomUnverified
+        );
     }
 }

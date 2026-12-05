@@ -829,6 +829,7 @@ fn pick_from_guides(guides: &[CardGuide]) -> (Option<String>, Option<String>) {
     (choice, target)
 }
 
+#[cfg(test)]
 pub(super) fn parse(frame: &Value, reply: Value) -> Result<(CombatPlan, String), String> {
     parse_with_focus(frame, reply, "balanced")
 }
@@ -2963,39 +2964,6 @@ fn build_safety_warning(
         });
     }
     None
-}
-
-#[allow(dead_code)]
-pub fn local_lethal_advice(analysis: &TacticalAnalysis, en: bool) -> Option<Advice> {
-    let plan = analysis.lethal_plan.clone()?;
-    let choice = plan.steps.first().map(|s| s.key.clone());
-    let kills = plan
-        .outcome
-        .as_ref()
-        .map(|o| o.expected_kills)
-        .unwrap_or(1);
-    let lost = plan.outcome.as_ref()?.expected_damage_taken;
-    let detail = if en {
-        format!(
-            "Guaranteed lethal in {} step(s) — eliminates all {} enemies with {lost} HP lost.",
-            plan.steps.len(),
-            kills
-        )
-    } else {
-        format!(
-            "{}수 확정 킬각 — 적 {}마리 전원 처치 (HP 손실 {lost}).",
-            plan.steps.len(),
-            kills
-        )
-    };
-    Some(Advice {
-        title: tr(en, "확정 킬각", "Guaranteed Lethal").to_owned(),
-        detail,
-        source: tr(en, "로컬 킬각 계산기", "Local Lethal Solver").to_owned(),
-        choice,
-        combat_plan: Some(plan),
-        ..Default::default()
-    })
 }
 
 pub fn is_dangerous_turn(frame: &Value, analysis: &TacticalAnalysis) -> bool {

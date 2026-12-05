@@ -4,6 +4,7 @@ using System.Linq;
 using Godot;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Nodes.Combat;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Screens.ScreenContext;
 using MegaCrit.Sts2.Core.Nodes.Screens.Overlays;
@@ -26,10 +27,9 @@ internal sealed class RunHud {
     private bool requestForce, hasMultiplayerAllies, combatWaiting;
     private bool hidden, enabled, lastExternalHide, useAlternative, combatKo;
     private int previewPartyCount;
-    private string? currentClient, lastEnemyTipKey;
+    private string? currentClient;
     private readonly List<(Control Node, string Key, string Name)> liveHandCards = new();
     private const string Guide = "guide";
-    private static readonly object EnemyPatternTooltipKey = new();
 
     internal static IEnumerable<Fields> Rows(Fields f, string key) =>
         f.GetValueOrDefault(key) as IEnumerable<Fields> ?? Array.Empty<Fields>();
@@ -60,13 +60,12 @@ internal sealed class RunHud {
             window.WindowInput += Input;
         }
         if (!IsCurrent()) {
-            if (view?.Alive == true) { view.Root.Hide(); view.InfoTooltip.Hide(); }
+            if (view?.Alive == true) { view.Root.Hide(); view.HoverPreview.Hide(); view.InfoTooltip.Hide(); view.DeckInspector.Close(); }
             if (combatView?.Alive == true) {
                 combatView.Root.Hide();
                 combatView.HoverPreview.Hide();
                 combatView.InfoTooltip.Hide();
-                lastEnemyTipKey = null;
-                combatView.PartyBar.ClosePopover();
+                combatView.DeckInspector.Close();
                 combatView.PartyBar.ClearHighlight();
                 combatView.Marks.SetAllyHighlight(null, "");
             }
@@ -124,8 +123,7 @@ internal sealed class RunHud {
             if (!visible) {
                 dock.HoverPreview.Hide();
                 dock.InfoTooltip.Hide();
-                lastEnemyTipKey = null;
-                dock.PartyBar.ClosePopover();
+                dock.DeckInspector.Close();
                 dock.PartyBar.ClearHighlight();
                 dock.Marks.SetAllyHighlight(null, "");
                 hider.Restore();
@@ -137,20 +135,33 @@ internal sealed class RunHud {
         hider.Restore();
         var hud = view!;
         hud.Root.Visible = enabled && !hidden;
-        if (!hud.Root.Visible) { hud.InfoTooltip.Hide(); return true; }
+        if (!hud.Root.Visible) { hud.HoverPreview.Hide(); hud.InfoTooltip.Hide(); hud.DeckInspector.Close(); return true; }
         Render(frame, prefs, advice, request.HasValue && !fresh);
         return true;
     }
 
     private void Render(Fields frame, HudReply? prefs, HudReply? advice, bool requesting) {
         var hud = view!;
-        bool combat = screen == "combat";
         bool ko = prefs?.Language is string lang ? lang == "ko" : Str(frame,"language") is "ko" or "kor";
+        combatKo = ko;
         string L(string k,string e) => ko ? k : e;
         int font = Math.Clamp(prefs?.FontSize ?? 14,12,24);
         hud.SetStyle(font);
+        if (RunReader.Current(out var runState, out var localPlayer)) {
+            var selfSnap = InspectorPlayerSnapshot.FromPlayer(localPlayer, isSelf: true);
+            var allySnaps = runState.Players.Where(p => p != localPlayer)
+                .Select(p => InspectorPlayerSnapshot.FromPlayer(p, isSelf: false)).ToArray();
+            var allSnaps = new InspectorPlayerSnapshot[1 + allySnaps.Length];
+            allSnaps[0] = selfSnap;
+            Array.Copy(allySnaps, 0, allSnaps, 1, allySnaps.Length);
+            hud.DeckInspector.Sync(allSnaps, ko);
+            hud.SyncDeckButton(selfSnap.Deck.Count, ko);
+        } else {
+            hud.DeckInspector.Sync(Array.Empty<InspectorPlayerSnapshot>(), ko);
+            hud.SyncDeckButton(0, ko);
+        }
         string sceneTitle = screen switch {
-            "combat" => L("전투","Combat"), "shop" => L("상점","Shop"), "map" => L("지도","Map"),
+            "shop" => L("상점","Shop"), "map" => L("지도","Map"),
             "reward" => Str(frame,"subscreen") == "NRewardsScreen" ? L("전투 보상","Rewards") : L("카드 보상","Card reward"),
             "event" => L("이벤트","Event"),
             "ancient" => L("고대인","Ancient"), "rest" => L("휴식","Rest site"),
@@ -170,11 +181,9 @@ internal sealed class RunHud {
             "waiting" => L("AI 계산 중…","Waiting for AI…"),
             "setup" => L("앱에서 AI 연결 필요","Connect AI in the app"),
             "failed" => L("추천 요청 실패","Recommendation failed"),
-            "ready" => L("전투 연계","Combat plan"),
             _ => sceneTitle
         };
         string ribbon = data?.Tab ?? "";
-        if (data?.Plan is { Steps.Length: > 0 } plan) ribbon += $"  {plan.Next + 1}/{plan.Steps.Length}";
         var options = Rows(frame,"options").ToArray();
         var graph = frame.GetValueOrDefault("map") as Fields ?? new Fields();
         var run = (Fields)frame["run"]!;
@@ -190,10 +199,19 @@ internal sealed class RunHud {
             ?? (screen == "map" ? routes.FirstOrDefault() : null);
         // Hide empty HUD while peeking at the map when there is no tracked route to display.
         if (screen == "map" && options.Length == 0 && path == null && status is null or "idle") {
-            hud.Root.Hide();
-            hud.InfoTooltip.Hide();
+            hud.SetPanelVisible(false);
+            if (!hud.DeckInspector.IsOpen) {
+                hud.Root.Hide();
+                hud.HoverPreview.Hide();
+                hud.InfoTooltip.Hide();
+                return;
+            }
+            hud.DeckInspector.Place();
+            hud.HoverPreview.RefreshPosition();
+            hud.InfoTooltip.RefreshPosition();
             return;
         }
+        hud.SetPanelVisible(true);
         string prompt = Str(frame,"prompt");
         bool preview = path != null && choice != null && path.Key != choice;
         bool isLocalPreview = path != null && choice == null;
@@ -214,8 +232,7 @@ internal sealed class RunHud {
             ? (preview
                 ? (!string.IsNullOrWhiteSpace(path?.Reason) ? path!.Reason! : path?.Name ?? "")
                 : (!string.IsNullOrWhiteSpace(data?.Summary) ? data!.Summary : path?.Name ?? ""))
-            : (combat ? (status == "advice" ? "" : data?.Summary ?? "")
-                : string.IsNullOrEmpty(data?.Summary) ? prompt : data!.Summary);
+            : (string.IsNullOrEmpty(data?.Summary) ? prompt : data!.Summary);
         hud.Header(origin, ribbon, hero, note, choice != null && !preview);
         var picked = choice == null ? null : options.FirstOrDefault(o => Str(o, "key") == choice);
         var energyCost = "";
@@ -233,10 +250,9 @@ internal sealed class RunHud {
             "ready" => L("연계 요청","Request combat plan"),
             "failed" => L("다시 요청","Retry"),
             _ when opened == Guide => L("상세 닫기","Close details"),
-            _ when combat && status == "advice" => L("연계·근거 보기","Plan & evidence"),
-            _ => combat ? L("전투 상세","Combat details") : L("선택지 상세","Choice details")
+            _ => L("선택지 상세","Choice details")
         };
-        hud.Shortcuts(ko, combat && status == "ready", status == "failed", data?.Model ?? "", screen == "map" && routes.Length > 1);
+        hud.Shortcuts(ko, false, status == "failed", data?.Model ?? "", screen == "map" && routes.Length > 1);
         string drawerTitle = sceneTitle, body = "";
         var detailRows = new List<string>();
         var evidence = new List<HudStat>();
@@ -472,6 +488,10 @@ internal sealed class RunHud {
     }
 
     private void SyncNonCombatHover(RunHudView hud) {
+        if (hud.DeckInspector.IsOpen) {
+            UpdateHoveredMapRoute(hud, null);
+            return;
+        }
         if (hud.DrawerOpen) {
             hud.InfoTooltip.Hide();
             UpdateHoveredMapRoute(hud, null);
@@ -616,12 +636,21 @@ internal sealed class RunHud {
             string charId = me.Character.Id.Entry;
             dock.SyncRelics(me.Relics);
             dock.SyncDrawPile(pcs.DrawPile, ko, charId);
-            dock.SyncDiscardPile(pcs.DiscardPile, ko, charId);
+            dock.SyncDiscardPile(pcs.DiscardPile, pcs.ExhaustPile, ko, charId);
+            int incomingAoe = (int)Math.Clamp(incoming, 0, 9999);
             others = state.Players.Where(p => p != me).ToArray();
-            if (others.Length > 0) dock.PartyBar.Sync(others, ko, (int)Math.Clamp(incoming, 0, 9999));
-            else dock.PartyBar.SyncPreview(me, pcs, previewPartyCount, ko, (int)Math.Clamp(incoming, 0, 9999));
+            var selfSnap = InspectorPlayerSnapshot.FromPlayer(me, isSelf: true, incomingAoe);
+            var allySnaps = others.Length > 0
+                ? others.Select(p => InspectorPlayerSnapshot.FromPlayer(p, isSelf: false, incomingAoe)).ToArray()
+                : CombatPartyBar.BuildPreviewAllies(me, pcs, previewPartyCount, ko, incomingAoe);
+            var allSnaps = new InspectorPlayerSnapshot[1 + allySnaps.Length];
+            allSnaps[0] = selfSnap;
+            Array.Copy(allySnaps, 0, allSnaps, 1, allySnaps.Length);
+            dock.DeckInspector.Sync(allSnaps, ko);
+            dock.PartyBar.Sync(allySnaps, ko);
         } else {
-            dock.PartyBar.Sync(others, ko);
+            dock.DeckInspector.Sync(Array.Empty<InspectorPlayerSnapshot>(), ko);
+            dock.PartyBar.Sync(Array.Empty<InspectorPlayerSnapshot>(), ko);
         }
 
         hasMultiplayerAllies = others.Length > 0 || (tactics?.AlliesTotal ?? 0) > 0;
@@ -738,18 +767,18 @@ internal sealed class RunHud {
         SyncCombatHandHover(dock);
         dock.Place();
         dock.PartyBar.RefreshHighlight();
-        hider.Sync(true, others.Length > 0, dock.EnergySlotRect, dock.EnergyAnchorScale);
+        hider.Sync(true, others.Length > 0, dock.EnergySlotRect, dock.EndTurnSlotRect, dock.HandSlotRect, dock.EnergyAnchorScale, dock.EndTurnAnchorScale);
         dock.ReserveEnergyHeight(hider.ResourceGroupSize.Y);
+        dock.ReserveEndTurnHeight(hider.EndTurnGroupSize.Y);
         dock.Marks.Set("combat", marks, obstacles, font + 1, emptyNodes, null, null, false);
         dock.Marks.SetAllyHighlight(dock.PartyBar.HoveredCreatureControl, dock.PartyBar.HoveredAllyName);
-        dock.Marks.SetEnemyHighlight(null);
         dock.Marks.Layout(dock.PanelRect, dock.DrawerRect, dock.DrawerOpen);
         SyncCombatEnemyHover(dock);
     }
 
     // Layer 1 0ms What-If preview when hovering any card in hand during combat
     private void SyncCombatHandHover(CombatDockView dock) {
-        if (dock.DrawerOpen || dock.PartyBar.PopoverOpen || liveHandCards.Count == 0) {
+        if (dock.DrawerOpen || dock.DeckInspector.IsOpen || liveHandCards.Count == 0) {
             dock.SyncHoverWhatIf(null);
             return;
         }
@@ -758,27 +787,39 @@ internal sealed class RunHud {
             dock.SyncHoverWhatIf(null);
             return;
         }
-        foreach (var card in liveHandCards) {
-            var rect = dock.Marks.Bounds(card.Node);
-            if (rect is not Rect2 r || !r.HasPoint(mouse)) continue;
+        Control? focusedHitbox = null;
+        try { focusedHitbox = NPlayerHand.Instance?.FocusedHolder?.Hitbox; } catch (Exception) { }
+        (Control Node, string Key, string Name)? hoveredCard = null;
+        if (focusedHitbox != null && GodotObject.IsInstanceValid(focusedHitbox)) {
+            foreach (var card in liveHandCards) {
+                if (!ReferenceEquals(card.Node, focusedHitbox)) continue;
+                var rect = dock.Marks.Bounds(card.Node);
+                if (rect is Rect2 r && r.HasPoint(mouse)) { hoveredCard = card; break; }
+            }
+        }
+        if (hoveredCard == null) {
+            foreach (var card in liveHandCards) {
+                var rect = dock.Marks.Bounds(card.Node);
+                if (rect is not Rect2 r || !r.HasPoint(mouse)) continue;
+                hoveredCard = card;
+                break;
+            }
+        }
+        if (hoveredCard is { } hc) {
             var parts = new List<string>();
-            if (activeReply?.CombatTactics?.CardPreviews.TryGetValue(card.Key, out var preview) == true)
+            if (activeReply?.CombatTactics?.CardPreviews.TryGetValue(hc.Key, out var preview) == true)
                 parts.Add(preview);
-            var guide = activeReply?.Presentation?.Plan?.Briefing?.CardGuides?.FirstOrDefault(g => g.Key == card.Key);
+            var guide = activeReply?.Presentation?.Plan?.Briefing?.CardGuides?.FirstOrDefault(g => g.Key == hc.Key);
             if (guide != null && !string.IsNullOrWhiteSpace(guide.Note))
                 parts.Add(guide.Note);
-            dock.SyncHoverWhatIf(parts.Count > 0 ? $"{card.Name}: {string.Join(" · ", parts)}" : null);
+            dock.SyncHoverWhatIf(parts.Count > 0 ? $"{hc.Name}: {string.Join(" · ", parts)}" : null);
             return;
         }
         dock.SyncHoverWhatIf(null);
     }
 
     private void SyncCombatEnemyHover(CombatDockView dock) {
-        if (lastEnemyTipKey != null) {
-            dock.InfoTooltip.Hide(EnemyPatternTooltipKey);
-            lastEnemyTipKey = null;
-        }
-        if (dock.DrawerOpen || dock.PartyBar.PopoverOpen) {
+        if (dock.DrawerOpen || dock.DeckInspector.IsOpen) {
             dock.EnemyIntel.SetHoveredEnemy(null);
             return;
         }
@@ -798,27 +839,31 @@ internal sealed class RunHud {
                 dock.HoverPreview.Hide();
                 dock.InfoTooltip.Hide();
                 dock.EnemyIntel.SetHoveredEnemy(null);
-                lastEnemyTipKey = null;
-                dock.PartyBar.ClosePopover();
+                dock.DeckInspector.Close();
                 dock.PartyBar.ClearHighlight();
                 dock.Marks.SetAllyHighlight(null, "");
-                dock.Marks.SetEnemyHighlight(null);
                 hider.Restore();
                 return;
             }
-            hider.RefreshRelocation(dock.EnergySlotRect, dock.EnergyAnchorScale);
+            hider.RefreshRelocation(dock.EnergySlotRect, dock.EndTurnSlotRect, dock.HandSlotRect, dock.EnergyAnchorScale, dock.EndTurnAnchorScale);
+            dock.ReserveEndTurnHeight(hider.EndTurnGroupSize.Y);
             dock.PartyBar.RefreshHighlight();
             dock.HoverPreview.RefreshPosition();
             SyncCombatHandHover(dock);
             SyncCombatEnemyHover(dock);
             dock.InfoTooltip.RefreshPosition();
             dock.Marks.SetAllyHighlight(dock.PartyBar.HoveredCreatureControl, dock.PartyBar.HoveredAllyName);
-            dock.Marks.SetEnemyHighlight(null);
             dock.Marks.Layout(dock.PanelRect, dock.DrawerRect, dock.DrawerOpen);
             return;
         }
         if (view?.Alive != true || !view.Root.Visible) return;
-        if (!IsCurrent()) { view.Root.Hide(); view.InfoTooltip.Hide(); return; }
+        if (!IsCurrent()) { view.Root.Hide(); view.HoverPreview.Hide(); view.InfoTooltip.Hide(); view.DeckInspector.Close(); return; }
+        view.HoverPreview.RefreshPosition();
+        view.InfoTooltip.RefreshPosition();
+        if (view.DeckInspector.IsOpen) {
+            UpdateHoveredMapRoute(view, null);
+            return;
+        }
         LayoutMarks(view);
         SyncNonCombatHover(view);
     }
@@ -855,7 +900,11 @@ internal sealed class RunHud {
     }
     private void Input(InputEvent ev) {
         if (!enabled || window == null || !window.HasFocus() || !IsCurrent()) return;
-        if (combatView is { Alive: true } dock && dock.Root.Visible && dock.PartyBar.HandleInput(ev)) {
+        if (combatView is { Alive: true } dock && dock.Root.Visible && dock.DeckInspector.HandleInput(ev)) {
+            window.SetInputAsHandled();
+            return;
+        }
+        if (view is { Alive: true } hud && hud.Root.Visible && hud.DeckInspector.HandleInput(ev)) {
             window.SetInputAsHandled();
             return;
         }
@@ -863,6 +912,10 @@ internal sealed class RunHud {
             || key.CtrlPressed || key.MetaPressed) return;
         switch (key.Keycode) {
             case Key.G: hidden = !hidden; break;
+            case Key.V:
+                hidden = false;
+                ToggleDeckInspector();
+                break;
             case Key.D:
                 hidden = false;
                 if (opened == null) opened = Guide;
@@ -883,6 +936,24 @@ internal sealed class RunHud {
             default: return;
         }
         window.SetInputAsHandled();
+    }
+    private void ToggleDeckInspector() {
+        if (combatView is { Alive: true } dock) {
+            dock.Root.Visible = true;
+            dock.DeckInspector.ToggleSelf();
+            return;
+        }
+        if (view is { Alive: true } hud) {
+            if (!hud.DeckInspector.IsOpen && RunReader.Current(out var state, out var me)) {
+                var all = new List<InspectorPlayerSnapshot> { InspectorPlayerSnapshot.FromPlayer(me, isSelf: true) };
+                foreach (var p in state.Players)
+                    if (p != me) all.Add(InspectorPlayerSnapshot.FromPlayer(p, isSelf: false));
+                hud.DeckInspector.Sync(all.ToArray(), combatKo);
+                hud.SyncDeckButton(all[0].Deck.Count, combatKo);
+            }
+            hud.Root.Visible = true;
+            hud.DeckInspector.ToggleSelf();
+        }
     }
     private void Toggle(string id) => opened = opened == id ? null : id;
     private bool CanRequest() => activeReply is { Client: not null } a
@@ -945,7 +1016,7 @@ internal sealed class RunHud {
         opened = null; hidden = false; enabled = false; lastExternalHide = false; useAlternative = false; previewPartyCount = 0;
         combatWaiting = false; hasMultiplayerAllies = false; lastSyncedFocus = ""; requestMode = "";
         liveHandCards.Clear();
-        requestClient = null; currentClient = null; lastEnemyTipKey = null; routeKey = null; hoveredMapRouteKey = null; lastDesktopRoute = null; revision.Leave();
+        requestClient = null; currentClient = null; routeKey = null; hoveredMapRouteKey = null; lastDesktopRoute = null; revision.Leave();
         try { hider.Restore(); } catch (Exception) { }
         try { if (oldWindow != null && GodotObject.IsInstanceValid(oldWindow)) oldWindow.WindowInput -= Input; } catch (Exception) { }
         try { oldView?.Dispose(); } catch (Exception) { }

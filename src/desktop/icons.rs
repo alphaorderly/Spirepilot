@@ -1,7 +1,6 @@
 use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
 use std::collections::HashMap;
 
-#[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UiIcon {
     // High-res image-cli hand-painted STS2 emblems
@@ -15,16 +14,11 @@ pub enum UiIcon {
     AutoSync,
     ManualHand,
     CloseX,
-    InfoBadge,
     CheckMark,
-    ChevronRight,
     ChevronDown,
     ChevronUp,
     StatusDiamond,
     FocusTarget,
-    QuillPen,
-    ViewGrid,
-    ViewList,
 }
 
 impl UiIcon {
@@ -39,16 +33,11 @@ impl UiIcon {
             Self::AutoSync => include_bytes!("../../assets/icons/raster/auto_sync.png"),
             Self::ManualHand => include_bytes!("../../assets/icons/raster/manual_hand.png"),
             Self::CloseX => include_bytes!("../../assets/icons/raster/close_x.png"),
-            Self::InfoBadge => include_bytes!("../../assets/icons/raster/info_badge.png"),
             Self::CheckMark => include_bytes!("../../assets/icons/raster/check_mark.png"),
-            Self::ChevronRight => include_bytes!("../../assets/icons/raster/chevron_right.png"),
             Self::ChevronDown => include_bytes!("../../assets/icons/raster/chevron_down.png"),
             Self::ChevronUp => include_bytes!("../../assets/icons/raster/chevron_up.png"),
             Self::StatusDiamond => include_bytes!("../../assets/icons/raster/status_diamond.png"),
             Self::FocusTarget => include_bytes!("../../assets/icons/raster/focus_target.png"),
-            Self::QuillPen => include_bytes!("../../assets/icons/raster/quill_pen.png"),
-            Self::ViewGrid => include_bytes!("../../assets/icons/raster/view_grid.png"),
-            Self::ViewList => include_bytes!("../../assets/icons/raster/view_list.png"),
         }
     }
 
@@ -63,16 +52,11 @@ impl UiIcon {
             Self::AutoSync => "ui_icon:auto_sync",
             Self::ManualHand => "ui_icon:manual_hand",
             Self::CloseX => "ui_icon:close_x",
-            Self::InfoBadge => "ui_icon:info_badge",
             Self::CheckMark => "ui_icon:check_mark",
-            Self::ChevronRight => "ui_icon:chevron_right",
             Self::ChevronDown => "ui_icon:chevron_down",
             Self::ChevronUp => "ui_icon:chevron_up",
             Self::StatusDiamond => "ui_icon:status_diamond",
             Self::FocusTarget => "ui_icon:focus_target",
-            Self::QuillPen => "ui_icon:quill_pen",
-            Self::ViewGrid => "ui_icon:view_grid",
-            Self::ViewList => "ui_icon:view_list",
         }
     }
 }

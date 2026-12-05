@@ -23,7 +23,6 @@ internal sealed class InfoHoverTooltip : IDisposable {
     private object? ownerKey;
     private float rightEdgeHint;
     private bool placeRight = true;
-    private bool placeLeft;
     private int fontSize = 14;
     private readonly List<Rect2> avoid = new();
 
@@ -68,15 +67,11 @@ internal sealed class InfoHoverTooltip : IDisposable {
         bodyLabel.AddThemeFontSizeOverride("bold_font_size", fontSize + 1);
     }
 
-    public bool IsOwnedByOther(object key) =>
-        GodotObject.IsInstanceValid(box) && box.Visible && ownerKey != null && !Equals(ownerKey, key);
-
-    public void Show(object key, Texture2D? icon, string title, string badge, string body, Color accent, Control anchorControl, bool rightOfDock, float dockRightX = 0f, bool preferLeft = false, IReadOnlyList<Rect2>? avoidRects = null) {
+    public void Show(object key, Texture2D? icon, string title, string badge, string body, Color accent, Control anchorControl, bool rightOfDock, float dockRightX = 0f, IReadOnlyList<Rect2>? avoidRects = null) {
         if (!GodotObject.IsInstanceValid(box) || !GodotObject.IsInstanceValid(root)) return;
         ownerKey = key;
         anchor = anchorControl;
         placeRight = rightOfDock;
-        placeLeft = preferLeft;
         rightEdgeHint = dockRightX;
         avoid.Clear();
         if (avoidRects != null) {
@@ -84,8 +79,7 @@ internal sealed class InfoHoverTooltip : IDisposable {
         }
 
         box.AddThemeStyleboxOverride("panel", HudStyle.StsCard(HudStyle.StsTealDeep, accent, 12, 10, 8, 2));
-        iconRect.Visible = icon != null;
-        if (iconRect.Texture != icon) iconRect.Texture = icon;
+        iconRect.Visible = HudIcons.SetTexture(iconRect, icon);
         HudStyle.SetText(titleLabel, title);
         titleLabel.AddThemeColorOverride("font_color", accent.Lightened(.2f));
         badgeLabel.Visible = badge.Length > 0;
@@ -133,15 +127,6 @@ internal sealed class InfoHoverTooltip : IDisposable {
             x = Math.Max(rightEdgeHint, rect.End.X) + 14f;
             if (x + size.X > viewport.X - margin) x = rect.Position.X - size.X - 14f;
             y = rect.Position.Y - 4f;
-        } else if (placeLeft) {
-            // Place cleanly to the left of an enemy hitbox (open middle battlefield), avoiding native right-side tips and discard pile.
-            x = rect.Position.X - size.X - 16f;
-            y = rect.GetCenter().Y - size.Y * 0.5f;
-            if (x < viewport.X * 0.22f) {
-                x = rect.GetCenter().X - size.X * 0.5f;
-                y = rect.Position.Y - size.Y - 16f;
-                if (y < margin) y = rect.End.Y + 14f;
-            }
         } else if (avoid.Count > 0) {
             // Avoid covering shop prices or the HUD panel when showing an item hover tooltip.
             float ownPriceEndY = rect.End.Y;

@@ -225,6 +225,7 @@ struct NoRestSegment {
     est_damage: Option<f64>,
 }
 
+#[cfg(test)]
 pub(super) fn analyze(
     rooms: &Rooms<'_>,
     options: &[Value],
@@ -1161,6 +1162,7 @@ fn build_route_from_path(
     })
 }
 
+#[cfg(test)]
 pub(super) fn route(
     rooms: &Rooms<'_>,
     option: &Value,

@@ -1,4 +1,7 @@
-use super::decision::{items, model, name, number, s, tr, upgraded};
+use super::{
+    decision::{items, model, name, number, s, tr, upgraded},
+    tier_pack::{TierEntry, TierPack},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -7,7 +10,7 @@ use std::collections::HashSet;
 pub(super) const MIN_OFFERS: i64 = 100;
 
 pub(super) const GUIDANCE: &str = "\
-Use publicData.cardTiers as the sole source of baseline grades. Use a grade to break ties between cards serving similar roles. Give less weight to broader samples and base-card proxies. Never infer a missing grade or double-count grade, score and win statistics. For cardChanged or patchUnverified, disregard older outcomes when evaluating the card's current effect.
+Use publicData.cardTiers as the sole source of baseline grades. Entries without source are Spire Codex statistical grades; entries with source are user-supplied custom tier packs (subjective reference). Use a grade to break ties between cards serving similar roles. Give less weight to broader samples and base-card proxies. When statistical and custom grades disagree, evaluate which fits the current deck, relics and act in one concise sentence. Never infer a missing grade or double-count grade, score and win statistics. For cardChanged or patchUnverified, disregard older outcomes when evaluating the card's current effect.
 If recommending a lower-tier card over a higher one, explain the owned interaction, unmet need or opportunity cost in one concise sentence. Check guide excerpts against the actual deck.
 For acquisition compare the gain with skipping when available. For purchases compare the price, keeping the gold and other affordable items. For upgrades compare the marginal effect and energy cost before and after. For removal or transformation compare what the deck loses. Follow the visible selection prompt and abstain when the action is ambiguous. Cards attached to event options are previews. Use the option text to determine their role without assuming they will be gained. Evaluate bundles together.";
 
@@ -85,6 +88,8 @@ pub enum TierBasis {
     CardChanged,
     PatchUnverified,
     InsufficientData,
+    Custom,
+    CustomUnverified,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -98,6 +103,12 @@ pub struct CardTier {
     pub scope: String,
     pub offered: Option<i64>,
     pub base_card: bool,
+    /// Custom tier pack display name; None means Spire Codex statistical tier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// Optional concise note attached to a custom tier entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 impl CardTier {
@@ -137,7 +148,76 @@ impl CardTier {
             scope: scope.to_owned(),
             offered: source.and_then(|r| number(r, "offered")),
             base_card: upgraded(card) && source.is_some_and(|r| r["upgraded"] != true),
+            source: None,
+            note: None,
         }
+    }
+
+    pub(super) fn resolve_custom(
+        card: &Value,
+        nested: bool,
+        pack: &TierPack,
+        entry: &TierEntry,
+        current_version: Option<&str>,
+        changed: Option<&HashSet<String>>,
+    ) -> Self {
+        let pack_tag = pack.normalized_version();
+        let cur_tag = current_version
+            .map(|v| v.trim().trim_start_matches('v'))
+            .filter(|v| !v.is_empty());
+        let (basis, grade, scope) = match (pack_tag, cur_tag) {
+            (None, _) => (
+                TierBasis::Custom,
+                Some(entry.grade.clone()),
+                pack.author.clone(),
+            ),
+            (Some(pt), Some(ct)) if pt == ct => (
+                TierBasis::CurrentPatch,
+                Some(entry.grade.clone()),
+                format!("v{pt}"),
+            ),
+            (Some(pt), Some(ct)) => match changed {
+                Some(ids) if ids.contains(model(card)) => (
+                    TierBasis::CardChanged,
+                    None,
+                    format!("v{ct}"),
+                ),
+                Some(_) => (
+                    TierBasis::AcrossPatches,
+                    Some(entry.grade.clone()),
+                    format!("v{pt}"),
+                ),
+                None => (
+                    TierBasis::CustomUnverified,
+                    Some(entry.grade.clone()),
+                    format!("v{pt}"),
+                ),
+            },
+            (Some(pt), None) => (
+                TierBasis::Custom,
+                Some(entry.grade.clone()),
+                format!("v{pt}"),
+            ),
+        };
+        Self {
+            id: model(card).to_owned(),
+            name: nested.then(|| name(card).to_owned()),
+            grade,
+            basis,
+            scope,
+            offered: None,
+            base_card: false,
+            source: Some(pack.name.clone()),
+            note: entry.note.clone(),
+        }
+    }
+
+    pub fn is_custom(&self) -> bool {
+        self.source.is_some()
+    }
+
+    pub fn source_name(&self) -> &str {
+        self.source.as_deref().unwrap_or("Spire Codex")
     }
 
     pub fn label(&self, en: bool) -> String {
@@ -151,15 +231,44 @@ impl CardTier {
         }
     }
 
+    /// Compact label that includes custom source name when multiple sources are displayed together.
+    pub fn compact_source_label(&self, en: bool) -> String {
+        if let Some(src) = &self.source {
+            let grade = self
+                .grade
+                .as_deref()
+                .unwrap_or_else(|| tr(en, "보류", "Unrated"));
+            match &self.name {
+                Some(name) => format!("{name} · {src} {grade}"),
+                None => format!("{src} {grade}"),
+            }
+        } else {
+            self.label(en)
+        }
+    }
+
     pub fn detail(&self, en: bool) -> String {
         let basis = self.basis_summary(en);
-        format!("{} · Spire Codex · {basis}", self.label(en))
+        let mut out = format!("{} · {} · {basis}", self.label(en), self.source_name());
+        if let Some(note) = &self.note {
+            if !note.is_empty() {
+                out.push_str(" · ");
+                out.push_str(note);
+            }
+        }
+        out
     }
 
     pub fn basis_summary(&self, en: bool) -> String {
         let basis = match self.basis {
             TierBasis::CurrentPatch => tr(en, "현재 패치", "Current patch"),
+            TierBasis::AcrossPatches if self.is_custom() => {
+                tr(en, "이전 패치 유효", "Unchanged since pack patch")
+            }
             TierBasis::AcrossPatches => tr(en, "여러 패치 합산", "Across patches"),
+            TierBasis::CardChanged if self.is_custom() => {
+                tr(en, "패치 변경 후 재평가 필요", "Card changed since pack patch")
+            }
             TierBasis::CardChanged => tr(
                 en,
                 "패치 변경 후 표본 부족",
@@ -169,8 +278,15 @@ impl CardTier {
                 tr(en, "패치 변경 이력 미확인", "Patch changes unverified")
             }
             TierBasis::InsufficientData => tr(en, "티어 자료 부족", "Insufficient tier data"),
+            TierBasis::Custom => tr(en, "커스텀 티어", "Custom tier"),
+            TierBasis::CustomUnverified => {
+                tr(en, "이전 패치 · 변경 미확인", "Older patch · Unverified")
+            }
         };
-        let mut parts = vec![basis.to_owned(), self.scope.clone()];
+        let mut parts = vec![basis.to_owned()];
+        if !self.scope.is_empty() {
+            parts.push(self.scope.clone());
+        }
         if let Some(n) = self.offered {
             parts.push(if en {
                 format!("{n} offers")

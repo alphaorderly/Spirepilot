@@ -133,7 +133,16 @@ public static class Bridge {
             retryAt.Remove(name);
             return true;
         } catch (Exception e) {
-            if (!retryAt.ContainsKey(name)) GD.PrintErr($"[Spirepilot] {name} reader: {e.GetType().Name}: {e.Message}");
+            if (!retryAt.ContainsKey(name)) {
+                string? site = null;
+                if (e.StackTrace != null) {
+                    foreach (var line in e.StackTrace.Split('\n')) {
+                        var trimmed = line.Trim();
+                        if (trimmed.Length > 0) { site = trimmed; break; }
+                    }
+                }
+                GD.PrintErr($"[Spirepilot] {name} reader: {e.GetType().Name}: {e.Message}" + (site != null ? $" ({site})" : ""));
+            }
             retryAt[name] = now + 3000;
             return false;
         }

@@ -163,7 +163,6 @@ pub fn paint_corner_tab(
 }
 
 /// Octagonal forged-gold cost emblem for card/item cost.
-#[allow(dead_code)]
 pub fn paint_cost_emblem(painter: &Painter, center: Pos2, radius: f32, text: &str) {
     let rect = Rect::from_center_size(center, Vec2::splat(radius * 2.0));
     let pts = chamfered_rect_points(rect, radius * 0.58);

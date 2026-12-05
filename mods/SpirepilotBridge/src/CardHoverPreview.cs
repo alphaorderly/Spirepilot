@@ -34,7 +34,6 @@ internal sealed class CardHoverPreview : IDisposable {
     private readonly RichTextLabel descLabel = HudStyle.RichLabel();
 
     private CardModel? currentCard;
-    private PileType currentPile;
     private Control? currentAnchor;
     private Control? currentEdgeAnchor;
     private Placement placement = Placement.Right;
@@ -87,7 +86,6 @@ internal sealed class CardHoverPreview : IDisposable {
     public void Show(CardModel card, PileType pile, Control anchor, Placement side, bool ko, Control? edgeAnchor = null) {
         if (!GodotObject.IsInstanceValid(root) || !GodotObject.IsInstanceValid(nativeLayer) || !GodotObject.IsInstanceValid(fallback)) return;
         currentCard = card;
-        currentPile = pile;
         currentAnchor = anchor;
         currentEdgeAnchor = edgeAnchor;
         placement = side;
@@ -150,7 +148,9 @@ internal sealed class CardHoverPreview : IDisposable {
         HudStyle.SetText(costLabel, cost);
         HudStyle.SetText(titleLabel, card.Title);
         titleLabel.AddThemeColorOverride("font_color", card.CurrentUpgradeLevel > 0 ? HudStyle.Positive : HudStyle.Ink);
-        try { art.Texture = card.Portrait; } catch (Exception) { art.Texture = null; }
+        Texture2D? artTex = null;
+        try { artTex = card.Portrait; } catch (Exception) { }
+        HudIcons.SetTexture(art, artTex);
         HudStyle.SetText(typeLabel, CardTypeLabel(card.Type, ko));
         typeLabel.AddThemeColorOverride("font_color", HudStyle.CardTypeColor(card.Type));
         string desc = RunReader.Text(() => card.GetDescriptionForPile(pile, null), "");

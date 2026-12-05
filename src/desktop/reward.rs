@@ -399,7 +399,7 @@ impl Offer<'_> {
                                 ui.label(
                                     RichText::new(name(self.option))
                                         .font(bold_font(if skip { 16.5 } else { 19.0 }))
-                                        .color(if self.recommended { INK } else { INK }),
+                                        .color(INK),
                                 );
                                 if let Some(cost) = card_cost(self.option) {
                                     ui_cost_emblem(ui, &cost);

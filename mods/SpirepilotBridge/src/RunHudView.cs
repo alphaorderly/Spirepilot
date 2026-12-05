@@ -42,7 +42,13 @@ internal sealed class RunHudView : IDisposable {
     private readonly Label comparisonText = HudStyle.Label();
 
     public readonly Button RouteCycle = new();
+    private readonly HBoxContainer actionRow = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
     public readonly Button Guide = new();
+    public readonly Button DeckBtn = new() {
+        FocusMode = Control.FocusModeEnum.None,
+        Visible = false,
+        MouseDefaultCursorShape = Control.CursorShape.PointingHand
+    };
     // Map only: draw the shown route with the game's pen, or erase all of the player's map lines.
     private readonly HBoxContainer drawRow = new() { Visible = false };
     public readonly Button DrawRoute = new() { FocusMode = Control.FocusModeEnum.None, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
@@ -67,14 +73,18 @@ internal sealed class RunHudView : IDisposable {
     public Rect2 DrawerRect => drawer.Visible ? drawer.GetRect() : default;
     public bool DrawerOpen => drawer.Visible;
     public HudMarks Marks { get; }
+    public CardHoverPreview HoverPreview { get; }
     public InfoHoverTooltip InfoTooltip { get; }
+    public DeckInspectorModal DeckInspector { get; }
     public bool Alive => GodotObject.IsInstanceValid(Root) && Root.IsInsideTree() && !Root.IsQueuedForDeletion();
 
     public RunHudView(Control owner, Action guideClick, Action closeClick, Action routeClick) {
         Root.Theme = theme;
         owner.AddChild(Root);
         Marks = new HudMarks(Root);
+        HoverPreview = new CardHoverPreview(Root);
         InfoTooltip = new InfoHoverTooltip(Root);
+        DeckInspector = new DeckInspectorModal(Root, HoverPreview, InfoTooltip);
 
         Root.AddChild(panel);
         panel.AddThemeStyleboxOverride("panel", normalPanel);
@@ -150,8 +160,16 @@ internal sealed class RunHudView : IDisposable {
         drawRow.AddChild(ClearDrawing);
         dock.AddChild(drawRow);
 
+        actionRow.AddThemeConstantOverride("separation", 5);
+        Guide.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        Guide.FocusMode = Control.FocusModeEnum.None;
         Guide.Pressed += guideClick;
-        dock.AddChild(Guide);
+        actionRow.AddChild(Guide);
+
+        HudIcons.SetButtonIcon(DeckBtn, HudIcons.DeckIcon, 14);
+        DeckBtn.Pressed += () => DeckInspector.ToggleSelf();
+        actionRow.AddChild(DeckBtn);
+        dock.AddChild(actionRow);
 
         // Unified STS2 deep-teal details drawer
         Root.AddChild(drawer);
@@ -205,14 +223,30 @@ internal sealed class RunHudView : IDisposable {
         heading.AddThemeFontSizeOverride("font_size", desired + 3);
         summary.AddThemeFontSizeOverride("font_size", desired);
         foreach (var cell in cells) StyleMetric(cell.Name, cell.Value);
+        DeckBtn.AddThemeFontSizeOverride("font_size", Math.Max(11, desired - 1));
+        HoverPreview.SetFontSize(desired);
         InfoTooltip.SetFontSize(desired);
+        DeckInspector.SetFontSize(desired);
+    }
+
+    public void SetPanelVisible(bool visible) => panel.Visible = visible;
+
+    public void SyncDeckButton(int cardCount, bool ko) {
+        DeckBtn.Visible = cardCount > 0;
+        if (!DeckBtn.Visible) return;
+        string label = ko ? $"덱 {cardCount}" : $"Deck {cardCount}";
+        if (DeckBtn.Text != label) DeckBtn.Text = label;
+        string mods = OperatingSystem.IsMacOS() ? "⌥⇧V" : "Alt+Shift+V";
+        DeckBtn.TooltipText = ko
+            ? $"내 덱·유물 상세 보기 ({mods})"
+            : $"Inspect my deck & relics ({mods})";
     }
 
     public void Shortcuts(bool ko, bool ready, bool retry, string model, bool hasRoutes = false) {
         string mods = OperatingSystem.IsMacOS() ? "⌥⇧ " : "Alt+Shift ";
         string action = ready ? (ko ? "R 요청 · " : "R Plan · ") : retry ? (ko ? "R 재시도 · " : "R Retry · ") : "";
         string routeKey = hasRoutes ? (ko ? "T 경로 전환 · " : "T Next route · ") : "";
-        string keys = mods + action + routeKey + (ko ? "D 상세 · G 숨김" : "D Details · G Hide");
+        string keys = mods + action + routeKey + (ko ? "V 덱 · D 상세 · G 숨김" : "V Deck · D Details · G Hide");
         Guide.TooltipText = model.Length > 0 ? model + "\n" + keys : keys;
     }
 
@@ -243,12 +277,10 @@ internal sealed class RunHudView : IDisposable {
     public float TopBarBottom => MeasureTopBarBottom(Root.GetViewportRect().Size);
 
     public void Portrait(Texture2D? texture, string energyCost, string? characterId = null) {
-        artFrame.Visible = texture != null;
-        if (portrait.Texture != texture) portrait.Texture = texture;
+        artFrame.Visible = HudIcons.SetTexture(portrait, texture);
         costWrap.Visible = energyCost.Length > 0;
         if (costWrap.Visible) {
-            var eTex = HudIcons.Energy(characterId);
-            if (costIcon.Texture != eTex) costIcon.Texture = eTex;
+            HudIcons.SetTexture(costIcon, HudIcons.Energy(characterId));
             HudStyle.SetText(cost, energyCost);
         }
     }
@@ -387,6 +419,8 @@ internal sealed class RunHudView : IDisposable {
             drawer.Position = new Vector2(right ? panel.Position.X - drawer.Size.X - gap : panel.Position.X + panel.Size.X + gap,
                 Math.Clamp(panel.Position.Y, topY, Math.Max(topY, baseline - drawer.Size.Y)));
         }
+        DeckInspector.Place();
+        HoverPreview.RefreshPosition();
         InfoTooltip.RefreshPosition();
     }
 
@@ -411,6 +445,8 @@ internal sealed class RunHudView : IDisposable {
     }
 
     public void Dispose() {
+        DeckInspector.Dispose();
+        HoverPreview.Dispose();
         InfoTooltip.Dispose();
         if (GodotObject.IsInstanceValid(Root)) { Root.Hide(); Root.QueueFree(); }
     }

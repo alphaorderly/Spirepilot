@@ -35,7 +35,7 @@ def compiler_path():
 def check_named_bindings(references, work, compiler):
     # These references use names at runtime so a successful bridge compilation alone cannot check them.
     bindings = set()
-    sources = [ROOT / "src/SceneIndex.cs", ROOT / "src/CombatUiHider.cs", *sorted((ROOT / "src/Readers").glob("*.cs"))]
+    sources = [ROOT / "src/SceneIndex.cs", ROOT / "src/CombatUiHider.cs", ROOT / "src/CombatHandLayout.cs", *sorted((ROOT / "src/Readers").glob("*.cs"))]
     for source in sources:
         for line in source.read_text(encoding="utf-8").splitlines():
             names = re.findall(r'"(N[A-Z]\w+)"', line)
