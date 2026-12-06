@@ -162,7 +162,7 @@ internal sealed partial class RunHud {
         var detailRows = new List<string>();
         var evidence = new List<HudStat>();
         var emptyNodes = new Dictionary<(int, int), Control>();
-        BuildChoices(options, recsOff ? null : data, emptyNodes, activeChoice, ko, marks, obstacles, detailRows, evidence);
+        BuildChoices(options, recsOff ? null : data, emptyNodes, activeChoice, Array.Empty<string>(), ko, marks, obstacles, detailRows, evidence);
         var actors = Rows(frame, "enemies").Concat(Rows(frame, "allies")).ToArray();
         if (activeTarget is { Length: > 0 } target &&
             actors.FirstOrDefault(a => Str(a, "id") == target) is { } actor)

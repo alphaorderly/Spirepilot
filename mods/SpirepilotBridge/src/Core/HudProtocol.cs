@@ -156,6 +156,7 @@ internal sealed class HudReply {
     public bool Hidden { get; set; }
     public string? Status { get; set; }
     public string? Choice { get; set; }
+    public string[] Choices { get; set; } = Array.Empty<string>();
     /// <summary>Creature the highlighted play is aimed at; null for cards that pick no creature.</summary>
     public string? Target { get; set; }
     /// <summary>The briefing's focus enemy for the turn, independent of the highlighted card.</summary>
@@ -190,6 +191,7 @@ internal sealed class HudReply {
 
     // Guard against explicit JSON nulls overwriting non-null default collections/strings.
     internal void Normalize() {
+        Choices ??= Array.Empty<string>();
         if (Presentation is { } p) {
             p.Source ??= "";
             p.Model ??= "";

@@ -590,3 +590,157 @@ fn benchmark_inference_resources() {
     run_bench("combat_balanced_80sims", &combat_frame, RlSearchMode::Balanced, 10);
     run_bench("combat_deep_240sims", &combat_frame, RlSearchMode::Deep, 5);
 }
+
+#[test]
+fn noncombat_multi_select_translates_selected_cards_and_keeps_in_combat_isolated() {
+    // 1. Non-combat multi-select with 1 card already chosen appends selectedCards at the tail
+    // and passes picked_indices so remaining card indices stay 1-to-1 with option_keys.
+    let noncombat_multi = json!({
+        "session": "s1",
+        "screen": "selection",
+        "subscreen": "NDeckTransformSelectScreen",
+        "promptKey": "TO_TRANSFORM",
+        "minSelect": 2,
+        "maxSelect": 2,
+        "selectedCount": 1,
+        "selectedCards": [
+            {"id": "STRIKE_IRONCLAD", "name": "Strike", "cardType": "Attack", "rarity": "Basic", "cost": 1, "upgrade": 0}
+        ],
+        "gameVersion": "v0.114.0",
+        "run": {"character": "IRONCLAD", "players": 1, "hp": 70, "maxHp": 80, "deck": starter_deck()},
+        "options": [
+            {"key": "selection:0:DEFEND_IRONCLAD", "id": "DEFEND_IRONCLAD", "name": "Defend", "kind": "card", "cardType": "Skill", "cost": 1},
+            {"key": "selection:1:BASH", "id": "BASH", "name": "Bash", "kind": "card", "cardType": "Attack", "cost": 2}
+        ]
+    });
+    let req = adapter::translate_frame(&noncombat_multi, false).unwrap();
+    assert_eq!(req.advice_for, "card_select");
+    assert_eq!(req.state["cards"].as_array().unwrap().len(), 3);
+    assert_eq!(req.state["cards"][0]["index"], 0);
+    assert_eq!(req.state["cards"][1]["index"], 1);
+    assert_eq!(req.state["cards"][2]["index"], 2);
+    assert_eq!(req.state["picked_indices"], json!([2]));
+    assert_eq!(req.mapping.option_keys.len(), 2);
+    assert_eq!(req.mapping.option_keys[0].0, "selection:0:DEFEND_IRONCLAD");
+    assert_eq!(req.mapping.option_keys[1].0, "selection:1:BASH");
+
+    // 2. In-combat multi-select must NOT emit picked_indices (stays single-step combat mirror).
+    let combat_multi = json!({
+        "session": "s1",
+        "screen": "selection",
+        "subscreen": "NPlayerHand",
+        "inCombat": true,
+        "promptKey": "GAMBLERS_BREW.selectionScreenPrompt",
+        "minSelect": 0,
+        "maxSelect": 5,
+        "gameVersion": "v0.114.0",
+        "run": {"character": "IRONCLAD", "players": 1, "hp": 70, "maxHp": 80, "energy": 3, "maxEnergy": 3, "deck": starter_deck()},
+        "enemies": [{"id": "NIBBIT:1", "modelId": "NIBBIT", "name": "Nibbit", "hp": 30, "maxHp": 42, "block": 0, "hittable": true, "intents": []}],
+        "options": [
+            {"key": "selection:0:STRIKE_IRONCLAD", "id": "STRIKE_IRONCLAD", "name": "Strike", "kind": "card", "cardType": "Attack", "cost": 1},
+            {"key": "selection:1:DEFEND_IRONCLAD", "id": "DEFEND_IRONCLAD", "name": "Defend", "kind": "card", "cardType": "Skill", "cost": 1}
+        ]
+    });
+    let req_combat = adapter::translate_frame(&combat_multi, false).unwrap();
+    assert!(req_combat.state.get("picked_indices").is_none());
+    assert!(req_combat.state["combat"].is_object());
+}
+
+#[test]
+fn local_rl_rolls_out_noncombat_multi_select_and_keeps_combat_single() {
+    let Some(paths) = dev_weights_if_present() else {
+        return;
+    };
+    let mut engine = RlEngine::from_paths(paths);
+    let deck = starter_deck();
+    let deck_arr = deck.as_array().unwrap();
+    let all_options: Vec<Value> = deck_arr
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let mut o = c.clone();
+            o["key"] = json!(format!("selection:{i}:{}", c["id"].as_str().unwrap()));
+            o["kind"] = json!("card");
+            o["enabled"] = json!(true);
+            o
+        })
+        .collect();
+    let multi_transform = json!({
+        "session": "rl-multi-test",
+        "screen": "selection",
+        "subscreen": "NDeckTransformSelectScreen",
+        "promptKey": "TO_TRANSFORM",
+        "minSelect": 2,
+        "maxSelect": 2,
+        "gameVersion": "v0.111.0",
+        "map": sample_map(),
+        "run": {
+            "character": "IRONCLAD",
+            "players": 1,
+            "act": 1,
+            "floor": 3,
+            "hp": 72,
+            "maxHp": 80,
+            "gold": 99,
+            "ascension": 10,
+            "roomType": "Event",
+            "potionCapacity": 3,
+            "potions": [],
+            "relics": [{"id": "BURNING_BLOOD", "name": "Burning Blood"}],
+            "deck": deck
+        },
+        "options": all_options
+    });
+    let rec = engine.evaluate(&multi_transform, RlSearchMode::Fast, false);
+    assert!(rec.coverage.is_supported(), "unexpected unsupported: {}", rec.note);
+    assert_eq!(rec.choices.len(), 2, "expected 2 rollout picks, got {:?}", rec.choices);
+    assert_ne!(rec.choices[0], rec.choices[1], "rolled out picks must be distinct");
+    assert_eq!(rec.choice.as_deref(), Some(rec.choices[0].as_str()));
+
+    // After picking 1 card (1 remaining out of 2), RL replays `selectedCards` via `picked_indices`
+    // and returns a single remaining choice (so `choices` is empty).
+    let remaining_options: Vec<Value> = deck_arr
+        .iter()
+        .skip(1)
+        .enumerate()
+        .map(|(i, c)| {
+            let mut o = c.clone();
+            o["key"] = json!(format!("selection:{i}:{}", c["id"].as_str().unwrap()));
+            o["kind"] = json!("card");
+            o["enabled"] = json!(true);
+            o
+        })
+        .collect();
+    let after_one = json!({
+        "session": "rl-multi-test",
+        "screen": "selection",
+        "subscreen": "NDeckTransformSelectScreen",
+        "promptKey": "TO_TRANSFORM",
+        "minSelect": 2,
+        "maxSelect": 2,
+        "selectedCount": 1,
+        "selectedCards": [deck[0].clone()],
+        "gameVersion": "v0.111.0",
+        "map": sample_map(),
+        "run": {
+            "character": "IRONCLAD",
+            "players": 1,
+            "act": 1,
+            "floor": 3,
+            "hp": 72,
+            "maxHp": 80,
+            "gold": 99,
+            "ascension": 10,
+            "roomType": "Event",
+            "potionCapacity": 3,
+            "potions": [],
+            "relics": [{"id": "BURNING_BLOOD", "name": "Burning Blood"}],
+            "deck": deck
+        },
+        "options": remaining_options
+    });
+    let rec2 = engine.evaluate(&after_one, RlSearchMode::Fast, false);
+    assert!(rec2.coverage.is_supported(), "unexpected unsupported: {}", rec2.note);
+    assert!(rec2.choice.is_some());
+    assert!(rec2.choices.is_empty(), "only 1 pick left, choices should be empty");
+}

@@ -114,6 +114,7 @@ internal static class ChoiceReaders {
 
     public static void Cards(Fields frame, Fields run, SceneIndex scene, Player player, Control screen, string kind) {
         var options = new List<Fields>();
+        var selectedCards = new List<Fields>();
         CardSelectorPrefs? prefs = screen is NCardGridSelectionScreen ? ReadPrefs(screen) : null;
         HashSet<CardModel>? selectedSet = screen is NCardGridSelectionScreen ? ReadSelectedCards(screen) : null;
         int selectedCount = selectedSet?.Count ?? 0;
@@ -145,8 +146,11 @@ internal static class ChoiceReaders {
             foreach (var holder in scene.Visible<NCardHolder>("NCardHolder", screen)) {
                 if (holder.CardModel == null || holder.Hitbox == null || !holder.Hitbox.IsVisibleInTree()) continue;
                 if (InPreview(holder, screen)) continue;
-                if (selectedSet != null && selectedSet.Contains(holder.CardModel)) continue;
                 var row = kind == "upgrade" ? RunReader.UpgradeOption(holder.CardModel) : RunReader.Card(holder.CardModel, PileType.None);
+                if (selectedSet != null && selectedSet.Contains(holder.CardModel)) {
+                    selectedCards.Add(row);
+                    continue;
+                }
                 HudBindings.Artwork(row, () => holder.CardModel?.Portrait);
                 row["enabled"] = holder.Hitbox.IsEnabled;
                 HudBindings.Anchor(row, holder.Hitbox);
@@ -181,7 +185,7 @@ internal static class ChoiceReaders {
             var confirm = FindConfirmButton(scene, screen);
             int minSel = prefs?.MinSelect ?? 1;
             int maxSel = prefs?.MaxSelect ?? 1;
-            bool canStopNow = confirm != null && (selectedCount >= minSel || selectedCount > 0);
+            bool canStopNow = confirm != null && (selectedCount >= minSel || (selectedCount > 0 && options.Count == 0));
             bool donePicking = selectedCount > 0 && (selectedCount >= maxSel || options.Count == 0);
             if (donePicking && confirm != null) {
                 options.Clear();
@@ -217,6 +221,7 @@ internal static class ChoiceReaders {
             frame["cancelable"] = hasSkip;
         }
         if (selectedCount > 0) frame["selectedCount"] = selectedCount;
+        if (selectedCards.Count > 0) frame["selectedCards"] = selectedCards;
         if (kind is "upgrade" or "selection" &&
             InfoLabelField(screen.GetType())?.GetValue(screen) is Control prompt &&
             GodotObject.IsInstanceValid(prompt) && prompt.IsVisibleInTree()) frame["prompt"] = SceneIndex.VisibleText(prompt);

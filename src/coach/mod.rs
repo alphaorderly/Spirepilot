@@ -38,7 +38,9 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use trackers::{local_map_preview, AdviceCacheKey, ShopTracking, ADVICE_CACHE_LIMIT};
+use trackers::{
+    local_map_preview, AdviceCacheKey, MultiSelectTracking, ShopTracking, ADVICE_CACHE_LIMIT,
+};
 use workers::{
     codex_worker, explain_worker, rl_worker, Event, ExplainJob, JobQueue, RlJob, StatsJob,
 };
@@ -63,6 +65,7 @@ pub struct Coach {
     explain_cache: VecDeque<(AdviceCacheKey, String, AiExplanation)>,
     fallback_cache: VecDeque<(AdviceCacheKey, Advice)>,
     shop_tracking: Option<ShopTracking>,
+    multi_select_tracking: Option<MultiSelectTracking>,
     auto_ai_deadline: Option<(u64, Instant)>,
     auto_ai_debounce: Duration,
     dir: PathBuf,
@@ -132,6 +135,7 @@ impl Coach {
             explain_cache: VecDeque::new(),
             fallback_cache: VecDeque::new(),
             shop_tracking: None,
+            multi_select_tracking: None,
             auto_ai_deadline: None,
             auto_ai_debounce: AUTO_AI_DEBOUNCE,
             dir,
@@ -336,6 +340,7 @@ impl Coach {
             self.explain_cache.clear();
             self.fallback_cache.clear();
             self.shop_tracking = None;
+            self.multi_select_tracking = None;
         }
         if rl_changed || tier_changed || ai_changed {
             self.refresh();
@@ -669,6 +674,7 @@ impl Coach {
         self.stats_pending = false;
         self.explain_pending = false;
         self.shop_tracking = None;
+        self.multi_select_tracking = None;
         self.auto_ai_deadline = None;
         let _ = self.rl_tx.send(RlJob::Reset("disconnected".into()));
     }
@@ -843,6 +849,20 @@ impl Coach {
             },
             None => None,
         };
+        let tracked_multi = match self.multi_select_tracking.take() {
+            Some(mut tracking) => match tracking.observe(&current) {
+                Some(Some(updated)) => {
+                    self.multi_select_tracking = Some(tracking);
+                    Some(updated)
+                }
+                Some(None) => {
+                    self.multi_select_tracking = Some(tracking);
+                    None
+                }
+                None => None,
+            },
+            None => None,
+        };
 
         self.current = Some(current);
         // Multiplayer combat AI recommendations are intentionally disabled; keep HUD vitals/party UI only.
@@ -901,8 +921,8 @@ impl Coach {
             }
         }
 
-        // Apply tracked multi-item shop bundle locally without re-invoking the LLM.
-        let reused_shop_bundle = if let Some(updated) = tracked_shop {
+        // Apply tracked multi-item shop bundle or multi-select picks locally without re-invoking the LLM.
+        let reused_tracked_plan = if let Some(updated) = tracked_shop.or(tracked_multi) {
             self.apply_fallback_advice(updated);
             true
         } else {
@@ -937,7 +957,7 @@ impl Coach {
         }
 
         // 3. Opt-in automatic AI fallback for co-op multiplayer non-combat screens.
-        if !reused_shop_bundle && coop_auto_ai {
+        if !reused_tracked_plan && coop_auto_ai {
             if let Some(frame) = self.current.clone() {
                 if Self::should_auto_ai_frame(&frame) {
                     if let Some(cached) = self.cached_fallback(&frame) {
@@ -1242,6 +1262,22 @@ impl Coach {
                 ..Default::default()
             });
         }
+        // Ensure every chosen key in a non-combat multi-select has an insight entry for badges.
+        for chosen_key in &rl.choices {
+            if !insights.iter().any(|i| &i.key == chosen_key) {
+                let opt = items(frame, "options")
+                    .iter()
+                    .find(|o| decision::key(o) == chosen_key);
+                let id = opt.map(decision::model).unwrap_or("").to_owned();
+                let display_name = opt.map(decision::name).unwrap_or(chosen_key.as_str()).to_owned();
+                insights.push(OptionInsight {
+                    key: chosen_key.clone(),
+                    id,
+                    name: display_name,
+                    ..Default::default()
+                });
+            }
+        }
 
         let combat_plan = if screen == "combat" {
             // Surface ONLY the single next recommended action rather than a multi-step rollout
@@ -1392,7 +1428,32 @@ impl Coach {
             decision::screen_name(screen, en).to_owned()
         };
 
-        let detail = if let Some(first) = rl.candidates.first() {
+        let detail = if rl.choices.len() > 1 {
+            let names: Vec<String> = rl
+                .choices
+                .iter()
+                .map(|ck| {
+                    items(frame, "options")
+                        .iter()
+                        .find(|o| decision::key(o) == ck)
+                        .map(decision::name)
+                        .filter(|n| !n.is_empty())
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| ck.clone())
+                })
+                .collect();
+            let count = names.len();
+            let joined = names.join(" + ");
+            if en {
+                format!(
+                    "RL picks ({count}): {joined}. Press AI Explain for natural-language reasoning."
+                )
+            } else {
+                format!(
+                    "RL 추천 ({count}장): {joined}. 이유가 궁금하면 'AI 설명'을 누르세요."
+                )
+            }
+        } else if let Some(first) = rl.candidates.first() {
             let pct = (first.prob * 100.0).round();
             if en {
                 format!(
@@ -1417,6 +1478,7 @@ impl Coach {
             source,
             options: Vec::new(),
             choice: rl.choice.clone(),
+            choices: rl.choices.clone(),
             routes,
             insights,
             meta: None,
@@ -1490,6 +1552,9 @@ impl Coach {
         if let (Some(frame), Some(advice)) = (&self.current, &self.advice) {
             if let Some(tracking) = ShopTracking::start(frame, advice) {
                 self.shop_tracking = Some(tracking);
+            }
+            if let Some(tracking) = MultiSelectTracking::start(frame, advice) {
+                self.multi_select_tracking = Some(tracking);
             }
         }
     }

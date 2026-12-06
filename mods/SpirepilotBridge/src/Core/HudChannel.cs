@@ -116,7 +116,7 @@ internal sealed class HudRevision {
         var nonCombat = new HashCode();
         // Omit volatile co-op teammate state ("allies" and option "votes") so ally HP/gold ticks
         // or map vote hovers do not bump hudRevision, cancel active AI requests, or flicker the HUD.
-        foreach (var key in new[] { "screen", "screenId", "subscreen", "prompt", "promptKey", "description", "eventId", "inCombat", "selectedCount", "pendingEnchantment", "run", "combatTurn", "options", "enemies", "map" })
+        foreach (var key in new[] { "screen", "screenId", "subscreen", "prompt", "promptKey", "description", "eventId", "inCombat", "selectedCount", "selectedCards", "pendingEnchantment", "run", "combatTurn", "options", "enemies", "map" })
             Add(ref nonCombat, frame.GetValueOrDefault(key), skipVotes: true);
         if (frame.GetValueOrDefault("screen") is "selection" or "upgrade" or "reward" or "shop" or "relic" or "treasure" or "potion_swap")
             foreach (var option in RunHud.Rows(frame,"options")) {

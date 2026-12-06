@@ -287,7 +287,11 @@ pub(super) fn show_option_cards(
     // Preserving game order avoids disorienting the player while gold double-bevel makes #1 pop instantly.
     for option in options {
         let key = option_key(option).to_owned();
-        let is_recommended = choice == Some(key.as_str());
+        let pick_order = advice.and_then(|a| a.pick_order(&key));
+        let is_recommended = advice.is_some_and(|a| a.is_chosen(&key)) || choice == Some(key.as_str());
+        let tab_label = pick_order
+            .map(|order| format!("{} #{order}", tr(en, "추천", "Pick")))
+            .unwrap_or_else(|| top_tab.to_owned());
         let enabled = option["enabled"] != false;
         let insight = all_insights.iter().find(|i| i.key == key);
         let reason = advice
@@ -308,7 +312,7 @@ pub(super) fn show_option_cards(
             SURFACE,
             false,
             Margin::symmetric(16, 12),
-            is_recommended.then_some(top_tab),
+            is_recommended.then_some(tab_label.as_str()),
             |ui| {
                 ui.add_enabled_ui(enabled, |ui| {
                     ui.horizontal_top(|ui| {

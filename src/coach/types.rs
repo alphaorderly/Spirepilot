@@ -208,6 +208,10 @@ pub struct Advice {
     pub source: String,
     pub options: Vec<(String, String)>,
     pub choice: Option<String>,
+    /// Ordered list of recommended option keys for non-combat multi-select screens (`maxSelect > 1`).
+    /// Always empty on combat and single-select screens so combat stays strictly single-action.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
     #[serde(default)]
     pub routes: Vec<Route>,
     #[serde(default)]
@@ -221,6 +225,22 @@ pub struct Advice {
 }
 
 impl Advice {
+    pub fn is_chosen(&self, key: &str) -> bool {
+        if !self.choices.is_empty() {
+            self.choices.iter().any(|k| k == key)
+        } else {
+            self.choice.as_deref() == Some(key)
+        }
+    }
+
+    pub fn pick_order(&self, key: &str) -> Option<usize> {
+        if self.choices.len() > 1 {
+            self.choices.iter().position(|k| k == key).map(|i| i + 1)
+        } else {
+            None
+        }
+    }
+
     pub fn recommended_route(&self) -> Option<&Route> {
         let choice = self.choice.as_deref()?;
         self.routes.iter().find(|route| route.option_key == choice)

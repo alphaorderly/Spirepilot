@@ -156,12 +156,7 @@ impl RlEngine {
         }
 
         // Confirm-only selection screen (all required cards already chosen; only Confirm remains).
-        if req.advice_for == "card_select"
-            && state
-                .get("cards")
-                .and_then(Value::as_array)
-                .is_some_and(Vec::is_empty)
-        {
+        if req.advice_for == "card_select" && req.mapping.option_keys.is_empty() {
             if let Some((key, label)) = &req.mapping.skip_key {
                 let confirm_advice = serde_json::json!({
                     "brain": "instinct",
@@ -282,10 +277,120 @@ impl RlEngine {
         let ms = t0.elapsed().as_millis().min(u32::MAX as u128) as u32;
         let lethal = req.advice_for == "combat_action" && detect_plan_lethal(&raw_advice);
 
-        match adapter::parse_advice(&raw_advice, req.advice_for, &req.mapping, ms, lethal) {
+        let rec = match adapter::parse_advice(&raw_advice, req.advice_for, &req.mapping, ms, lethal) {
             Ok(rec) => rec,
-            Err(why) => RlRecommendation::unsupported(why),
+            Err(why) => return RlRecommendation::unsupported(why),
+        };
+
+        // Non-combat multi-card selection (`maxSelect > 1`, `!inCombat`): roll out the remaining
+        // picks sequentially via `picked_indices` so all recommended cards appear at once.
+        // Combat and in-combat card selections are strictly excluded and stay single-action.
+        if req.advice_for == "card_select" && !is_in_combat_select {
+            return self.rollout_noncombat_multi_select(
+                rec,
+                &raw_advice,
+                &state,
+                &req.mapping,
+                &cfg,
+                sims,
+            );
         }
+
+        rec
+    }
+
+    fn rollout_noncombat_multi_select(
+        &mut self,
+        rec: RlRecommendation,
+        first_advice: &Value,
+        state: &Value,
+        mapping: &adapter::KeyMap,
+        cfg: &RecommendConfig,
+        sims: u32,
+    ) -> RlRecommendation {
+        let max_select = state
+            .get("max_select")
+            .and_then(Value::as_i64)
+            .unwrap_or(1)
+            .max(1) as usize;
+        let mut picked_indices: Vec<usize> = state
+            .get("picked_indices")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_u64().and_then(|u| usize::try_from(u).ok()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let initial_selected = picked_indices.len().max(
+            state
+                .get("selected_count")
+                .and_then(Value::as_i64)
+                .unwrap_or(0)
+                .max(0) as usize,
+        );
+        let remaining_max = max_select
+            .saturating_sub(initial_selected)
+            .min(mapping.option_keys.len());
+        if max_select <= 1 || remaining_max <= 1 {
+            return rec;
+        }
+        let Some(first_idx) = adapter::extract_chosen_card_index(first_advice) else {
+            return rec;
+        };
+        let Some((first_key, _)) = mapping.option_keys.get(first_idx) else {
+            return rec;
+        };
+        if picked_indices.contains(&first_idx) {
+            return rec;
+        }
+        picked_indices.push(first_idx);
+        let mut picked_keys = vec![first_key.clone()];
+        let mut extra_candidates: Vec<(String, String, f64)> = Vec::new();
+        let mut rollout_state = state.clone();
+
+        while picked_keys.len() < remaining_max {
+            if let Some(obj) = rollout_state.as_object_mut() {
+                obj.insert("picked_indices".into(), serde_json::json!(picked_indices));
+                obj.insert(
+                    "selected_count".into(),
+                    serde_json::json!(initial_selected + picked_keys.len()),
+                );
+            }
+            let mut log = Vec::new();
+            let next = {
+                let Some(advisor) = self.advisor.as_ref() else {
+                    break;
+                };
+                let ctx = Context {
+                    names: &self.names,
+                    cfg: Some(cfg),
+                    mirror: Some(&mut self.mirror),
+                    session: Some(&mut self.session),
+                    sims: (sims > 0).then_some(sims),
+                };
+                advisor.advise(&rollout_state, "card_select", ctx, &mut log)
+            };
+            let Ok(next_advice) = next else {
+                break;
+            };
+            // Stop early if RL chooses skip/confirm (e.g. `min_select < max_select`).
+            let Some(next_idx) = adapter::extract_chosen_card_index(&next_advice) else {
+                break;
+            };
+            if picked_indices.contains(&next_idx) {
+                break;
+            }
+            let Some((next_key, next_label)) = mapping.option_keys.get(next_idx) else {
+                break;
+            };
+            let prob = adapter::extract_card_prob(&next_advice, next_idx);
+            picked_indices.push(next_idx);
+            picked_keys.push(next_key.clone());
+            extra_candidates.push((next_key.clone(), next_label.clone(), prob));
+        }
+
+        adapter::with_multi_choices(rec, picked_keys, extra_candidates)
     }
 
     fn seed_mirror_from_combat(&mut self, combat: &Value, cfg: &RecommendConfig) {

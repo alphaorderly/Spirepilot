@@ -311,6 +311,7 @@ fn manual_explain_rl_never_overrides_rl_decision_and_cancel_preserves_rl() {
         brain: "instinct".into(),
         coverage: RlCoverage::Exact,
         choice: Some("reward:1:SHRUG_IT_OFF".into()),
+        choices: Vec::new(),
         target: None,
         win_rate: Some(64.0),
         is_lethal: false,
@@ -461,6 +462,7 @@ fn rl_combat_plan_surfaces_only_single_next_action() {
         brain: "instinct".into(),
         coverage: crate::rl::RlCoverage::Exact,
         choice: Some("hand:1:BASH".into()),
+        choices: Vec::new(),
         target: Some("NIBBIT:1".into()),
         win_rate: Some(82.0),
         pv: vec![
@@ -904,5 +906,149 @@ fn shop_tracking_reuses_remaining_bundle_locally_without_retriggering_ai() {
     assert_eq!(
         coach.advice.as_ref().unwrap().purchases[0].keys,
         vec!["shop:0:BAG_OF_PREP"]
+    );
+}
+
+#[test]
+fn multi_select_tracking_updates_remaining_picks_locally_without_retriggering_ai() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut coach = Coach::open(dir.path().to_owned());
+    coach.auto_ai_debounce = Duration::from_millis(25);
+    enable_test_ai(&mut coach, true);
+
+    let sel_before = json!({
+        "protocol": 1,
+        "hudProtocol": 2,
+        "hudRevision": 30,
+        "session": "coop-run",
+        "connected": true,
+        "screen": "selection",
+        "subscreen": "NDeckTransformSelectScreen",
+        "promptKey": "TO_TRANSFORM",
+        "minSelect": 2,
+        "maxSelect": 2,
+        "run": {"character": "IRONCLAD", "players": 2, "act": 1, "floor": 4, "hp": 70, "maxHp": 80},
+        "options": [
+            {"key": "selection:0:STRIKE_IRONCLAD", "id": "STRIKE_IRONCLAD", "modelId": "STRIKE_IRONCLAD", "kind": "card", "name": "Strike", "upgrade": 0, "enabled": true},
+            {"key": "selection:1:DEFEND_IRONCLAD", "id": "DEFEND_IRONCLAD", "modelId": "DEFEND_IRONCLAD", "kind": "card", "name": "Defend", "upgrade": 0, "enabled": true},
+            {"key": "selection:2:BASH", "id": "BASH", "modelId": "BASH", "kind": "card", "name": "Bash", "upgrade": 0, "enabled": true}
+        ]
+    });
+    coach.update(&sel_before);
+    coach.cancel_explain();
+
+    coach.apply_fallback_advice(Advice {
+        title: "카드 선택".into(),
+        detail: "Transform Strike and Defend.".into(),
+        source: "anthropic · test".into(),
+        choice: Some("selection:0:STRIKE_IRONCLAD".into()),
+        choices: vec![
+            "selection:0:STRIKE_IRONCLAD".into(),
+            "selection:1:DEFEND_IRONCLAD".into(),
+        ],
+        insights: vec![
+            OptionInsight {
+                key: "selection:0:STRIKE_IRONCLAD".into(),
+                id: "STRIKE_IRONCLAD".into(),
+                name: "Strike".into(),
+                summary: "Weak basic attack.".into(),
+                ..Default::default()
+            },
+            OptionInsight {
+                key: "selection:1:DEFEND_IRONCLAD".into(),
+                id: "DEFEND_IRONCLAD".into(),
+                name: "Defend".into(),
+                summary: "Low-impact basic skill.".into(),
+                ..Default::default()
+            },
+            OptionInsight {
+                key: "selection:2:BASH".into(),
+                id: "BASH".into(),
+                name: "Bash".into(),
+                summary: "Keep Vulnerable source.".into(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    });
+
+    // Player clicks Strike; Defend shifts to selection:0:DEFEND_IRONCLAD and selectedCount becomes 1.
+    let sel_after = json!({
+        "protocol": 1,
+        "hudProtocol": 2,
+        "hudRevision": 31,
+        "session": "coop-run",
+        "connected": true,
+        "screen": "selection",
+        "subscreen": "NDeckTransformSelectScreen",
+        "promptKey": "TO_TRANSFORM",
+        "minSelect": 2,
+        "maxSelect": 2,
+        "selectedCount": 1,
+        "selectedCards": [
+            {"id": "STRIKE_IRONCLAD", "modelId": "STRIKE_IRONCLAD", "kind": "card", "name": "Strike", "upgrade": 0}
+        ],
+        "run": {"character": "IRONCLAD", "players": 2, "act": 1, "floor": 4, "hp": 70, "maxHp": 80},
+        "options": [
+            {"key": "selection:0:DEFEND_IRONCLAD", "id": "DEFEND_IRONCLAD", "modelId": "DEFEND_IRONCLAD", "kind": "card", "name": "Defend", "upgrade": 0, "enabled": true},
+            {"key": "selection:1:BASH", "id": "BASH", "modelId": "BASH", "kind": "card", "name": "Bash", "upgrade": 0, "enabled": true}
+        ]
+    });
+    coach.update(&sel_after);
+
+    assert!(!coach.auto_ai_pending() && !coach.explain_pending);
+    assert_eq!(coach.live_state, LiveState::Idle);
+    assert_eq!(
+        coach.advice.as_ref().and_then(|a| a.choice.as_deref()),
+        Some("selection:0:DEFEND_IRONCLAD")
+    );
+    assert!(
+        coach.advice.as_ref().unwrap().choices.is_empty(),
+        "only 1 remaining pick left, so choices collapses cleanly to single choice"
+    );
+}
+
+#[test]
+fn noncombat_multi_select_llm_fallback_returns_all_choices() {
+    let base = spawn_mock(move |_, _, _, _| {
+        let reply = json!({
+            "pick": "selection:0:STRIKE_IRONCLAD",
+            "reason": "Transform two Strikes to improve deck quality.",
+            "target": "",
+            "ratings": [
+                {"ref": "selection:0:STRIKE_IRONCLAD", "reason": "Lowest value attack."},
+                {"ref": "selection:1:STRIKE_IRONCLAD", "reason": "Second weakest basic card."},
+                {"ref": "selection:2:BASH", "reason": "Keep Vulnerable."}
+            ],
+            "bundle": ["selection:0:STRIKE_IRONCLAD", "selection:1:STRIKE_IRONCLAD"],
+            "alternativeBundle": []
+        });
+        (200, "", anthropic_response(&reply))
+    });
+    let mut http = remote::client().unwrap();
+    http.mock_provider = Some((base, Duration::from_secs(2)));
+    let profile = Settings::default().active_ai_profile().unwrap().clone();
+    let frame = decision::semantic(&json!({
+        "protocol": 1,
+        "session": "coop-run",
+        "screen": "selection",
+        "subscreen": "NDeckTransformSelectScreen",
+        "promptKey": "TO_TRANSFORM",
+        "minSelect": 2,
+        "maxSelect": 2,
+        "run": {"character": "IRONCLAD", "players": 2, "hp": 70, "maxHp": 80},
+        "options": [
+            {"key": "selection:0:STRIKE_IRONCLAD", "id": "STRIKE_IRONCLAD", "kind": "card", "name": "Strike", "enabled": true},
+            {"key": "selection:1:STRIKE_IRONCLAD", "id": "STRIKE_IRONCLAD", "kind": "card", "name": "Strike", "enabled": true},
+            {"key": "selection:2:BASH", "id": "BASH", "kind": "card", "name": "Bash", "enabled": true}
+        ]
+    }));
+    let advice =
+        remote::advise_fallback(&http, &profile, "sk-test", &frame, &Value::Null, true, &|| true)
+            .unwrap();
+    assert_eq!(advice.choice.as_deref(), Some("selection:0:STRIKE_IRONCLAD"));
+    assert_eq!(
+        advice.choices,
+        vec!["selection:0:STRIKE_IRONCLAD", "selection:1:STRIKE_IRONCLAD"]
     );
 }

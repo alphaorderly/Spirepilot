@@ -149,6 +149,183 @@ impl ShopTracking {
     }
 }
 
+#[derive(Clone)]
+struct SelectItemSpec {
+    id: String,
+    upgraded: bool,
+}
+
+/// Tracks remaining planned cards on a non-combat multi-card selection screen (e.g. Transform 2 /
+/// Remove 2 / Upgrade 2) so picking the first card in Co-op / LLM fallback updates the remaining
+/// recommendations locally without losing advice or making extra LLM calls.
+pub(super) struct MultiSelectTracking {
+    screen: String,
+    subscreen: String,
+    selected_count: i64,
+    remaining: Vec<SelectItemSpec>,
+    advice: Advice,
+}
+
+impl MultiSelectTracking {
+    pub(super) fn start(frame: &Value, advice: &Advice) -> Option<Self> {
+        let screen = s(frame, "screen");
+        if decision::in_combat(frame)
+            || !matches!(screen, "selection" | "upgrade")
+            || advice.choices.len() < 2
+        {
+            return None;
+        }
+        let options = items(frame, "options");
+        let mut remaining = Vec::with_capacity(advice.choices.len());
+        for k in &advice.choices {
+            let opt = options.iter().find(|o| decision::key(o) == k)?;
+            remaining.push(SelectItemSpec {
+                id: decision::model(opt).to_owned(),
+                upgraded: decision::upgraded(opt),
+            });
+        }
+        Some(Self {
+            screen: screen.to_owned(),
+            subscreen: s(frame, "subscreen").to_owned(),
+            selected_count: decision::number(frame, "selectedCount").unwrap_or(0),
+            remaining,
+            advice: advice.clone(),
+        })
+    }
+
+    pub(super) fn observe(&mut self, frame: &Value) -> Option<Option<Advice>> {
+        let screen = s(frame, "screen");
+        if decision::in_combat(frame) {
+            return None;
+        }
+        if screen != self.screen || s(frame, "subscreen") != self.subscreen {
+            if screen == "idle" || (screen == "map" && items(frame, "options").is_empty()) {
+                return Some(None);
+            }
+            return None;
+        }
+        let new_selected = decision::number(frame, "selectedCount").unwrap_or(0);
+        if new_selected == self.selected_count {
+            return Some(None);
+        }
+        if new_selected < self.selected_count {
+            return None;
+        }
+        let delta = (new_selected - self.selected_count) as usize;
+        let options = items(frame, "options");
+        let non_skip_present = options
+            .iter()
+            .any(|o| s(o, "kind") != "skip" && !s(o, "id").eq_ignore_ascii_case("SKIP"));
+        if !non_skip_present || delta >= self.remaining.len() {
+            return None;
+        }
+
+        // Remove the newly picked card(s) from `self.remaining` if they match `selectedCards`,
+        // or by dropping `delta` planned item(s) whose remaining siblings are all still offered.
+        let picked_specs: Vec<(String, bool)> = items(frame, "selectedCards")
+            .iter()
+            .map(|c| (decision::model(c).to_owned(), decision::upgraded(c)))
+            .collect();
+
+        let mut next_remaining = self.remaining.clone();
+        if !picked_specs.is_empty() {
+            let mut dropped = 0usize;
+            for (pid, pup) in picked_specs.iter().rev() {
+                if dropped >= delta {
+                    break;
+                }
+                if let Some(pos) = next_remaining
+                    .iter()
+                    .position(|r| r.id == *pid && r.upgraded == *pup)
+                {
+                    next_remaining.remove(pos);
+                    dropped += 1;
+                }
+            }
+            if dropped < delta {
+                return None;
+            }
+        } else if delta == 1 {
+            // Fallback when `selectedCards` is absent: drop the first planned item whose remaining
+            // items all exist in the current `options`.
+            let mut found_drop = None;
+            for drop_idx in 0..next_remaining.len() {
+                let mut used = vec![false; options.len()];
+                let mut ok = true;
+                for (j, item) in next_remaining.iter().enumerate() {
+                    if j == drop_idx {
+                        continue;
+                    }
+                    if let Some((oi, _)) = options.iter().enumerate().find(|(oi, o)| {
+                        !used[*oi]
+                            && s(o, "kind") != "skip"
+                            && decision::model(o) == item.id
+                            && decision::upgraded(o) == item.upgraded
+                    }) {
+                        used[oi] = true;
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok {
+                    found_drop = Some(drop_idx);
+                    break;
+                }
+            }
+            next_remaining.remove(found_drop?);
+        } else {
+            return None;
+        }
+
+        // Map every remaining planned item to its updated option key in the new frame.
+        let mut used = vec![false; options.len()];
+        let mut matched_keys = Vec::with_capacity(next_remaining.len());
+        for item in &next_remaining {
+            let (oi, opt) = options.iter().enumerate().find(|(oi, o)| {
+                !used[*oi]
+                    && s(o, "kind") != "skip"
+                    && decision::model(o) == item.id
+                    && decision::upgraded(o) == item.upgraded
+            })?;
+            used[oi] = true;
+            matched_keys.push(decision::key(opt).to_owned());
+        }
+        if matched_keys.is_empty() {
+            return None;
+        }
+
+        self.remaining = next_remaining;
+        self.selected_count = new_selected;
+
+        let mut next_advice = self.advice.clone();
+        next_advice.choice = matched_keys.first().cloned();
+        next_advice.choices = if matched_keys.len() > 1 {
+            matched_keys
+        } else {
+            Vec::new()
+        };
+
+        let mut used_insights = vec![false; next_advice.insights.len()];
+        let mut remapped = Vec::new();
+        for o in options {
+            let id = decision::model(o);
+            let name = decision::name(o);
+            if let Some((ii, ins)) = next_advice.insights.iter().enumerate().find(|(ii, i)| {
+                !used_insights[*ii] && (i.id == id || (!name.is_empty() && i.name == name))
+            }) {
+                used_insights[ii] = true;
+                let mut cloned = ins.clone();
+                cloned.key = decision::key(o).to_owned();
+                remapped.push(cloned);
+            }
+        }
+        next_advice.insights = remapped;
+        self.advice = next_advice.clone();
+        Some(Some(next_advice))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct MapPlanContext {
     pub(crate) next_key: Option<String>,

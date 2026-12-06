@@ -435,7 +435,9 @@ fn map_option_data(
 
 pub(crate) fn presentation(state: &Value, advice: &Advice, en: bool) -> Value {
     let screen = state["screen"].as_str().unwrap_or("");
+    let in_combat = crate::coach::in_combat(state);
     let selected = advice.choice.as_deref();
+    let multi_choices = !in_combat && advice.choices.len() > 1;
     let options = state["options"]
         .as_array()
         .map(Vec::as_slice)
@@ -453,16 +455,24 @@ pub(crate) fn presentation(state: &Value, advice: &Advice, en: bool) -> Value {
             "setup" => tr(en, "세팅", "SETUP"),
             _ => tr(en, "브리핑", "BRIEF"),
         }
+        .to_owned()
+    } else if multi_choices {
+        if en {
+            format!("Pick {}", advice.choices.len())
+        } else {
+            format!("{}장 추천", advice.choices.len())
+        }
     } else if selected_option.is_some_and(is_skip) {
-        tr(en, "넘기기", "Skip")
+        tr(en, "넘기기", "Skip").to_owned()
     } else if selected.is_some() {
         match screen {
             "combat" => tr(en, "플레이", "PLAY"),
             "map" => tr(en, "경로", "Route"),
             _ => tr(en, "추천", "Pick"),
         }
+        .to_owned()
     } else {
-        tr(en, "비교", "COMPARE")
+        tr(en, "비교", "COMPARE").to_owned()
     };
 
     let screen_name = screen_name(screen, en);
@@ -481,6 +491,22 @@ pub(crate) fn presentation(state: &Value, advice: &Advice, en: bool) -> Value {
         b.headline.clone()
     } else if let Some(step) = current_step {
         step.label.clone()
+    } else if multi_choices {
+        let names: Vec<String> = advice
+            .choices
+            .iter()
+            .filter_map(|ck| {
+                options
+                    .iter()
+                    .find(|opt| option_key(opt) == ck)
+                    .map(|opt| option_name(opt).to_owned())
+            })
+            .collect();
+        if !names.is_empty() {
+            names.join(" + ")
+        } else {
+            advice.title.clone()
+        }
     } else if let Some(opt) = selected_option {
         if screen == "map" {
             map_entry_label_in_context(opt, options, en)
@@ -498,11 +524,16 @@ pub(crate) fn presentation(state: &Value, advice: &Advice, en: bool) -> Value {
         .filter_map(|option| {
             let key = option_key(option);
             let ins = advice.insights.iter().find(|i| i.key == key);
+            let is_selected = if multi_choices {
+                advice.is_chosen(key)
+            } else {
+                selected == Some(key)
+            };
             if screen == "map" {
                 let route = advice.routes.iter().find(|r| r.option_key == key);
-                return map_option_data(key, ins, route, selected == Some(key), en);
+                return map_option_data(key, ins, route, is_selected, en);
             }
-            Some(option_data(ins?, screen, selected == Some(key), en))
+            Some(option_data(ins?, screen, is_selected, en))
         })
         .collect();
     let routes: Vec<_> = advice

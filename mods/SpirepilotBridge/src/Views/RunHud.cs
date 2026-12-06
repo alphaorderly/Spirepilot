@@ -204,6 +204,9 @@ internal sealed partial class RunHud {
         }
         bool recsOff = coopCombat || !rlEnabled || status == "off";
         var choice = recsOff ? null : advice?.Choice;
+        var choices = recsOff || inCombat || screen == "combat"
+            ? Array.Empty<string>()
+            : (advice?.Choices ?? Array.Empty<string>());
         var explanation = recsOff ? null : data?.Explanation;
         bool waiting = !recsOff && ((requesting && requestAction == "explain") || status == "waiting");
         explainWaiting = waiting;
@@ -321,7 +324,7 @@ internal sealed partial class RunHud {
         var nodes = new Dictionary<(int,int),Control>();
         foreach (var n in Rows(graph,"nodes"))
             if (Coord(n) is { } id && HudBindings.Bound(n) is { } point) nodes[id] = point;
-        BuildChoices(options, data, nodes, choice, ko, marks, obstacles, detailRows, evidence);
+        BuildChoices(options, data, nodes, choice, choices, ko, marks, obstacles, detailRows, evidence);
         if (screen == "map" && path != null) {
             foreach (var coord in path.Nodes.Take(5))
                 if (coord.Length == 2 && nodes.TryGetValue((coord[0], coord[1]), out var wp) && !obstacles.Contains(wp))
@@ -432,12 +435,13 @@ internal sealed partial class RunHud {
     }
 
     private void BuildChoices(Fields[] options, Presentation? data, Dictionary<(int,int),Control> nodes, string? choice,
-            bool ko, List<HudMarks.Mark> marks, List<Control> obstacles, List<string> detailRows,
+            string[] choices, bool ko, List<HudMarks.Mark> marks, List<Control> obstacles, List<string> detailRows,
             List<HudStat> evidence) {
         string L(string k,string e) => ko ? k : e;
         foreach (var option in options) {
             string key = Str(option,"key"), name = Str(option,"name");
-            bool picked = choice == key;
+            int pickIdx = choices.Length > 1 ? Array.IndexOf(choices, key) : -1;
+            bool picked = choices.Length > 1 ? pickIdx >= 0 : choice == key;
             var node = HudBindings.Bound(option);
             if (screen == "map" && Coord(option) is { } id) {
                 node = nodes.GetValueOrDefault(id);
@@ -494,6 +498,10 @@ internal sealed partial class RunHud {
                     caption = caption[..^condition.Length].TrimEnd();
                 if (skip && caption.Length == 0) caption = L("넘기기","Skip");
                 if (inBundle && !picked) caption = L("세트", "Bundle") + (caption.Length > 0 ? " · " + caption : "");
+                if (pickIdx >= 0) {
+                    string orderTag = $"#{pickIdx + 1}";
+                    caption = caption.Length > 0 ? $"{orderTag} · {caption}" : orderTag;
+                }
                 if (caption.Length == 0 && !mapHoverAnchor) caption = name;
                 var hoverLines = new[] { ins?.RouteSummary, condition, ins?.Reason }
                     .Where(s => !string.IsNullOrWhiteSpace(s))
@@ -505,7 +513,7 @@ internal sealed partial class RunHud {
                     Tier: ins?.Tier, HoverTitle: name, HoverBody: hoverBody, OptionKey: key));
             }
             if (opened != Guide) continue;
-            string heading = (picked ? "[#1] " : "") + name + (!Available(option) ? L(" · 선택 불가"," · Unavailable") : "");
+            string heading = (picked ? (pickIdx >= 0 ? $"[#{pickIdx + 1}] " : "[#1] ") : "") + name + (!Available(option) ? L(" · 선택 불가"," · Unavailable") : "");
             var facts = new List<string>();
             if (screen == "shop" && option.ContainsKey("cost"))
                 facts.Add(Str(option,"cost") + " G" + (Equals(option.GetValueOrDefault("onSale"),true) ? L(" · 할인"," · Sale") : ""));

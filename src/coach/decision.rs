@@ -443,6 +443,14 @@ pub fn semantic(frame: &Value) -> Value {
             .map(|i| only(i, ITEM_FIELDS))
             .collect();
     }
+    if let Some(sel) = frame["selectedCards"].as_array() {
+        if !sel.is_empty() {
+            out["selectedCards"] = sel
+                .iter()
+                .map(|i| only(i, ITEM_FIELDS))
+                .collect();
+        }
+    }
     if frame["dominion"].is_object() {
         out["dominion"] = only(&frame["dominion"], &["id", "name", "description"]);
     }

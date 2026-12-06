@@ -127,6 +127,13 @@ impl Client {
         let choice = (!coop_combat)
             .then(|| advice.and_then(|a| a.choice.as_deref()))
             .flatten();
+        let choices: Vec<&str> = if coop_combat || crate::coach::in_combat(frame) {
+            Vec::new()
+        } else {
+            advice
+                .map(|a| a.choices.iter().map(String::as_str).collect())
+                .unwrap_or_default()
+        };
         let target = (!coop_combat)
             .then(|| advice.and_then(Advice::combat_target))
             .flatten();
@@ -148,7 +155,7 @@ impl Client {
             "protocol": 2, "client": self.id, "session": frame["session"],
             "screen": frame["screen"], "revision": frame["hudRevision"], "request": frame["hudRequest"]["number"],
             "status": status, "hidden": hidden,
-            "choice": choice, "target": target, "focusTarget": focus_target,
+            "choice": choice, "choices": choices, "target": target, "focusTarget": focus_target,
             "selectedRoute": (frame["screen"] == "map").then_some(selected_route).flatten(),
             "aiAvailable": !coop_combat && ai_available,
             "rlEnabled": settings.rl_enabled,
@@ -440,5 +447,71 @@ mod tests {
         assert!(coop_wire["presentation"].is_null());
         assert_eq!(coop_wire["combatTactics"]["alliesTotal"], 1);
         assert_eq!(coop_wire["combatTactics"]["alliesActing"], 1);
+    }
+
+    #[test]
+    fn multi_select_hud_emits_choices_only_outside_combat() {
+        let client = Client::new();
+        let settings = Settings::default();
+        let advice = Advice {
+            title: "카드 선택".into(),
+            detail: "RL 추천 (2장): 타격 + 수비".into(),
+            choice: Some("selection:0:STRIKE".into()),
+            choices: vec!["selection:0:STRIKE".into(), "selection:2:DEFEND".into()],
+            insights: vec![
+                crate::coach::OptionInsight {
+                    key: "selection:0:STRIKE".into(),
+                    name: "타격".into(),
+                    rl_prob: Some(65.0),
+                    ..Default::default()
+                },
+                crate::coach::OptionInsight {
+                    key: "selection:1:BASH".into(),
+                    name: "강타".into(),
+                    rl_prob: Some(5.0),
+                    ..Default::default()
+                },
+                crate::coach::OptionInsight {
+                    key: "selection:2:DEFEND".into(),
+                    name: "수비".into(),
+                    rl_prob: Some(30.0),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        // 1. Non-combat multi-select: exposes both choices and marks both options selected.
+        let noncombat = json!({
+            "screen": "selection",
+            "session": "s",
+            "hudProtocol": 2,
+            "hudOwner": "mod",
+            "hudRevision": 10,
+            "options": [
+                {"key": "selection:0:STRIKE", "name": "타격", "enabled": true},
+                {"key": "selection:1:BASH", "name": "강타", "enabled": true},
+                {"key": "selection:2:DEFEND", "name": "수비", "enabled": true}
+            ]
+        });
+        let wire = client.reply(&noncombat, &settings, &LiveState::Idle, Some(&advice), false);
+        assert_eq!(wire["choices"], json!(["selection:0:STRIKE", "selection:2:DEFEND"]));
+        assert_eq!(wire["presentation"]["tab"], "2장 추천");
+        assert_eq!(wire["presentation"]["title"], "타격 + 수비");
+        let opts = wire["presentation"]["options"].as_array().unwrap();
+        assert_eq!(opts[0]["selected"], true);
+        assert_eq!(opts[1]["selected"], false);
+        assert_eq!(opts[2]["selected"], true);
+
+        // 2. In-combat selection MUST strip `choices` and only mark the single primary choice.
+        let mut in_combat = noncombat.clone();
+        in_combat["inCombat"] = json!(true);
+        let combat_wire =
+            client.reply(&in_combat, &settings, &LiveState::Idle, Some(&advice), false);
+        assert_eq!(combat_wire["choices"], json!([]));
+        let combat_opts = combat_wire["presentation"]["options"].as_array().unwrap();
+        assert_eq!(combat_opts[0]["selected"], true);
+        assert_eq!(combat_opts[1]["selected"], false);
+        assert_eq!(combat_opts[2]["selected"], false);
     }
 }

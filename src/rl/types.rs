@@ -94,6 +94,10 @@ pub struct RlRecommendation {
     /// Selected Spirepilot option key (if supported and actionable).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub choice: Option<String>,
+    /// Ordered list of all selected Spirepilot option keys on non-combat multi-select screens
+    /// (`maxSelect > 1`). Always empty on combat / in-combat / single-select screens.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
     /// Selected combat target ID (if the chosen action targets a creature).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
@@ -130,6 +134,7 @@ impl RlRecommendation {
                 reason: reason.clone(),
             },
             choice: None,
+            choices: Vec::new(),
             target: None,
             win_rate: None,
             pv: Vec::new(),

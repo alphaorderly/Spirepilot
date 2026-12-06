@@ -1336,7 +1336,23 @@ fn translate_selection(
         .and_then(Value::as_bool)
         .unwrap_or(skip_key.is_some() || min_select <= 0);
 
+    // For non-combat multi-card selections, replay already-selected cards via `picked_indices`
+    // placed after the selectable cards so selectable `card["index"]` stays 1-to-1 with `option_keys`.
+    let mut picked_indices: Vec<usize> = Vec::new();
+    if !in_combat && !cards.is_empty() {
+        for sel in items(frame, "selectedCards") {
+            let idx = cards.len();
+            let mut card = translate_card(sel, None);
+            card["index"] = json!(idx);
+            cards.push(card);
+            picked_indices.push(idx);
+        }
+    }
+
     env.insert("cards".into(), Value::Array(cards));
+    if !in_combat && (max_select > 1 || !picked_indices.is_empty()) {
+        env.insert("picked_indices".into(), json!(picked_indices));
+    }
     if let Some(pk) = prompt_key {
         env.insert("prompt_key".into(), json!(pk));
     }
@@ -1571,6 +1587,7 @@ fn resolve_screen_option(opt: &Value, map: &KeyMap) -> Option<(String, String)> 
 fn fingerprint_recommendation(
     brain: &str,
     choice: Option<&str>,
+    choices: &[String],
     target: Option<&str>,
     pv: &[RlStep],
 ) -> String {
@@ -1578,6 +1595,10 @@ fn fingerprint_recommendation(
     h.update(brain.as_bytes());
     h.update(b"|");
     if let Some(c) = choice {
+        h.update(c.as_bytes());
+    }
+    for c in choices {
+        h.update(b",");
         h.update(c.as_bytes());
     }
     h.update(b"|");
@@ -1591,6 +1612,67 @@ fn fingerprint_recommendation(
         h.update(step.target.as_bytes());
     }
     format!("{:x}", h.finalize())[..16].to_owned()
+}
+
+/// Extract the chosen card index from a `card_select` RL reply when `best` picks a card
+/// (returns `None` when the advisor chooses `skip` / `confirm` / `leave`).
+pub fn extract_chosen_card_index(advice: &Value) -> Option<usize> {
+    let best = advice.get("best").filter(|v| v.is_object())?;
+    if matches!(s(best, "action"), "skip" | "leave" | "confirm") {
+        return None;
+    }
+    let raw_idx = best.get("index").and_then(Value::as_u64).or_else(|| {
+        best.get("indices")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+            .and_then(Value::as_u64)
+    })?;
+    usize::try_from(raw_idx).ok()
+}
+
+/// Extract the probability reported for `card_index` in an RL `card_select` reply.
+pub fn extract_card_prob(advice: &Value, card_index: usize) -> f64 {
+    items(advice, "options")
+        .iter()
+        .find(|o| {
+            !matches!(s(o, "action"), "skip" | "leave" | "confirm")
+                && o.get("index").and_then(Value::as_u64) == Some(card_index as u64)
+        })
+        .and_then(|o| o.get("prob").or_else(|| o.get("visit_share")).and_then(Value::as_f64))
+        .unwrap_or(0.0)
+}
+
+/// Attach a multi-pick list to a non-combat `RlRecommendation` and refresh its fingerprint.
+pub fn with_multi_choices(
+    mut rec: RlRecommendation,
+    choices: Vec<String>,
+    extra_candidates: Vec<(String, String, f64)>,
+) -> RlRecommendation {
+    if choices.len() > 1 {
+        rec.choice = choices.first().cloned().or(rec.choice);
+        rec.choices = choices;
+        for (key, label, prob) in extra_candidates {
+            if !rec.candidates.iter().any(|c| c.key == key) {
+                rec.candidates.push(RlCandidate {
+                    key,
+                    label,
+                    target: None,
+                    prob,
+                    win_rate: None,
+                    delta_wr: None,
+                    is_best: false,
+                });
+            }
+        }
+        rec.fingerprint = fingerprint_recommendation(
+            &rec.brain,
+            rec.choice.as_deref(),
+            &rec.choices,
+            rec.target.as_deref(),
+            &rec.pv,
+        );
+    }
+    rec
 }
 
 /// Convert a raw `sts2-advisor` JSON `advice` reply back into Spirepilot's `RlRecommendation`.
@@ -1725,11 +1807,13 @@ pub fn parse_advice(
         });
     }
 
-    let fingerprint = fingerprint_recommendation(&brain, choice.as_deref(), target.as_deref(), &pv);
+    let fingerprint =
+        fingerprint_recommendation(&brain, choice.as_deref(), &[], target.as_deref(), &pv);
     Ok(RlRecommendation {
         brain,
         coverage: RlCoverage::Exact,
         choice,
+        choices: Vec::new(),
         target,
         win_rate,
         pv,
