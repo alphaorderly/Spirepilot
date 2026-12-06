@@ -49,18 +49,18 @@ internal sealed class CombatPartyBar : IDisposable {
         }
     }
 
-    // 2-tier compact multiplayer party card:
-    // Row 1: [Avatar + Official CheckMark] PlayerName [EnergyIcon E/Max] [StarIcon S] [Deck/Hand Button]
-    // Row 2: [High-Contrast STS2 HP Bar (w/ Block Shield & Incoming Preview)] [Powers]
+    // Compact sculpted horizontal hexagonal STS2 co-op medallion:
+    // Row 1: [Avatar + CheckMark] PlayerName [Energy] [Star] [Deck/Hand Pill]
+    // Row 2: [Official STS2 HP Bar] [Powers]
     private sealed class AllyRow {
-        private static readonly StyleBoxFlat NormalRow = HudStyle.Chip(new Color("#14232ce0"), HudStyle.StsBorder, 8, 5, 6, 1);
-        private static readonly StyleBoxFlat ReadyRow = HudStyle.Chip(new Color("#132828e6"), HudStyle.Positive.Darkened(.15f), 8, 5, 6, 1);
-        private static readonly StyleBoxFlat HighlightRow = HudStyle.Chip(new Color("#223947f2"), HudStyle.Gold.Lightened(.15f), 8, 5, 6, 1);
-        private static readonly StyleBoxFlat SelectedRow = HudStyle.Chip(new Color("#263d4bf8"), HudStyle.Gold, 8, 5, 6, 2);
+        private static readonly StyleBox NormalRow = HudSkins.PartyPlaque(false, false, false, 16, 11);
+        private static readonly StyleBox ReadyRow = HudSkins.PartyPlaque(false, false, true, 16, 11);
+        private static readonly StyleBox HighlightRow = HudSkins.PartyPlaque(false, true, false, 16, 11);
+        private static readonly StyleBox SelectedRow = HudSkins.PartyPlaque(true, false, false, 16, 11);
 
-        private static readonly StyleBoxFlat BtnNormal = HudStyle.Chip(HudStyle.StsTealDeep, HudStyle.StsRim, 7, 2, 5, 1);
-        private static readonly StyleBoxFlat BtnHover = HudStyle.Chip(new Color("#223a47ee"), HudStyle.Gold, 7, 2, 5, 1);
-        private static readonly StyleBoxFlat BtnOpen = HudStyle.Chip(HudStyle.Warm, HudStyle.Gold, 7, 2, 5, 1);
+        private static readonly StyleBox BtnNormal = HudSkins.OctaChip(new Color("#0d1a22cc"), 7, 2);
+        private static readonly StyleBox BtnHover = HudSkins.OctaChip(new Color("#293f4cee"), 7, 2);
+        private static readonly StyleBox BtnOpen = HudSkins.OctaChip(new Color("#4a3619f2"), 7, 2);
 
         public readonly PanelContainer Panel = new() { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, MouseFilter = Control.MouseFilterEnum.Stop };
         public readonly TextureRect Portrait = new() {
@@ -72,19 +72,19 @@ internal sealed class CombatPartyBar : IDisposable {
         public readonly TextureRect ReadyBadge = HudIcons.MakeIcon(HudIcons.CheckMark, 13);
         public readonly Label Name = HudStyle.OutlinedLabel(true, 2);
         public readonly HBoxContainer EnergyWrap = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
-        public readonly TextureRect EnergyIcon = HudIcons.MakeIcon(HudIcons.Energy(), 16);
+        public readonly TextureRect EnergyIcon = HudIcons.MakeIcon(HudIcons.Energy(), 15);
         public readonly Label Energy = HudStyle.OutlinedLabel(true, 2);
         public readonly HBoxContainer StarWrap = new() { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false };
-        public readonly TextureRect StarIcon = HudIcons.MakeIcon(HudIcons.Star, 15);
+        public readonly TextureRect StarIcon = HudIcons.MakeIcon(HudIcons.Star, 14);
         public readonly Label Stars = HudStyle.OutlinedLabel(true, 2);
         public readonly Button InspectBtn = new() {
             FocusMode = Control.FocusModeEnum.None,
             SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
-            CustomMinimumSize = new Vector2(64, 22),
+            CustomMinimumSize = new Vector2(54, 20),
             MouseDefaultCursorShape = Control.CursorShape.PointingHand
         };
 
-        public readonly PartyHpBar HpBar = new(148f, 20f, 12);
+        public readonly PartyHpBar HpBar = new(126f, 16f, 12);
         public readonly HBoxContainer Powers = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
         public readonly Label MorePowers = HudStyle.OutlinedLabel(true, 2);
         public readonly List<PowerCell> PowerPool = new();
@@ -128,7 +128,7 @@ internal sealed class CombatPartyBar : IDisposable {
             topRow.AddChild(avatar);
 
             Name.Text = name;
-            Name.CustomMinimumSize = new Vector2(96, 0);
+            Name.CustomMinimumSize = new Vector2(72, 0);
             Name.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
             Name.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
             Name.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
@@ -204,14 +204,14 @@ internal sealed class CombatPartyBar : IDisposable {
         }
     }
 
-    private static readonly StyleBoxFlat PowerCellBuff = HudStyle.Chip(HudStyle.StsTealDeep, HudStyle.Positive, 2, 2, 4, 1);
-    private static readonly StyleBoxFlat PowerCellDebuff = HudStyle.Chip(HudStyle.StsTealDeep, HudStyle.Danger, 2, 2, 4, 1);
-    private static readonly StyleBoxFlat PowerCellNeutral = HudStyle.Chip(HudStyle.StsTealDeep, HudStyle.StsRim, 2, 2, 4, 1);
+    private static readonly StyleBox PowerCellBuff = HudSkins.OctaChip(new Color("#17332ae6"), 2, 2);
+    private static readonly StyleBox PowerCellDebuff = HudSkins.OctaChip(new Color("#3b1a1de6"), 2, 2);
+    private static readonly StyleBox PowerCellNeutral = HudSkins.OctaChip(new Color("#14232ce6"), 2, 2);
 
     private readonly InfoHoverTooltip tooltip;
     private readonly DeckInspectorModal inspector;
-    private readonly PanelContainer rosterPanel = new() { MouseFilter = Control.MouseFilterEnum.Stop, Visible = false };
-    private readonly VBoxContainer rosterList = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
+    private readonly PanelContainer rosterPanel = new() { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false };
+    private readonly HBoxContainer rosterList = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
     private readonly Dictionary<ulong, AllyRow> rows = new();
     private readonly Dictionary<ulong, InspectorPlayerSnapshot> latestAllies = new();
     private NCreature? reticleOwner;
@@ -229,8 +229,10 @@ internal sealed class CombatPartyBar : IDisposable {
         inspector = deckInspector;
         inspector.OpenStateChanged += SyncSelectionStyles;
 
-        rosterPanel.AddThemeStyleboxOverride("panel", HudStyle.StsCard(new Color("#101b22dc"), HudStyle.StsRim.Darkened(.12f), 6, 6, 8, 1));
-        rosterList.AddThemeConstantOverride("separation", 5);
+        // Frameless container so sculpted hexagonal STS2 plaques float organically beneath the compacted top bar
+        rosterPanel.AddThemeStyleboxOverride("panel", new StyleBoxEmpty());
+        rosterList.AddThemeConstantOverride("separation", 6);
+        rosterList.Alignment = BoxContainer.AlignmentMode.Center;
         rosterPanel.AddChild(rosterList);
         ownerRoot.AddChild(rosterPanel);
         SetFontSize(fontSize);
@@ -275,7 +277,7 @@ internal sealed class CombatPartyBar : IDisposable {
             return;
         }
 
-        const int maxRowPowers = 5;
+        const int maxRowPowers = 3;
         var sel = inspector.SelectedId;
         foreach (var ally in allies) {
             if (ally.IsSelf) continue;
@@ -345,13 +347,16 @@ internal sealed class CombatPartyBar : IDisposable {
         RefreshHighlight();
     }
 
-    public static InspectorPlayerSnapshot[] BuildPreviewAllies(Player me, PlayerCombatState pcs, int count, bool ko, int incomingAoeDamage = 0) {
+    public static InspectorPlayerSnapshot[] BuildPreviewAllies(Player me, PlayerCombatState? pcs, int count, bool ko, int incomingAoeDamage = 0) {
         if (count <= 0) return Array.Empty<InspectorPlayerSnapshot>();
         var charPool = ModelDb.AllCharacters.Where(c => c != me.Character).ToList();
         if (charPool.Count == 0) charPool.Add(me.Character);
 
-        var cardPool = pcs.Hand.Cards.Concat(pcs.DrawPile.Cards).Concat(pcs.DiscardPile.Cards).Concat(me.Deck.Cards).ToList();
+        var cardPool = pcs != null
+            ? pcs.Hand.Cards.Concat(pcs.DrawPile.Cards).Concat(pcs.DiscardPile.Cards).Concat(me.Deck.Cards).ToList()
+            : me.Deck.Cards.ToList();
         var deckSrc = me.Deck.Cards.Count > 0 ? me.Deck.Cards.ToList() : cardPool;
+        bool hasCombat = pcs != null;
 
         var relicPoolSrc = new List<InspectorRelicSnapshot>();
         foreach (var r in me.Relics) relicPoolSrc.Add(InspectorPlayerSnapshot.SnapshotRelic(r));
@@ -437,25 +442,25 @@ internal sealed class CombatPartyBar : IDisposable {
             try { icon = ch.IconTexture; chId = ch.Id.Entry; } catch (Exception) { }
             string chName = RunReader.Text(() => ch.Title.GetFormattedText(), $"Ally {i + 1}");
             if (i == 0) {
-                var pw = buffs.Take(2).Concat(debuffs.Take(1)).ToArray();
+                var pw = hasCombat ? buffs.Take(2).Concat(debuffs.Take(1)).ToArray() : Array.Empty<InspectorPowerSnapshot>();
                 snaps.Add(new InspectorPlayerSnapshot(90001UL, false, null, ko ? $"아군1·{chName}" : $"Ally1·{chName}", chId, chName, icon, false,
-                    58, 70, 12, true, 2, 3, false, 0, pw, SliceCards(cardPool, 0, 5),
+                    58, 70, hasCombat ? 12 : 0, hasCombat, 2, 3, false, 0, pw, hasCombat ? SliceCards(cardPool, 0, 5) : Array.Empty<CardModel>(),
                     SliceRelics(0, 6), SlicePotions(0, 2), 3,
                     SliceCards(deckSrc, 0, Math.Max(10, Math.Min(16, deckSrc.Count))),
-                    SliceCards(deckSrc, 0, 7), SliceCards(deckSrc, 4, 4), Array.Empty<CardModel>(), me.Deck, incomingAoeDamage));
+                    hasCombat ? SliceCards(deckSrc, 0, 7) : Array.Empty<CardModel>(), hasCombat ? SliceCards(deckSrc, 4, 4) : Array.Empty<CardModel>(), Array.Empty<CardModel>(), me.Deck, hasCombat ? incomingAoeDamage : 0));
             } else if (i == 1) {
-                var pw = buffs.Skip(1).Take(1).Concat(debuffs.Take(2)).ToArray();
-                snaps.Add(new InspectorPlayerSnapshot(90002UL, false, null, ko ? $"아군2·{chName}" : $"Ally2·{chName}", chId, chName, icon, true,
-                    22, 75, 0, true, 0, 3, true, 3, pw, SliceCards(cardPool, 2, 6),
+                var pw = hasCombat ? buffs.Skip(1).Take(1).Concat(debuffs.Take(2)).ToArray() : Array.Empty<InspectorPowerSnapshot>();
+                snaps.Add(new InspectorPlayerSnapshot(90002UL, false, null, ko ? $"아군2·{chName}" : $"Ally2·{chName}", chId, chName, icon, hasCombat,
+                    22, 75, 0, hasCombat, 0, 3, hasCombat, 3, pw, hasCombat ? SliceCards(cardPool, 2, 6) : Array.Empty<CardModel>(),
                     SliceRelics(2, 4), SlicePotions(1, 1), 3,
                     SliceCards(deckSrc, 3, Math.Max(8, Math.Min(14, deckSrc.Count))),
-                    SliceCards(deckSrc, 2, 4), SliceCards(deckSrc, 6, 6), SliceCards(deckSrc, 0, 1), me.Deck, incomingAoeDamage));
+                    hasCombat ? SliceCards(deckSrc, 2, 4) : Array.Empty<CardModel>(), hasCombat ? SliceCards(deckSrc, 6, 6) : Array.Empty<CardModel>(), hasCombat ? SliceCards(deckSrc, 0, 1) : Array.Empty<CardModel>(), me.Deck, hasCombat ? incomingAoeDamage : 0));
             } else {
                 snaps.Add(new InspectorPlayerSnapshot(90003UL, false, null, ko ? $"아군3·{chName}" : $"Ally3·{chName}", chId, chName, icon, false,
-                    76, 80, 24, true, 4, 3, false, 0, Array.Empty<InspectorPowerSnapshot>(), SliceCards(cardPool, 4, 4),
+                    76, 80, hasCombat ? 24 : 0, hasCombat, 4, 3, false, 0, Array.Empty<InspectorPowerSnapshot>(), hasCombat ? SliceCards(cardPool, 4, 4) : Array.Empty<CardModel>(),
                     SliceRelics(4, 5), SlicePotions(0, 3), 3,
                     SliceCards(deckSrc, 1, Math.Max(12, Math.Min(18, deckSrc.Count))),
-                    SliceCards(deckSrc, 1, 9), SliceCards(deckSrc, 5, 2), Array.Empty<CardModel>(), me.Deck, incomingAoeDamage));
+                    hasCombat ? SliceCards(deckSrc, 1, 9) : Array.Empty<CardModel>(), hasCombat ? SliceCards(deckSrc, 5, 2) : Array.Empty<CardModel>(), Array.Empty<CardModel>(), me.Deck, hasCombat ? incomingAoeDamage : 0));
             }
         }
         return snaps.ToArray();
@@ -527,12 +532,18 @@ internal sealed class CombatPartyBar : IDisposable {
         if (!GodotObject.IsInstanceValid(rosterPanel) || !rosterPanel.Visible || rows.Count == 0) return;
 
         float maxWidth = Math.Max(260f, rightX - leftX);
-        float upperWidth = Math.Min(540f, maxWidth);
-        float lowerWidth = Math.Min(400f, upperWidth);
-        float desiredWidth = Math.Clamp(maxWidth * 0.64f, lowerWidth, upperWidth);
-        rosterPanel.Size = new Vector2(desiredWidth, 0);
+        float perCard = rows.Count switch {
+            1 => Math.Clamp(maxWidth * 0.46f, 270f, 350f),
+            2 => Math.Clamp((maxWidth - 6f) * 0.49f, 250f, 326f),
+            _ => Math.Clamp((maxWidth - 12f) / 3f, 232f, 310f)
+        };
+        foreach (var ui in rows.Values)
+            ui.Panel.CustomMinimumSize = new Vector2(perCard, 0);
+
+        float targetWidth = Math.Min(maxWidth, perCard * rows.Count + Math.Max(0, rows.Count - 1) * 6f);
+        rosterPanel.Size = new Vector2(targetWidth, 0);
         var minSize = rosterPanel.GetCombinedMinimumSize();
-        float width = Math.Min(maxWidth, Math.Max(desiredWidth, minSize.X));
+        float width = Math.Min(maxWidth, Math.Max(targetWidth, minSize.X));
         rosterPanel.Size = new Vector2(width, minSize.Y);
 
         float centerX = (leftX + rightX) * 0.5f;

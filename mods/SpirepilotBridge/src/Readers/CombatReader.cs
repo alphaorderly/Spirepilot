@@ -333,31 +333,6 @@ internal static class CombatReader {
                                 }
                                 if (apcs.Arrows.Count > 0) ally["availableArrows"] = apcs.AvailableArrowCount;
                             } catch (Exception) { }
-                            ally["hand"] = apcs.Hand.Cards.Select(card => {
-                                var hc = new Fields {
-                                    ["id"] = card.Id.Entry,
-                                    ["name"] = card.Title,
-                                    ["cardType"] = card.Type.ToString(),
-                                    ["cost"] = card.EnergyCost.CostsX ? -2 : card.EnergyCost.GetWithModifiers(CostModifiers.All),
-                                    ["target"] = card.TargetType.ToString()
-                                };
-                                if (card.EnergyCost.CostsX) hc["costX"] = true;
-                                try {
-                                    if (card.DynamicVars.TryGetValue("Damage", out var dv)) {
-                                        int v = (int)dv.PreviewValue;
-                                        hc["damage"] = v > 0 ? v : (int)dv.EnchantedValue;
-                                    }
-                                    if (card.DynamicVars.TryGetValue("Block", out var bv)) {
-                                        int v = (int)bv.PreviewValue;
-                                        hc["block"] = v > 0 ? v : (int)bv.EnchantedValue;
-                                    }
-                                    if (card.DynamicVars.TryGetValue("Repeat", out var rv) && (int)rv.EnchantedValue > 1)
-                                        hc["hits"] = (int)rv.EnchantedValue;
-                                    else if (card.DynamicVars.TryGetValue("HitCount", out var hv) && (int)hv.EnchantedValue > 1)
-                                        hc["hits"] = (int)hv.EnchantedValue;
-                                } catch (Exception) { }
-                                return hc;
-                            }).ToArray();
                         }
                     }
                     try { ally["ready"] = manager.IsPlayerReadyToEndTurn(ap); } catch (Exception) { }

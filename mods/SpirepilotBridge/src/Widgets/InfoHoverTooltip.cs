@@ -29,7 +29,7 @@ internal sealed class InfoHoverTooltip : IDisposable {
 
     public InfoHoverTooltip(Control hudRoot) {
         root = hudRoot;
-        box.AddThemeStyleboxOverride("panel", HudStyle.StsCard(HudStyle.StsTealDeep, HudStyle.Gold.Darkened(.12f), 12, 10, 8, 2));
+        box.AddThemeStyleboxOverride("panel", HudSkins.Tooltip(20, 16));
 
         var col = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
         col.AddThemeConstantOverride("separation", 6);
@@ -80,7 +80,12 @@ internal sealed class InfoHoverTooltip : IDisposable {
         }
 
         if (lastBorderAccent != accent) {
-            box.AddThemeStyleboxOverride("panel", HudStyle.StsCard(HudStyle.StsTealDeep, accent, 12, 10, 8, 2));
+            bool danger = accent.R > 0.78f && accent.G < 0.60f;
+            bool gold = accent.R > 0.78f && accent.G > 0.60f;
+            box.AddThemeStyleboxOverride("panel",
+                danger ? HudSkins.PanelDanger(20, 16, 0.98f)
+                : gold ? HudSkins.PanelGold(20, 16, 0.98f)
+                : HudSkins.Tooltip(20, 16));
             lastBorderAccent = accent;
         }
         iconRect.Visible = HudIcons.SetTexture(iconRect, icon);

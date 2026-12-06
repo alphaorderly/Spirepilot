@@ -69,7 +69,6 @@ internal sealed class HudBriefing {
     public string TargetReason { get; set; } = "";
     public HudCardGuide[] CardGuides { get; set; } = Array.Empty<HudCardGuide>();
     public string[] Contingencies { get; set; } = Array.Empty<string>();
-    public string CoopNote { get; set; } = "";
     public HudStep[] OpeningSteps { get; set; } = Array.Empty<HudStep>();
     public int OpeningNext { get; set; }
     public bool OpeningStale { get; set; }
@@ -237,7 +236,6 @@ internal sealed class HudReply {
                     b.PriorityTarget ??= "";
                     b.PriorityTargetName ??= "";
                     b.TargetReason ??= "";
-                    b.CoopNote ??= "";
                     b.CardGuides ??= Array.Empty<HudCardGuide>();
                     b.Contingencies ??= Array.Empty<string>();
                     b.OpeningSteps ??= Array.Empty<HudStep>();

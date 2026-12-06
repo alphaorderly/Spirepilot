@@ -381,7 +381,7 @@ fn manual_explain_rl_never_overrides_rl_decision_and_cancel_preserves_rl() {
 }
 
 #[test]
-fn coop_combat_reports_rl_unsupported_and_summarizes_incoming_damage() {
+fn coop_combat_disables_all_ai_and_keeps_hud_vitals_summary() {
     let frame = coop_combat_frame();
     let summary = summarize_combat(&frame);
     assert_eq!(summary.incoming_damage, 11);
@@ -392,16 +392,19 @@ fn coop_combat_reports_rl_unsupported_and_summarizes_incoming_damage() {
 
     let dir = tempfile::tempdir().unwrap();
     let mut coach = Coach::open(dir.path().to_owned());
-    coach.set_offline(true);
+    enable_test_ai(&mut coach, true);
     coach.update(&frame);
-    let done = wait_until(&mut coach, Duration::from_secs(5), |c| !c.rl_pending);
-    assert!(done);
-    assert!(!coach.rl_supported(), "co-op multiplayer must mark RL as unsupported");
-    assert_eq!(
-        coach.live_state,
-        LiveState::Idle,
-        "unsupported screen must still wait for manual AI button press"
-    );
+    assert!(!coach.rl_pending(), "co-op combat must not dispatch RL");
+    assert!(!coach.auto_ai_pending(), "co-op combat must not schedule auto AI");
+    assert!(!coach.explain_pending, "co-op combat must not dispatch AI");
+    assert!(coach.advice.is_none(), "co-op combat must not produce AI/RL advice");
+    assert_eq!(coach.live_state, LiveState::Idle);
+
+    // Manual Ask AI / hotkey must also be a no-op during multiplayer combat.
+    coach.request_explain();
+    assert!(!coach.explain_pending);
+    assert_eq!(coach.live_state, LiveState::Idle);
+    assert!(coach.advice.is_none());
 }
 
 #[test]
@@ -572,7 +575,7 @@ fn coop_auto_ai_guards_combat_in_combat_selection_trivial_screens_and_caches_fal
     assert!(!coach.explain_pending);
     assert_eq!(coach.live_state, LiveState::Idle);
 
-    // 2. Co-op in-combat card selection (inCombat == true) must NEVER auto-trigger AI or Codex.
+    // 2. Co-op in-combat card selection (inCombat == true) must NEVER auto-trigger or allow manual AI or Codex.
     let in_combat_sel = json!({
         "protocol": 1,
         "session": "coop-run",
@@ -588,6 +591,9 @@ fn coop_auto_ai_guards_combat_in_combat_selection_trivial_screens_and_caches_fal
     coach.update(&in_combat_sel);
     assert!(!coach.auto_ai_pending());
     assert!(!coach.stats_pending);
+    assert_eq!(coach.live_state, LiveState::Idle);
+    coach.request_explain();
+    assert!(!coach.explain_pending);
     assert_eq!(coach.live_state, LiveState::Idle);
 
     // 3. Co-op mid-pick (selectedCount > 0) and trivial 1-option screen must NEVER auto-trigger AI.
@@ -719,6 +725,101 @@ fn coop_map_ally_and_vote_changes_do_not_retrigger_or_wipe_advice() {
         json!(["SILENT"]),
         "latest votes must still be stored for manual re-ask"
     );
+}
+
+#[test]
+fn coop_noncombat_preserves_ally_decks_relics_potions_strips_pii_and_builds_coop_guidance() {
+    let mut frame = coop_reward_frame(42);
+    frame["allies"][1] = json!({
+        "id": "76561198000000002",
+        "name": "FriendPlayer",
+        "character": "SILENT",
+        "isSelf": false,
+        "hp": 52,
+        "maxHp": 70,
+        "gold": 90,
+        "maxEnergy": 3,
+        "deck": [
+            {
+                "id": "DEADLY_POISON",
+                "name": "Deadly Poison",
+                "cardType": "Skill",
+                "rarity": "Common",
+                "cost": 1,
+                "upgrade": 1,
+                "count": 2,
+                "description": "Apply [gold]7[/gold] Poison."
+            },
+            {
+                "id": "STRIKE_SILENT",
+                "name": "Strike",
+                "cardType": "Attack",
+                "rarity": "Basic",
+                "cost": 1,
+                "upgrade": 0,
+                "count": 4
+            }
+        ],
+        "relics": [
+            {
+                "id": "RING_OF_THE_SNAKE",
+                "name": "Ring of the Snake",
+                "description": "At the start of each combat, draw [blue]2[/blue] additional cards."
+            }
+        ],
+        "potions": [
+            {
+                "id": "POISON_POTION",
+                "name": "Poison Potion",
+                "description": "Apply 6 Poison.",
+                "target": "AnyEnemy"
+            }
+        ]
+    });
+
+    let sem = decision::semantic(&frame);
+    assert_eq!(sem["allies"][1]["maxEnergy"], 3);
+    assert_eq!(sem["allies"][1]["deck"][0]["id"], "DEADLY_POISON");
+    assert_eq!(sem["allies"][1]["deck"][0]["count"], 2);
+    assert_eq!(sem["allies"][1]["relics"][0]["id"], "RING_OF_THE_SNAKE");
+    assert_eq!(sem["allies"][1]["potions"][0]["id"], "POISON_POTION");
+
+    let safe = decision::remote_input(&sem);
+    assert!(safe["allies"][1].get("id").is_none(), "NetId must be stripped before LLM call");
+    assert!(safe["allies"][1].get("name").is_none(), "player username must be stripped before LLM call");
+    assert_eq!(safe["allies"][1]["character"], "SILENT");
+    assert_eq!(safe["allies"][1]["deck"][0]["description"], "Apply 7 Poison.");
+    assert_eq!(
+        safe["allies"][1]["relics"][0]["description"],
+        "At the start of each combat, draw 2 additional cards."
+    );
+    assert_eq!(safe["allies"][1]["potions"][0]["description"], "Apply 6 Poison.");
+
+    // Adding a card to an ally's deck must not alter decision_identity on non-combat screens.
+    let mut updated = frame.clone();
+    updated["allies"][1]["deck"].as_array_mut().unwrap().push(json!({
+        "id": "CATALYST",
+        "name": "Catalyst",
+        "cardType": "Skill",
+        "rarity": "Uncommon",
+        "cost": 1,
+        "upgrade": 0,
+        "count": 1,
+        "description": "Double an enemy's Poison."
+    }));
+    assert_eq!(
+        decision::decision_identity(&sem),
+        decision::decision_identity(&decision::semantic(&updated))
+    );
+
+    let reward_guidance = remote::coop_noncombat_guidance(2, "reward");
+    assert!(reward_guidance.contains("game.allies"));
+    assert!(reward_guidance.contains("publicData"));
+    assert!(reward_guidance.contains("cross-player synergies"));
+
+    let map_guidance = remote::coop_noncombat_guidance(3, "map");
+    assert!(map_guidance.contains("3-player co-op"));
+    assert!(map_guidance.contains("votes"));
 }
 
 #[test]

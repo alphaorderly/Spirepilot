@@ -62,7 +62,7 @@ internal sealed partial class CombatDockView : IDisposable {
 
     private sealed class StepRow {
         private static readonly StyleBoxFlat NormalStyle = new() { BgColor = Colors.Transparent, ContentMarginLeft = 3, ContentMarginRight = 3, ContentMarginTop = 1, ContentMarginBottom = 1 };
-        private static readonly StyleBoxFlat HoverStyle = HudStyle.Chip(new Color("#213844b8"), HudStyle.Gold.Darkened(.25f), 3, 1, 4, 1);
+        private static readonly StyleBox HoverStyle = HudSkins.OctaChip(new Color("#223a48cc"), 4, 2);
 
         public readonly PanelContainer Box = new() { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, MouseFilter = Control.MouseFilterEnum.Stop };
         public readonly TextureRect Marker = HudIcons.MakeIcon(null, 13);
@@ -99,9 +99,9 @@ internal sealed partial class CombatDockView : IDisposable {
         }
     }
 
-    private static readonly StyleBoxFlat FocusNormal = HudStyle.Chip(HudStyle.StsTealDeep, HudStyle.StsBorder, 6, 2, 5, 1);
-    private static readonly StyleBoxFlat FocusHover = HudStyle.Chip(new Color("#213844ee"), HudStyle.Gold.Darkened(.15f), 6, 2, 5, 1);
-    private static readonly StyleBoxFlat FocusActive = HudStyle.Chip(HudStyle.Warm, HudStyle.Gold, 6, 2, 5, 1);
+    private static readonly StyleBox FocusNormal = HudSkins.ButtonNormal(7, 3);
+    private static readonly StyleBox FocusHover = HudSkins.ButtonHover(7, 3);
+    private static readonly StyleBox FocusActive = HudSkins.ButtonActive(7, 3);
 
     private readonly PanelContainer adviceCard = new() { MouseFilter = Control.MouseFilterEnum.Stop };
     private readonly VBoxContainer adviceCol = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
@@ -129,13 +129,10 @@ internal sealed partial class CombatDockView : IDisposable {
     private readonly Label outcomeKillsLabel = HudStyle.OutlinedLabel(true, 2);
     private readonly VBoxContainer planSteps = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
     private readonly List<StepRow> stepPool = new();
-    private static readonly StyleBoxFlat AdviceCardLethal = HudStyle.StsCard(new Color("#2b2416ec"), HudStyle.Gold.Lightened(.18f), 10, 6, 7, 2);
-    private static readonly StyleBoxFlat AdviceCardActive = HudStyle.StsCard(new Color("#1d2b2ae8"), HudStyle.Gold, 10, 6, 7, 2);
-    private static readonly StyleBoxFlat AdviceCardIdle = HudStyle.StsCard(HudStyle.StsTeal, HudStyle.StsBorder, 10, 6, 7, 2);
+    private static readonly StyleBox AdviceCardLethal = HudSkins.PanelGold(19, 15, 0.98f);
+    private static readonly StyleBox AdviceCardActive = HudSkins.PanelGold(19, 15, 0.96f);
+    private static readonly StyleBox AdviceCardIdle = HudSkins.Panel(19, 15, 0.95f);
     private int appliedAdviceCardStyle = -1;
-    private readonly HBoxContainer coopRow = new() { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false };
-    private readonly TextureRect coopIcon = HudIcons.MakeIcon(HudIcons.CoopCrest, 15);
-    private readonly Label coopBanner = HudStyle.OutlinedLabel(false, 2);
     private readonly HBoxContainer safetyRow = new() { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false };
     private readonly TextureRect safetyIcon = HudIcons.MakeIcon(HudIcons.SafetyWarning, 16);
     private readonly Label safetyBanner = HudStyle.OutlinedLabel(false, 2);
@@ -279,21 +276,24 @@ internal sealed partial class CombatDockView : IDisposable {
         relicScroll.AddChild(relicGrid);
         topCluster.AddChild(relicScroll);
 
-        adviceCard.AddThemeStyleboxOverride("panel", HudStyle.StsCard(HudStyle.StsTeal, HudStyle.StsBorder, 10, 7, 7, 2));
-        adviceCol.AddThemeConstantOverride("separation", 4);
+        adviceCard.AddThemeStyleboxOverride("panel", AdviceCardIdle);
+        adviceCol.AddThemeConstantOverride("separation", 7);
         adviceCard.AddChild(adviceCol);
         topCluster.AddChild(adviceCard);
 
-        adviceHeader.AddThemeConstantOverride("separation", 5);
+        adviceHeader.AddThemeConstantOverride("separation", 6);
         adviceTitleIcon.Visible = false;
         adviceHeader.AddChild(adviceTitleIcon);
+        adviceTitle.CustomMinimumSize = new Vector2(84, 22);
         adviceTitle.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-        adviceTitle.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-        adviceTitle.MaxLinesVisible = 2;
+        adviceTitle.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
+        adviceTitle.VerticalAlignment = VerticalAlignment.Center;
+        adviceTitle.ClipText = true;
         adviceTitle.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
-        adviceTitle.AddThemeColorOverride("font_color", HudStyle.Ink);
-        stepBadge.AddThemeColorOverride("font_color", HudStyle.Gold);
-        stepBadge.SizeFlagsVertical = Control.SizeFlags.ShrinkBegin;
+        adviceTitle.AddThemeColorOverride("font_color", HudStyle.StsCream);
+        stepBadge.AddThemeStyleboxOverride("normal", HudSkins.OctaChip(new Color("#3b2a12f0"), 7, 2));
+        stepBadge.AddThemeColorOverride("font_color", HudStyle.Gold.Lightened(.18f));
+        stepBadge.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
         stepBadge.Visible = false;
         adviceHeader.AddChild(adviceTitle);
         adviceHeader.AddChild(stepBadge);
@@ -337,14 +337,6 @@ internal sealed partial class CombatDockView : IDisposable {
 
         planSteps.AddThemeConstantOverride("separation", 2);
         adviceCol.AddChild(planSteps);
-
-        coopRow.AddThemeConstantOverride("separation", 5);
-        coopRow.AddChild(coopIcon);
-        coopBanner.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-        coopBanner.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-        coopBanner.AddThemeColorOverride("font_color", HudStyle.Skill.Lightened(.2f));
-        coopRow.AddChild(coopBanner);
-        extrasBox.AddChild(coopRow);
 
         excludedLabel.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         excludedLabel.AddThemeColorOverride("font_color", HudStyle.Muted);
@@ -433,7 +425,7 @@ internal sealed partial class CombatDockView : IDisposable {
 
         // Right-side details drawer
         Root.AddChild(drawer);
-        drawer.AddThemeStyleboxOverride("panel", HudStyle.StsCard(HudStyle.StsTealDeep, HudStyle.Gold.Darkened(.15f), 12, 10, 8, 2));
+        drawer.AddThemeStyleboxOverride("panel", HudSkins.Panel(20, 16, 0.97f));
         var dCol = new VBoxContainer();
         drawer.AddChild(dCol);
         var dHead = new HBoxContainer();
@@ -476,7 +468,6 @@ internal sealed partial class CombatDockView : IDisposable {
         outcomeBlockLabel.AddThemeFontSizeOverride("font_size", sub);
         outcomeTakenLabel.AddThemeFontSizeOverride("font_size", sub);
         outcomeKillsLabel.AddThemeFontSizeOverride("font_size", sub);
-        coopBanner.AddThemeFontSizeOverride("font_size", sub);
         excludedLabel.AddThemeFontSizeOverride("font_size", micro);
         extrasToggle.AddThemeFontSizeOverride("font_size", micro);
         safetyBanner.AddThemeFontSizeOverride("font_size", sub);
@@ -724,14 +715,12 @@ internal sealed partial class CombatDockView : IDisposable {
             }
         }
 
-        // Layer 2 Co-op Note (multiplayer only) and the cards the simulation left out, folded under one toggle.
-        coopRow.Visible = hasBriefing && !string.IsNullOrWhiteSpace(briefing!.CoopNote);
-        if (coopRow.Visible) HudStyle.SetText(coopBanner, (ko ? "협동 · " : "Co-op · ") + briefing!.CoopNote);
+        // Secondary notes (cards left out of local simulation) fold under one toggle.
         var excluded = tactics?.ExcludedCards ?? Array.Empty<string>();
         excludedLabel.Visible = excluded.Length > 0;
         if (excludedLabel.Visible)
             HudStyle.SetText(excludedLabel, (ko ? "계산 제외: " : "Not simulated: ") + string.Join(", ", excluded));
-        extrasCount = (coopRow.Visible ? 1 : 0) + (excludedLabel.Visible ? 1 : 0);
+        extrasCount = excludedLabel.Visible ? 1 : 0;
         extrasKo = ko;
         extrasToggle.Visible = extrasCount > 0;
         extrasBox.Visible = extrasCount > 0 && savedExtrasOpen;
@@ -775,6 +764,10 @@ internal sealed partial class CombatDockView : IDisposable {
             : "Click to toggle combat AI recommendations only (keeps non-combat recs on)";
         rlToggleBtn.AddThemeStyleboxOverride("normal", enabled ? FocusActive : FocusNormal);
         rlToggleBtn.AddThemeColorOverride("font_color", enabled ? HudStyle.Gold.Lightened(.15f) : HudStyle.Muted);
+    }
+
+    public void SyncActionRowVisibility() {
+        actionRow.Visible = rlToggleBtn.Visible || Guide.Visible || DetailsBtn.Visible;
     }
 
     public void SyncDrawPile(CardPile pile, bool ko, string? characterId = null) => drawTracker.Sync(pile, ko, characterId);

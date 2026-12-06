@@ -14,6 +14,8 @@ namespace SpirepilotBridge;
 internal sealed partial class RunHud {
     private readonly HudRevision revision = new();
     private readonly CombatUiHider hider = new();
+    private readonly NativeHudCompactor topBarCompactor = new();
+    private ulong escapeSwallowUntilMs;
     private Control? owner;
     private Window? window;
     private RunHudView? view;
@@ -25,7 +27,7 @@ internal sealed partial class RunHud {
     private string requestAction = "explain";
     private bool rlEnabled = true, requestRlEnabled = true;
     private bool combatRlEnabled = true, requestCombatRlEnabled = true;
-    private bool explainWaiting;
+    private bool explainWaiting, combatCoopDisabled;
     private bool hidden, enabled, lastExternalHide, useAlternative, combatKo;
     private int previewPartyCount;
     private string? currentClient;
@@ -40,6 +42,8 @@ internal sealed partial class RunHud {
         ? (Convert.ToInt32(x),Convert.ToInt32(y)) : null;
 
     public bool Update(Fields frame, SceneIndex scene, string gameSession, HudChannel channel) {
+        if (Time.GetTicksMsec() < escapeSwallowUntilMs)
+            DeckInspectorModal.DismissLeakedPauseMenu();
         string next = Str(frame,"screen");
         var host = scene.DecisionOwner;
         if (host == null || !GodotObject.IsInstanceValid(host) || next == "idle" || !host.IsVisibleInTree()) {
@@ -72,6 +76,7 @@ internal sealed partial class RunHud {
                 combatView.Marks.SetAllyHighlight(null, "");
             }
             hider.Restore();
+            topBarCompactor.Restore();
             frame["screen"] = "idle";
             frame["options"] = Array.Empty<Fields>();
             revision.Leave();
@@ -128,8 +133,10 @@ internal sealed partial class RunHud {
                 dock.PartyBar.ClearHighlight();
                 dock.Marks.SetAllyHighlight(null, "");
                 hider.Restore();
+                topBarCompactor.Restore();
                 return true;
             }
+            topBarCompactor.Sync(compact: true, isCombat: true);
             RenderCombat(frame, prefs, advice, request.HasValue && !fresh);
             return true;
         }
@@ -137,7 +144,8 @@ internal sealed partial class RunHud {
         var hud = view!;
         subscreen = Str(frame, "subscreen");
         hud.Root.Visible = enabled && !hidden;
-        if (!hud.Root.Visible) { hud.HoverPreview.Hide(); hud.InfoTooltip.Hide(); hud.DeckInspector.Close(); return true; }
+        if (!hud.Root.Visible) { hud.HoverPreview.Hide(); hud.InfoTooltip.Hide(); hud.DeckInspector.Close(); topBarCompactor.Restore(); return true; }
+        topBarCompactor.Sync(compact: true, isCombat: false);
         Render(frame, prefs, advice, request.HasValue && !fresh);
         return true;
     }
@@ -152,8 +160,10 @@ internal sealed partial class RunHud {
         hud.SetStyle(font);
         if (RunReader.Current(out var runState, out var localPlayer)) {
             var selfSnap = InspectorPlayerSnapshot.FromPlayer(localPlayer, isSelf: true);
-            var allySnaps = runState.Players.Where(p => p != localPlayer)
-                .Select(p => InspectorPlayerSnapshot.FromPlayer(p, isSelf: false)).ToArray();
+            var others = runState.Players.Where(p => p != localPlayer).ToArray();
+            var allySnaps = others.Length > 0
+                ? others.Select(p => InspectorPlayerSnapshot.FromPlayer(p, isSelf: false)).ToArray()
+                : CombatPartyBar.BuildPreviewAllies(localPlayer, localPlayer.PlayerCombatState, previewPartyCount, ko, 0);
             var allSnaps = new InspectorPlayerSnapshot[1 + allySnaps.Length];
             allSnaps[0] = selfSnap;
             Array.Copy(allySnaps, 0, allSnaps, 1, allySnaps.Length);
@@ -180,20 +190,25 @@ internal sealed partial class RunHud {
                 _ => L("카드 선택", "Card selection")
             }
         };
-        var data = advice?.Presentation;
-        var status = advice?.Status;
+        var run = (Fields)frame["run"]!;
+        bool inCombat = Equals(frame.GetValueOrDefault("inCombat"), true);
+        bool isMultiplayer = run.TryGetValue("players", out var playersObj) && Convert.ToInt64(playersObj) > 1;
+        bool coopCombat = isMultiplayer && inCombat;
+        combatCoopDisabled = coopCombat;
+        var data = coopCombat ? null : advice?.Presentation;
+        var status = coopCombat ? "idle" : advice?.Status;
         bool pendingRlToggle = requesting && requestAction is "setRlEnabled" or "setCombatRlEnabled";
         if (!pendingRlToggle) {
             rlEnabled = advice?.RlEnabled ?? prefs?.RlEnabled ?? rlEnabled;
             combatRlEnabled = advice?.CombatRlEnabled ?? prefs?.CombatRlEnabled ?? combatRlEnabled;
         }
-        bool recsOff = !rlEnabled || status == "off";
+        bool recsOff = coopCombat || !rlEnabled || status == "off";
         var choice = recsOff ? null : advice?.Choice;
         var explanation = recsOff ? null : data?.Explanation;
         bool waiting = !recsOff && ((requesting && requestAction == "explain") || status == "waiting");
         explainWaiting = waiting;
-        bool rlSupported = advice?.RlSupported == true;
-        bool hasFallbackAdvice = !rlSupported && (choice != null || status == "advice");
+        bool rlSupported = !coopCombat && advice?.RlSupported == true;
+        bool hasFallbackAdvice = !coopCombat && !rlSupported && (choice != null || status == "advice");
         string hero = recsOff
             ? sceneTitle
             : explanation != null && !string.IsNullOrWhiteSpace(explanation.Headline)
@@ -209,7 +224,6 @@ internal sealed partial class RunHud {
         string ribbon = data?.Tab ?? "";
         var options = Rows(frame,"options").ToArray();
         var graph = frame.GetValueOrDefault("map") as Fields ?? new Fields();
-        var run = (Fields)frame["run"]!;
         if (screen == "map" && advice?.SelectedRoute != lastDesktopRoute) {
             lastDesktopRoute = advice?.SelectedRoute;
             routeKey = lastDesktopRoute;
@@ -250,8 +264,10 @@ internal sealed partial class RunHud {
         // Events name their speaker above the pick; the model moves to the footer.
         string eventLine = string.Join(" · ", new[]{Str(frame,"eventName"), Str(frame,"eventEpithet")}.Where(s => s.Length > 0));
         string origin = eventLine.Length > 0 ? eventLine : sceneTitle == hero ? "" : sceneTitle;
-        string note = recsOff
-            ? L("AI 추천이 꺼져 있습니다.", "AI recommendations are off.")
+        string note = coopCombat
+            ? prompt
+            : recsOff
+                ? L("AI 추천이 꺼져 있습니다.", "AI recommendations are off.")
             : waiting
                 ? (rlSupported ? L("AI 설명 생성 중…", "Generating AI explanation…") : L("AI 추천 생성 중…", "Generating AI advice…"))
                 : status == "failed" && !string.IsNullOrWhiteSpace(advice?.Error)
@@ -277,9 +293,9 @@ internal sealed partial class RunHud {
         hud.SetMapDrawing(screen == "map", path != null && path.Nodes.Length > 0, ko);
 
         bool connected = prefs?.Recent == true && !string.IsNullOrEmpty(currentClient);
-        hud.SyncRlToggle(rlEnabled, connected, ko);
-        bool aiAvailable = connected && (advice?.AiAvailable ?? true);
-        bool hasExp = advice?.HasExplanation == true || explanation != null;
+        hud.SyncRlToggle(rlEnabled, connected && !coopCombat, ko);
+        bool aiAvailable = !coopCombat && connected && (advice?.AiAvailable ?? true);
+        bool hasExp = !coopCombat && (advice?.HasExplanation == true || explanation != null);
         hud.ExplainBtn.Visible = !recsOff && options.Length > 0;
         hud.ExplainBtn.Disabled = !waiting && !aiAvailable;
         hud.ExplainBtn.Text = waiting
@@ -636,11 +652,17 @@ internal sealed partial class RunHud {
     }
     private void Input(InputEvent ev) => Diagnostics.Guard("runHud.input", () => {
         if (!enabled || window == null || !GodotObject.IsInstanceValid(window) || !window.HasFocus() || !IsCurrent()) return;
+        if (ev is InputEventKey { Keycode: Key.Escape } && Time.GetTicksMsec() < escapeSwallowUntilMs) {
+            window.SetInputAsHandled();
+            return;
+        }
         if (combatView is { Alive: true } dock && dock.Root.Visible && dock.DeckInspector.HandleInput(ev)) {
+            if (ev is InputEventKey { Keycode: Key.Escape }) escapeSwallowUntilMs = Time.GetTicksMsec() + 260;
             window.SetInputAsHandled();
             return;
         }
         if (view is { Alive: true } hud && hud.Root.Visible && hud.DeckInspector.HandleInput(ev)) {
+            if (ev is InputEventKey { Keycode: Key.Escape }) escapeSwallowUntilMs = Time.GetTicksMsec() + 260;
             window.SetInputAsHandled();
             return;
         }
@@ -660,7 +682,7 @@ internal sealed partial class RunHud {
             case Key.R when !hidden: OnExplainToggle(); break;
             case Key.T when !hidden && screen == "combat": ToggleAlternative(); break;
             case Key.T when !hidden && screen == "map": CycleRoute(); break;
-            case Key.M when screen == "combat":
+            case Key.M:
                 hidden = false;
                 previewPartyCount = (previewPartyCount + 1) % 4;
                 break;
@@ -710,6 +732,7 @@ internal sealed partial class RunHud {
         SendHudAction("setCombatRlEnabled");
     }
     private void OnExplainToggle() {
+        if (combatCoopDisabled) return;
         bool active = screen == "combat" ? (rlEnabled && combatRlEnabled) : rlEnabled;
         if (!active) return;
         if (explainWaiting) {
@@ -727,9 +750,11 @@ internal sealed partial class RunHud {
         owner = null; activeReply = null;
         opened = null; hidden = false; enabled = false; lastExternalHide = false; useAlternative = false; previewPartyCount = 0;
         explainWaiting = false;
+        combatCoopDisabled = false;
         liveHandCards.Clear();
         requestClient = null; currentClient = null; routeKey = null; hoveredMapRouteKey = null; lastDesktopRoute = null; revision.Leave();
         try { hider.Restore(); } catch (Exception) { }
+        try { topBarCompactor.Restore(); } catch (Exception) { }
         try { if (oldWindow != null && GodotObject.IsInstanceValid(oldWindow)) oldWindow.WindowInput -= Input; } catch (Exception) { }
         try { oldView?.Dispose(); } catch (Exception) { }
         try { oldCombat?.Dispose(); } catch (Exception) { }

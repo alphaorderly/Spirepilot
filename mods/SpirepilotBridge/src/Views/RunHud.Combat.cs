@@ -20,79 +20,10 @@ internal sealed partial class RunHud {
         int font = Math.Clamp(prefs?.FontSize ?? 14, 12, 24);
         dock.SetStyle(font);
 
-        var data = advice?.Presentation;
-        var status = advice?.Status;
-        var tactics = advice?.CombatTactics;
-        bool pendingRlToggle = requesting && requestAction is "setRlEnabled" or "setCombatRlEnabled";
-        if (!pendingRlToggle) {
-            rlEnabled = advice?.RlEnabled ?? prefs?.RlEnabled ?? rlEnabled;
-            combatRlEnabled = advice?.CombatRlEnabled ?? prefs?.CombatRlEnabled ?? combatRlEnabled;
-        }
-        bool combatRlActive = rlEnabled && combatRlEnabled;
-        bool recsOff = !combatRlActive || status == "off";
-        var plan = recsOff ? null : data?.Plan;
-        var briefing = plan?.Briefing;
-        var explanation = recsOff ? null : data?.Explanation;
-        var alt = plan?.Alternative is { Steps.Length: > 0 } a ? a : null;
-        if (alt == null) useAlternative = false;
-        bool showingAlt = briefing == null && useAlternative && alt != null;
-        var activeSteps = showingAlt ? alt!.Steps : (plan?.Steps ?? Array.Empty<HudStep>());
-        int activeNext = showingAlt ? 0 : (plan?.Next ?? 0);
-        var activeOutcome = showingAlt ? alt!.Outcome : plan?.Outcome;
-        var activeChoice = recsOff ? null : (showingAlt ? alt!.Steps[0].Key : advice?.Choice);
-        var activeTarget = recsOff ? null : (showingAlt ? alt!.Steps[0].Target : advice?.Target);
-        var focusTarget = recsOff || showingAlt ? null : advice?.FocusTarget;
-        bool isRlLethal = !recsOff && !showingAlt && plan?.IsLocalLethal == true;
-        bool waiting = !recsOff && ((requesting && requestAction == "explain") || status == "waiting");
-        explainWaiting = waiting;
-
-        bool rlSupported = advice?.RlSupported == true;
-        bool hasFallbackAdvice = !rlSupported && (briefing != null || activeChoice != null || status == "advice");
-
-        string hero = recsOff
-            ? (rlEnabled ? L("전투 AI 꺼짐", "Combat AI Off") : L("AI 추천 꺼짐", "AI Recs Off"))
-            : showingAlt
-                ? $"{alt!.Label} · {alt.Steps[0].Label}"
-                : explanation != null && !string.IsNullOrWhiteSpace(explanation.Headline)
-                    ? explanation.Headline
-                    : briefing != null && !string.IsNullOrWhiteSpace(briefing.Headline)
-                        ? briefing.Headline
-                        : status switch {
-                            "waiting" => data?.Title is { Length: > 0 } wt ? wt
-                                : rlSupported ? L("AI 설명 생성 중…", "Generating AI explanation…") : L("AI 추천 생성 중…", "Generating AI advice…"),
-                            "advice" => data?.Title is { Length: > 0 } at ? at : (isRlLethal ? L("이번 턴 처치 (RL)", "RL Lethal") : L("RL 전투 추천", "RL Action")),
-                            "failed" => data?.Title is { Length: > 0 } ft ? ft
-                                : rlSupported ? L("AI 설명 실패", "AI request failed") : L("AI 추천 실패", "AI request failed"),
-                            _ => L("전투", "Combat")
-                        };
-        string badgeText = recsOff ? ""
-            : isRlLethal ? L("킬각", "LETHAL")
-            : advice?.RlWinRate is double wr ? $"WR {wr:0}%"
-            : briefing != null ? L("AI", "AI")
-            : activeSteps.Length > 1 ? $"{activeNext + 1}/{activeSteps.Length}" : "";
-        string note = recsOff
-            ? ""
-            : showingAlt
-                ? alt!.Reason
-                : waiting
-                    ? (rlSupported ? L("AI 설명 생성 중…", "Generating AI explanation…") : L("AI 추천 생성 중…", "Generating AI advice…"))
-                    : status == "failed" && !string.IsNullOrWhiteSpace(advice?.Error)
-                        ? advice!.Error!
-                        : explanation != null && !string.IsNullOrWhiteSpace(explanation.Summary)
-                            ? explanation.Summary
-                            : briefing != null
-                                ? (briefing.Contingencies.Length > 0 ? "• " + briefing.Contingencies[0] : briefing.Summary)
-                                : (data?.Summary ?? "");
-        string? altBtnText = alt == null ? null : showingAlt
-            ? L("기본 플랜 보기", "Main plan")
-            : (ko ? $"대안: {alt.Label}" : $"Alt: {alt.Label}");
-        string? safetyWarning = explanation?.Caveat is { Length: > 0 } cav ? cav : plan?.SafetyWarning;
-
         var run = (Fields)frame["run"]!;
         long block = Convert.ToInt64(run.GetValueOrDefault("block"));
         var attacks = Rows(frame, "enemies").Where(e => e.ContainsKey("damage")).ToArray();
         long incoming = attacks.Sum(e => Math.Max(0, Convert.ToInt64(e["damage"])) * Math.Max(1, Convert.ToInt64(e.GetValueOrDefault("hits"))));
-        dock.SyncAdvice(hero, badgeText, note, briefing, tactics, activeSteps, activeNext, activeOutcome, isRlLethal, altBtnText, safetyWarning, incoming, attacks.Length > 0, block, activeChoice, ko);
 
         var others = Array.Empty<Player>();
         if (RunReader.Current(out var state, out var me) && me.PlayerCombatState is { } pcs) {
@@ -116,10 +47,86 @@ internal sealed partial class RunHud {
             dock.PartyBar.Sync(Array.Empty<InspectorPlayerSnapshot>(), ko);
         }
 
+        bool isMultiplayer = others.Length > 0
+            || (run.TryGetValue("players", out var playersObj) && Convert.ToInt64(playersObj) > 1);
+        combatCoopDisabled = isMultiplayer;
+
+        var data = advice?.Presentation;
+        var status = advice?.Status;
+        var tactics = advice?.CombatTactics;
+        bool pendingRlToggle = requesting && requestAction is "setRlEnabled" or "setCombatRlEnabled";
+        if (!pendingRlToggle) {
+            rlEnabled = advice?.RlEnabled ?? prefs?.RlEnabled ?? rlEnabled;
+            combatRlEnabled = advice?.CombatRlEnabled ?? prefs?.CombatRlEnabled ?? combatRlEnabled;
+        }
+        bool combatRlActive = rlEnabled && combatRlEnabled;
+        bool recsOff = isMultiplayer || !combatRlActive || status == "off";
+        var plan = recsOff ? null : data?.Plan;
+        var briefing = plan?.Briefing;
+        var explanation = recsOff ? null : data?.Explanation;
+        var alt = plan?.Alternative is { Steps.Length: > 0 } a ? a : null;
+        if (alt == null) useAlternative = false;
+        bool showingAlt = briefing == null && useAlternative && alt != null;
+        var activeSteps = showingAlt ? alt!.Steps : (plan?.Steps ?? Array.Empty<HudStep>());
+        int activeNext = showingAlt ? 0 : (plan?.Next ?? 0);
+        var activeOutcome = showingAlt ? alt!.Outcome : plan?.Outcome;
+        var activeChoice = recsOff ? null : (showingAlt ? alt!.Steps[0].Key : advice?.Choice);
+        var activeTarget = recsOff ? null : (showingAlt ? alt!.Steps[0].Target : advice?.Target);
+        var focusTarget = recsOff || showingAlt ? null : advice?.FocusTarget;
+        bool isRlLethal = !recsOff && !showingAlt && plan?.IsLocalLethal == true;
+        bool waiting = !recsOff && ((requesting && requestAction == "explain") || status == "waiting");
+        explainWaiting = waiting;
+
+        bool rlSupported = !isMultiplayer && advice?.RlSupported == true;
+        bool hasFallbackAdvice = !isMultiplayer && !rlSupported && (briefing != null || activeChoice != null || status == "advice");
+
+        string hero = isMultiplayer
+            ? L("협동 전투", "Co-op Combat")
+            : recsOff
+                ? (rlEnabled ? L("전투 AI 꺼짐", "Combat AI Off") : L("AI 추천 꺼짐", "AI Recs Off"))
+                : showingAlt
+                    ? $"{alt!.Label} · {alt.Steps[0].Label}"
+                    : explanation != null && !string.IsNullOrWhiteSpace(explanation.Headline)
+                        ? explanation.Headline
+                        : briefing != null && !string.IsNullOrWhiteSpace(briefing.Headline)
+                            ? briefing.Headline
+                            : status switch {
+                                "waiting" => data?.Title is { Length: > 0 } wt ? wt
+                                    : rlSupported ? L("AI 설명 생성 중…", "Generating AI explanation…") : L("AI 추천 생성 중…", "Generating AI advice…"),
+                                "advice" => data?.Title is { Length: > 0 } at ? at : (isRlLethal ? L("이번 턴 처치 (RL)", "RL Lethal") : L("RL 전투 추천", "RL Action")),
+                                "failed" => data?.Title is { Length: > 0 } ft ? ft
+                                    : rlSupported ? L("AI 설명 실패", "AI request failed") : L("AI 추천 실패", "AI request failed"),
+                                _ => L("전투", "Combat")
+                            };
+        string badgeText = recsOff ? ""
+            : isRlLethal ? L("킬각", "LETHAL")
+            : advice?.RlWinRate is double wr ? $"WR {wr:0}%"
+            : briefing != null ? L("AI", "AI")
+            : activeSteps.Length > 1 ? $"{activeNext + 1}/{activeSteps.Length}" : "";
+        string note = recsOff
+            ? ""
+            : showingAlt
+                ? alt!.Reason
+                : waiting
+                    ? (rlSupported ? L("AI 설명 생성 중…", "Generating AI explanation…") : L("AI 추천 생성 중…", "Generating AI advice…"))
+                    : status == "failed" && !string.IsNullOrWhiteSpace(advice?.Error)
+                        ? advice!.Error!
+                        : explanation != null && !string.IsNullOrWhiteSpace(explanation.Summary)
+                            ? explanation.Summary
+                            : briefing != null
+                                ? (briefing.Contingencies.Length > 0 ? "• " + briefing.Contingencies[0] : briefing.Summary)
+                                : (data?.Summary ?? "");
+        string? altBtnText = alt == null ? null : showingAlt
+            ? L("기본 플랜 보기", "Main plan")
+            : (ko ? $"대안: {alt.Label}" : $"Alt: {alt.Label}");
+        string? safetyWarning = explanation?.Caveat is { Length: > 0 } cav ? cav : plan?.SafetyWarning;
+
+        dock.SyncAdvice(hero, badgeText, note, briefing, tactics, activeSteps, activeNext, activeOutcome, isRlLethal, altBtnText, safetyWarning, incoming, attacks.Length > 0, block, activeChoice, ko);
+
         bool connected = prefs?.Recent == true && !string.IsNullOrEmpty(currentClient);
-        dock.SyncRlToggle(combatRlActive, connected, ko);
-        bool aiAvailable = connected && (advice?.AiAvailable ?? true);
-        bool hasExp = advice?.HasExplanation == true || explanation != null;
+        dock.SyncRlToggle(combatRlActive, connected && !isMultiplayer, ko);
+        bool aiAvailable = !isMultiplayer && connected && (advice?.AiAvailable ?? true);
+        bool hasExp = !isMultiplayer && (advice?.HasExplanation == true || explanation != null);
 
         dock.Guide.Visible = !recsOff;
         dock.Guide.Disabled = !waiting && !aiAvailable;
@@ -136,9 +143,11 @@ internal sealed partial class RunHud {
             waiting ? HudIcons.CloseX
             : !aiAvailable ? null
             : HudIcons.AiStrategist, 14);
+        dock.DetailsBtn.Visible = !isMultiplayer;
         dock.DetailsBtn.Text = opened == Guide ? L("닫기", "Close") : L("상세", "Info");
         HudIcons.SetButtonIcon(dock.DetailsBtn, opened == Guide ? HudIcons.CloseX : HudIcons.InfoBadge, 14);
-        dock.SyncShortcutTooltip(ko, waiting, hasExp, alt != null, data?.Model ?? "");
+        dock.SyncActionRowVisibility();
+        dock.SyncShortcutTooltip(ko, waiting, hasExp, alt != null, isMultiplayer ? "" : (data?.Model ?? ""));
 
         var options = Rows(frame, "options").ToArray();
         liveHandCards.Clear();
@@ -206,12 +215,10 @@ internal sealed partial class RunHud {
             if (HudBindings.Bound(unit) is { } bound) obstacles.Add(bound);
 
         string body = "";
-        if (opened == Guide) {
+        if (!isMultiplayer && opened == Guide) {
             var sections = new List<string>();
             if (briefing != null) {
                 sections.Add(briefing.Headline + "\n" + briefing.Summary);
-                if (!string.IsNullOrWhiteSpace(briefing.CoopNote))
-                    sections.Add((ko ? "협동 · " : "Co-op · ") + briefing.CoopNote);
                 if (briefing.Contingencies.Length > 0)
                     sections.Add(string.Join("\n", briefing.Contingencies.Select(c => "• " + c)));
             }

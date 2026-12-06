@@ -379,8 +379,8 @@ impl Preferences {
                 ui.label(
                     RichText::new(tr(
                         en,
-                        "솔로 및 전투 화면에서는 버튼 또는 단축키(Opt/Alt+Shift+R)를 누를 때만 AI가 호출됩니다. 멀티플레이(협동)는 RL 미지원이므로, 위 옵션을 켜면 전투를 제외한 보상·상점·지도·이벤트·휴식 등에서 AI가 자동으로 추천합니다(동일 화면 캐시·상점 묶음 추적으로 중복 호출 방지).",
-                        "Solo and combat screens remain manual-only (button or Alt/Opt+Shift+R). Because co-op multiplayer is not covered by RL, enabling the option above automatically runs AI on non-combat co-op screens (rewards, shops, map, events, rest) with caching and shop bundle tracking to avoid redundant calls.",
+                        "솔로 화면에서는 버튼 또는 단축키(Opt/Alt+Shift+R)를 누를 때만 AI가 호출됩니다. 멀티플레이(협동)에서는 전투 AI 추천을 제공하지 않으며, 위 옵션을 켜면 아군의 덱·유물·포션·상태까지 함께 분석해 보상·상점·지도·이벤트·휴식 등 비전투 화면에서 AI가 자동으로 추천합니다(동일 화면 캐시·상점 묶음 추적으로 중복 호출 방지).",
+                        "Solo screens remain manual-only (button or Alt/Opt+Shift+R). Co-op multiplayer disables combat AI and focuses on non-combat screens (rewards, shops, map, events, rest), incorporating teammates' decks, relics, potions, and status with caching and shop bundle tracking to avoid redundant calls.",
                     ))
                     .size(12.5)
                     .color(MUTED),

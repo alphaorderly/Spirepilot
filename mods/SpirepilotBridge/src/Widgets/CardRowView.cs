@@ -53,7 +53,13 @@ internal sealed class CardRowView {
         Box.Draw += () => {
             var s = Box.Size;
             if (s.X < 10 || s.Y < 8) return;
-            Box.DrawRect(new Rect2(Vector2.Zero, s), Hovered ? new Color("#213542eb") : new Color("#14222bd8"));
+            var r = new Rect2(Vector2.Zero, s);
+            if (HudIcons.Safe(HudSkins.OfficialTinyNinePatch) is { } oct) {
+                try { Box.DrawTextureRect(oct, r, false, Hovered ? new Color("#253a46f0") : new Color("#14222ce0")); }
+                catch (ObjectDisposedException) { Box.DrawRect(r, Hovered ? new Color("#253a46eb") : new Color("#14222bd8")); }
+            } else {
+                Box.DrawRect(r, Hovered ? new Color("#253a46eb") : new Color("#14222bd8"));
+            }
         };
 
         Art.AnchorLeft = 0.45f; Art.AnchorRight = 1f; Art.AnchorTop = 0f; Art.AnchorBottom = 1f;
@@ -70,10 +76,12 @@ internal sealed class CardRowView {
             var solid = new Color(bg.R, bg.G, bg.B, 0.96f);
             var clear = new Color(bg.R, bg.G, bg.B, 0.06f);
             Overlay.DrawPolygon(fadePts, new[] { solid, clear, clear, solid });
-            Overlay.DrawRect(new Rect2(0, 0, 3f, s.Y), Accent);
+            Overlay.DrawRect(new Rect2(1f, 2f, 3f, s.Y - 4f), Accent);
             if (RarityDot.A > 0.05f)
-                Overlay.DrawRect(new Rect2(s.X - 2.5f, 2f, 2f, s.Y - 4f), RarityDot);
-            Overlay.DrawRect(new Rect2(0.5f, 0.5f, s.X - 1f, s.Y - 1f), Hovered ? HudStyle.Gold : HudStyle.StsBorder, false, Hovered ? 1.5f : 1f);
+                Overlay.DrawRect(new Rect2(s.X - 3.5f, 3f, 2f, s.Y - 6f), RarityDot);
+            Overlay.DrawRect(new Rect2(0.5f, 0.5f, s.X - 1f, s.Y - 1f),
+                Hovered ? HudStyle.Gold : new Color(HudStyle.StsRim.R, HudStyle.StsRim.G, HudStyle.StsRim.B, 0.26f),
+                false, Hovered ? 1.5f : 1f);
         };
         Box.AddChild(Overlay);
 

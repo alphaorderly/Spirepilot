@@ -491,7 +491,31 @@ pub fn semantic(frame: &Value) -> Value {
     if s(frame, "screen") != "combat" && !items(frame, "allies").is_empty() {
         out["allies"] = items(frame, "allies")
             .iter()
-            .map(|v| only(v, &["id", "character", "isSelf", "hp", "maxHp", "gold"]))
+            .map(|v| {
+                let mut ally = only(
+                    v,
+                    &[
+                        "id",
+                        "name",
+                        "character",
+                        "isSelf",
+                        "hp",
+                        "maxHp",
+                        "gold",
+                        "maxEnergy",
+                    ],
+                );
+                for field in ["deck", "relics", "potions"] {
+                    if let Some(arr) = v[field].as_array() {
+                        ally[field] = arr
+                            .iter()
+                            .filter(|i| i.is_object())
+                            .map(|i| only(i, ITEM_FIELDS))
+                            .collect();
+                    }
+                }
+                ally
+            })
             .collect();
     }
     out
@@ -530,6 +554,33 @@ pub fn remote_input(input: &Value) -> Value {
         }
     }
     let screen = s(input, "screen");
+    if screen != "combat" {
+        if let Some(allies) = safe.get_mut("allies").and_then(Value::as_array_mut) {
+            for ally in allies {
+                if let Some(obj) = ally.as_object_mut() {
+                    // Never send raw platform NetIds or player usernames to remote LLMs.
+                    obj.remove("id");
+                    obj.remove("name");
+                }
+                for field in ["deck", "relics", "potions"] {
+                    if let Some(list) = ally.get_mut(field).and_then(Value::as_array_mut) {
+                        for item in list {
+                            if let Some(raw) = item.get("description").and_then(Value::as_str) {
+                                let clean = plain(raw);
+                                if clean.is_empty() {
+                                    if let Some(m) = item.as_object_mut() {
+                                        m.remove("description");
+                                    }
+                                } else {
+                                    item["description"] = json!(clean);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     safe["options"] = items(input, "options")
         .iter()
         .filter(|v| !key(v).is_empty() && (screen == "combat" || legal(v, &input["run"], screen)))

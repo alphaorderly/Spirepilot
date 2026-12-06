@@ -43,14 +43,14 @@ internal sealed class CardHoverPreview : IDisposable {
         root = hudRoot;
         root.AddChild(nativeLayer);
 
-        fallback.AddThemeStyleboxOverride("panel", HudStyle.Box(HudStyle.Slate, HudStyle.Gold, 10, 10));
+        fallback.AddThemeStyleboxOverride("panel", HudSkins.PanelGold(18, 15, 0.98f));
         var box = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
         box.AddThemeConstantOverride("separation", 6);
         fallback.AddChild(box);
 
         var header = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
         header.AddThemeConstantOverride("separation", 6);
-        costLabel.AddThemeStyleboxOverride("normal", HudStyle.Chip(HudStyle.Bronze, HudStyle.Gold, 6, 2, 8));
+        costLabel.AddThemeStyleboxOverride("normal", HudSkins.OctaChip(new Color("#453116f0"), 7, 2));
         costLabel.HorizontalAlignment = HorizontalAlignment.Center;
         titleLabel.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         titleLabel.AutowrapMode = TextServer.AutowrapMode.WordSmart;
@@ -59,7 +59,7 @@ internal sealed class CardHoverPreview : IDisposable {
         box.AddChild(header);
 
         var artFrame = new PanelContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
-        artFrame.AddThemeStyleboxOverride("panel", HudStyle.Chip(HudStyle.Shadow, HudStyle.Iron, 3, 3, 4));
+        artFrame.AddThemeStyleboxOverride("panel", HudSkins.Socket(4, 4));
         artFrame.AddChild(art);
         box.AddChild(artFrame);
 

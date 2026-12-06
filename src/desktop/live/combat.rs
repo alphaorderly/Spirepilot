@@ -203,13 +203,6 @@ pub(super) fn show_combat(
                             );
                         }
                     }
-                    if !b.coop_note.is_empty() {
-                        ui.add_space(2.0);
-                        ui.horizontal_wrapped(|ui| {
-                            icons::show(ui, UiIcon::CoopCrest, 16.0);
-                            ui.label(RichText::new(&b.coop_note).size(13.5).color(INK));
-                        });
-                    }
                     if !b.contingencies.is_empty() {
                         ui_divider(ui, FrameTone::Iron);
                         for tip in &b.contingencies {

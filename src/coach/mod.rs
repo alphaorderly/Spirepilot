@@ -845,6 +845,10 @@ impl Coach {
         };
 
         self.current = Some(current);
+        // Multiplayer combat AI recommendations are intentionally disabled; keep HUD vitals/party UI only.
+        if multiplayer && in_combat {
+            return;
+        }
         if !self.settings.show_guide || !is_decision || !actionable {
             if is_map {
                 if let Some(frame) = &self.current {
@@ -1001,6 +1005,9 @@ impl Coach {
         let Some(frame) = self.current.clone() else {
             return;
         };
+        if decision::is_multiplayer(&frame) && decision::in_combat(&frame) {
+            return;
+        }
         let screen = s(&frame, "screen");
         let is_decision = matches!(
             screen,
@@ -1457,7 +1464,6 @@ impl Coach {
                 target_reason: String::new(),
                 card_guides: Vec::new(),
                 contingencies,
-                coop_note: String::new(),
                 opening_steps: plan.steps.clone(),
                 opening_next: 0,
                 opening_stale: false,

@@ -106,23 +106,37 @@ internal static class HudStyle {
     }
     public static Theme Theme() {
         var t = new Theme { DefaultFont = Regular };
-        foreach (var (state, fill, edge) in new[] {
-            ("normal", StsTealDeep, StsRim),
-            ("disabled", StsTealDeep, StsBorder),
-            ("hover", new Color("#213844ee"), Gold),
-            ("pressed", Warm, Gold)
-        })
-            t.SetStylebox(state, "Button", StsCard(fill, edge, 10, 5, 5, 1));
-        var focus = Box(Colors.Transparent, Gold);
-        focus.DrawCenter = false;
-        focus.SetBorderWidthAll(2);
+        t.SetStylebox("normal", "Button", HudSkins.ButtonNormal(10, 5));
+        t.SetStylebox("disabled", "Button", HudSkins.ButtonDisabled(10, 5));
+        t.SetStylebox("hover", "Button", HudSkins.ButtonHover(10, 5));
+        t.SetStylebox("pressed", "Button", HudSkins.ButtonActive(10, 5));
+        var focus = new StyleBoxEmpty();
         t.SetStylebox("focus", "Button", focus);
-        t.SetColor("font_color", "Button", Ink);
+        t.SetColor("font_color", "Button", StsCream);
+        t.SetColor("font_hover_color", "Button", Gold.Lightened(.18f));
+        t.SetColor("font_pressed_color", "Button", Gold.Lightened(.20f));
         t.SetColor("font_disabled_color", "Button", Muted);
+        t.SetColor("font_outline_color", "Button", StsBorder);
+        t.SetConstant("outline_size", "Button", 2);
         t.SetColor("font_color", "Label", Ink);
-        t.SetStylebox("panel", "PanelContainer", StsCard(StsTeal, StsBorder, 12, 9, 7, 2));
-        var sep = new StyleBoxLine { Color = new Color(StsRim.R, StsRim.G, StsRim.B, 0.35f), Thickness = 1 };
+        t.SetStylebox("panel", "PanelContainer", HudSkins.Panel(18, 14));
+        var sep = new StyleBoxLine { Color = new Color(Gold.R, Gold.G, Gold.B, 0.26f), Thickness = 1 };
         t.SetStylebox("separator", "HSeparator", sep);
+        var vsep = new StyleBoxLine { Color = new Color(StsRim.R, StsRim.G, StsRim.B, 0.35f), Thickness = 1, Vertical = true };
+        t.SetStylebox("separator", "VSeparator", vsep);
+
+        // Sleek weathered slate scrollbars (replaces default flat gray Godot bars)
+        var scrollTrack = Chip(new Color("#0a121888"), Colors.Transparent, 2, 2, 4, 0);
+        var grabber = Chip(new Color("#365361cc"), new Color("#557c8ecc"), 2, 2, 4, 1);
+        var grabberHover = Chip(new Color("#4c7080ee"), Gold.Darkened(.1f), 2, 2, 4, 1);
+        var grabberPress = Chip(new Color("#7b6236ee"), Gold, 2, 2, 4, 1);
+        foreach (var barType in new[] { "VScrollBar", "HScrollBar" }) {
+            t.SetStylebox("scroll", barType, scrollTrack);
+            t.SetStylebox("scroll_focus", barType, scrollTrack);
+            t.SetStylebox("grabber", barType, grabber);
+            t.SetStylebox("grabber_highlight", barType, grabberHover);
+            t.SetStylebox("grabber_pressed", barType, grabberPress);
+        }
         return t;
     }
     public static Label Label(bool strong = false) {

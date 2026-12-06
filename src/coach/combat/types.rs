@@ -26,10 +26,10 @@ pub struct CardGuide {
 #[serde(rename_all = "camelCase")]
 pub struct CombatBriefing {
     pub headline: String,
-    /// "aggressive" | "defensive" | "balanced" | "setup" | "coop"
+    /// "aggressive" | "defensive" | "balanced" | "setup"
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub plan_style: String,
-    /// Requested focus: "balanced" | "defensive" | "aggressive" | "coop"
+    /// Requested focus: "balanced" | "defensive" | "aggressive"
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub focus: String,
     pub summary: String,
@@ -43,8 +43,6 @@ pub struct CombatBriefing {
     pub card_guides: Vec<CardGuide>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub contingencies: Vec<String>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub coop_note: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub opening_steps: Vec<CombatStep>,
     #[serde(default)]
@@ -132,9 +130,6 @@ impl CombatPlan {
                 } else {
                     out.push(format!("[{}] {}{} — {}", g.role, g.label, target_part, g.note));
                 }
-            }
-            if !b.coop_note.is_empty() {
-                out.push(format!("[CO-OP] {}", b.coop_note));
             }
             for tip in &b.contingencies {
                 if !tip.is_empty() {

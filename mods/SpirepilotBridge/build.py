@@ -69,6 +69,7 @@ def compile_bridge(references, output, compiler):
     icon_resources = [
         *[f"-resource:{svg},svg/{svg.name}" for svg in sorted((ROOT.parents[1] / "assets/icons/svg").glob("*.svg"))],
         *[f"-resource:{png},emblem/{png.name}" for png in sorted((ROOT.parents[1] / "assets/icons/emblems").glob("*.png"))],
+        *[f"-resource:{png},ui/{png.name}" for png in sorted((ROOT.parents[1] / "assets/ui").glob("*.png"))],
     ]
     args = ["dotnet", str(compiler), "-nologo", "-deterministic+", "-optimize+", "-langversion:latest",
             "-nullable:enable", "-target:library", "-nostdlib+", f"-out:{output}",

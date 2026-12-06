@@ -65,7 +65,7 @@ internal sealed class EnemyIntelPanel : IDisposable {
             head.AddChild(Name);
 
             Target.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
-            Target.AddThemeStyleboxOverride("normal", HudStyle.Chip(new Color("#0d171ee8"), HudStyle.StsRim.Darkened(.15f), 5, 1, 4, 1));
+            Target.AddThemeStyleboxOverride("normal", HudSkins.OctaChip(new Color("#0e1a22ea"), 6, 1));
             Target.AddThemeColorOverride("font_color", HudStyle.Muted.Lightened(.14f));
             head.AddChild(Target);
             col.AddChild(head);
@@ -123,7 +123,7 @@ internal sealed class EnemyIntelPanel : IDisposable {
             Row.AddChild(LeadArrow);
 
             ProbTag.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
-            ProbTag.AddThemeStyleboxOverride("normal", HudStyle.Chip(new Color("#0e1820eb"), HudStyle.StsRim.Darkened(.1f), 6, 2, 5, 1));
+            ProbTag.AddThemeStyleboxOverride("normal", HudSkins.OctaChip(new Color("#0f1c24ee"), 6, 2));
             Row.AddChild(ProbTag);
 
             IconsBox.AddThemeConstantOverride("separation", 6);
@@ -139,35 +139,35 @@ internal sealed class EnemyIntelPanel : IDisposable {
         }
     }
 
-    // Nearly opaque card shells so game version/mod watermarks behind the top-right slot do not reduce contrast.
-    private static readonly StyleBoxFlat CardNormal = HudStyle.StsCard(new Color("#0d1820fa"), HudStyle.Gold.Darkened(.08f), 12, 10, 9, 2);
-    private static readonly StyleBoxFlat CardDanger = HudStyle.StsCard(new Color("#1f1216fa"), HudStyle.Danger.Lightened(.08f), 12, 10, 9, 2);
+    // Official STS2 hover_tip / weathered beveled panel shells so watermarks never bleed through.
+    private static readonly StyleBox CardNormal = HudSkins.Panel(20, 16, 0.98f);
+    private static readonly StyleBox CardDanger = HudSkins.PanelDanger(20, 16, 0.98f);
 
-    // Current-turn hero intent sub-panel palettes.
-    private static readonly StyleBoxFlat HeroAttack = HudStyle.Chip(new Color("#241419f0"), new Color("#9e4246"), 10, 7, 7, 1);
-    private static readonly StyleBoxFlat HeroDebuff = HudStyle.Chip(new Color("#1e1526f0"), new Color("#8557a8"), 10, 7, 7, 1);
-    private static readonly StyleBoxFlat HeroDefend = HudStyle.Chip(new Color("#112330f0"), new Color("#4888b3"), 10, 7, 7, 1);
-    private static readonly StyleBoxFlat HeroBuff = HudStyle.Chip(new Color("#102522f0"), new Color("#418a6d"), 10, 7, 7, 1);
-    private static readonly StyleBoxFlat HeroNeutral = HudStyle.Chip(new Color("#15242ef0"), HudStyle.StsRim, 10, 7, 7, 1);
+    // Current-turn hero intent sub-panel palettes using hand-inked official STS2 nine-patch octagons.
+    private static readonly StyleBox HeroAttack = HudSkins.OctaChip(new Color("#2f161bf2"), 10, 7);
+    private static readonly StyleBox HeroDebuff = HudSkins.OctaChip(new Color("#261930f2"), 10, 7);
+    private static readonly StyleBox HeroDefend = HudSkins.OctaChip(new Color("#142838f2"), 10, 7);
+    private static readonly StyleBox HeroBuff = HudSkins.OctaChip(new Color("#142b26f2"), 10, 7);
+    private static readonly StyleBox HeroNeutral = HudSkins.OctaChip(new Color("#182934f2"), 10, 7);
 
-    // Cycle & next-move step tiles (visual hierarchy replaces verbose "다음 턴 (확정)" / "[100%]" labels).
-    private static readonly StyleBoxFlat TileCurrent = HudStyle.Chip(new Color("#122029d8"), HudStyle.StsRim.Darkened(.18f), 7, 4, 6, 1);
-    private static readonly StyleBoxFlat TileNext = HudStyle.Chip(new Color("#1b2c36fa"), HudStyle.Gold, 9, 5, 7, 2);
-    private static readonly StyleBoxFlat TileNextDanger = HudStyle.Chip(new Color("#2c161bfa"), HudStyle.Danger.Lightened(.1f), 9, 5, 7, 2);
-    private static readonly StyleBoxFlat TileFuture = HudStyle.Chip(new Color("#12212be6"), HudStyle.StsRim, 7, 4, 6, 1);
+    // Cycle & next-move step tiles.
+    private static readonly StyleBox TileCurrent = HudSkins.OctaChip(new Color("#13222ce0"), 7, 4);
+    private static readonly StyleBox TileNext = HudSkins.PanelGold(15, 10, 0.98f);
+    private static readonly StyleBox TileNextDanger = HudSkins.PanelDanger(15, 10, 0.98f);
+    private static readonly StyleBox TileFuture = HudSkins.OctaChip(new Color("#152530ec"), 7, 4);
 
-    private static readonly StyleBoxFlat EffectBgBuff = HudStyle.Chip(new Color("#112624e8"), new Color("#3c7d63"), 7, 5, 6, 1);
-    private static readonly StyleBoxFlat EffectBgDebuff = HudStyle.Chip(new Color("#261519e8"), new Color("#8c3e44"), 7, 5, 6, 1);
-    private static readonly StyleBoxFlat EffectBgCard = HudStyle.Chip(new Color("#211729e8"), new Color("#7a549c"), 7, 5, 6, 1);
-    private static readonly StyleBoxFlat EffectBgBlock = HudStyle.Chip(new Color("#122430e8"), new Color("#437ca3"), 7, 5, 6, 1);
-    private static readonly StyleBoxFlat EffectBgNeutral = HudStyle.Chip(new Color("#18252de8"), HudStyle.StsRim, 7, 5, 6, 1);
+    private static readonly StyleBox EffectBgBuff = HudSkins.OctaChip(new Color("#122926ec"), 7, 5);
+    private static readonly StyleBox EffectBgDebuff = HudSkins.OctaChip(new Color("#2a161bec"), 7, 5);
+    private static readonly StyleBox EffectBgCard = HudSkins.OctaChip(new Color("#24192eec"), 7, 5);
+    private static readonly StyleBox EffectBgBlock = HudSkins.OctaChip(new Color("#142736ec"), 7, 5);
+    private static readonly StyleBox EffectBgNeutral = HudSkins.OctaChip(new Color("#192831ec"), 7, 5);
 
-    private static readonly StyleBoxFlat PowerBuff = HudStyle.Chip(new Color("#102422ee"), HudStyle.Positive.Darkened(.1f), 6, 3, 5, 1);
-    private static readonly StyleBoxFlat PowerDebuff = HudStyle.Chip(new Color("#241418ee"), HudStyle.Danger.Darkened(.08f), 6, 3, 5, 1);
-    private static readonly StyleBoxFlat PowerNeutral = HudStyle.Chip(HudStyle.StsTealDeep, HudStyle.StsRim, 6, 3, 5, 1);
+    private static readonly StyleBox PowerBuff = HudSkins.OctaChip(new Color("#142d27ee"), 6, 3);
+    private static readonly StyleBox PowerDebuff = HudSkins.OctaChip(new Color("#2d171cee"), 6, 3);
+    private static readonly StyleBox PowerNeutral = HudSkins.OctaChip(new Color("#16252eee"), 6, 3);
 
-    private static readonly StyleBoxFlat KillChipStyle = HudStyle.Chip(new Color("#3b2914f0"), HudStyle.Gold, 6, 2, 5, 1);
-    private static readonly StyleBoxFlat KeycapStyle = HudStyle.Chip(new Color("#15232ce8"), HudStyle.StsRim, 5, 1, 4, 1);
+    private static readonly StyleBox KillChipStyle = HudSkins.OctaChip(new Color("#443016f2"), 7, 2);
+    private static readonly StyleBox KeycapStyle = HudSkins.Socket(5, 2);
 
     public readonly PanelContainer Root = new() {
         MouseFilter = Control.MouseFilterEnum.Ignore,
@@ -202,7 +202,7 @@ internal sealed class EnemyIntelPanel : IDisposable {
     private readonly HFlowContainer powersRow = new() { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, MouseFilter = Control.MouseFilterEnum.Ignore };
     private readonly List<PowerChip> powerChips = new();
 
-    private readonly HSeparator nextSep = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
+    private readonly Control nextSep = HudSkins.MakeDivider(8f, 0.72f);
     private readonly VBoxContainer nextBox = new() { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, MouseFilter = Control.MouseFilterEnum.Ignore };
     private readonly Label nextHeading = HudStyle.OutlinedLabel(true, 2);
 
@@ -284,8 +284,6 @@ internal sealed class EnemyIntelPanel : IDisposable {
         content.AddChild(powersRow);
 
         // Pattern forecast section (STS2 icon timeline for cycles, or compact rows for branches)
-        var goldSep = new StyleBoxLine { Color = new Color(HudStyle.Gold.R, HudStyle.Gold.G, HudStyle.Gold.B, 0.32f), Thickness = 1 };
-        nextSep.AddThemeStyleboxOverride("separator", goldSep);
         content.AddChild(nextSep);
 
         nextBox.AddThemeConstantOverride("separation", 6);
@@ -738,7 +736,7 @@ internal sealed class EnemyIntelPanel : IDisposable {
         }
     }
 
-    private static (StyleBoxFlat Bg, Color Accent, Color NameColor) EffectPalette(string kind) => kind switch {
+    private static (StyleBox Bg, Color Accent, Color NameColor) EffectPalette(string kind) => kind switch {
         "buff" => (EffectBgBuff, HudStyle.Positive, HudStyle.Positive.Lightened(.18f)),
         "debuff" => (EffectBgDebuff, HudStyle.Danger, HudStyle.Danger.Lightened(.22f)),
         "card" => (EffectBgCard, HudStyle.Curse, HudStyle.Curse.Lightened(.2f)),

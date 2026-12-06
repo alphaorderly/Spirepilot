@@ -16,6 +16,7 @@ using MegaCrit.Sts2.Core.HoverTips;
 using MegaCrit.Sts2.Core.Localization.DynamicVars;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Powers;
+using MegaCrit.Sts2.Core.Platform;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
 
@@ -352,4 +353,134 @@ internal static class RunReader {
         if (slot.HasValue) row["slot"] = slot.Value;
         return row;
     }
+
+    /// <summary>
+    /// Builds the multiplayer party snapshot for non-combat screens. Includes each teammate's
+    /// grouped deck (with card effects for non-basic Strikes/Defends), relics, potions, HP, and gold
+    /// so non-combat AI recommendations can weigh both local deck direction and teammate synergies.
+    /// </summary>
+    public static Fields[] ReadAllies(RunState state, Player self) {
+        var allies = new List<Fields>(state.Players.Count);
+        foreach (var p in state.Players) {
+            var c = p.Creature;
+            bool isSelf = p == self;
+            var row = new Fields {
+                ["id"] = p.NetId.ToString(),
+                ["character"] = p.Character.Id.Entry,
+                ["isSelf"] = isSelf,
+                ["hp"] = c.CurrentHp,
+                ["maxHp"] = c.MaxHp,
+                ["gold"] = p.Gold,
+                ["maxEnergy"] = p.MaxEnergy
+            };
+            if (!isSelf) {
+                try {
+                    string charTitle = Text(() => p.Character.Title.GetFormattedText(), p.Character.Id.Entry);
+                    string displayName = Text(
+                        () => PlatformUtil.GetPlayerNameRaw(RunManager.Instance.NetService.Platform, p.NetId),
+                        c.Name);
+                    row["name"] = string.IsNullOrWhiteSpace(displayName) ? charTitle : displayName;
+                } catch (Exception) { }
+                try {
+                    if (p.Deck?.Cards is { Count: > 0 } deckCards)
+                        row["deck"] = AllyDeckSummary(deckCards);
+                } catch (Exception) { }
+                try {
+                    var relics = p.Relics.Select(AllyRelic).ToArray();
+                    if (relics.Length > 0) row["relics"] = relics;
+                } catch (Exception) { }
+                try {
+                    var potions = p.PotionSlots
+                        .Where(pt => pt != null)
+                        .Select(pt => AllyPotion(pt!))
+                        .ToArray();
+                    if (potions.Length > 0) row["potions"] = potions;
+                } catch (Exception) { }
+            }
+            allies.Add(row);
+        }
+        return allies.ToArray();
+    }
+
+    private static bool IsBasicStrikeOrDefend(CardModel card) {
+        if (card.Rarity != CardRarity.Basic || card.Enchantment != null || card.Affliction != null)
+            return false;
+        string id = card.Id.Entry;
+        return id.StartsWith("STRIKE", StringComparison.OrdinalIgnoreCase)
+            || id.StartsWith("DEFEND", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static Fields[] AllyDeckSummary(IReadOnlyList<CardModel> cards) => cards
+        .GroupBy(c => {
+            int cost = c.EnergyCost.CostsX ? -2 : c.EnergyCost.Canonical;
+            int star = c.HasStarCostX ? -2 : Math.Max(0, c.CanonicalStarCost);
+            return (
+                Id: c.Id.Entry,
+                Title: c.Title,
+                Type: c.Type.ToString(),
+                Rarity: c.Rarity.ToString(),
+                Cost: cost,
+                CostsX: c.EnergyCost.CostsX,
+                Star: star,
+                StarX: c.HasStarCostX,
+                Upgrade: c.CurrentUpgradeLevel,
+                Enchantment: c.Enchantment?.Id.Entry ?? "",
+                EnchantmentAmount: c.Enchantment?.Amount ?? 0,
+                Affliction: c.Affliction?.Id.Entry ?? ""
+            );
+        })
+        .OrderBy(g => g.Key.Type, StringComparer.Ordinal)
+        .ThenBy(g => g.Key.Cost)
+        .ThenBy(g => g.Key.Title, StringComparer.CurrentCulture)
+        .Select(g => {
+            var first = g.First();
+            var row = new Fields {
+                ["id"] = g.Key.Id,
+                ["name"] = g.Key.Title,
+                ["cardType"] = g.Key.Type,
+                ["rarity"] = g.Key.Rarity,
+                ["cost"] = g.Key.Cost,
+                ["upgrade"] = g.Key.Upgrade,
+                ["count"] = g.Count()
+            };
+            if (g.Key.CostsX) row["costX"] = true;
+            if (g.Key.Star > 0) row["starCost"] = g.Key.Star;
+            if (g.Key.StarX) row["starCostX"] = true;
+            if (g.Key.Enchantment.Length > 0) {
+                row["enchantment"] = g.Key.Enchantment;
+                row["enchantmentAmount"] = g.Key.EnchantmentAmount;
+            }
+            if (g.Key.Affliction.Length > 0) row["affliction"] = g.Key.Affliction;
+            try {
+                var keywords = first.Keywords.Select(k => k.ToString()).Distinct(StringComparer.Ordinal).OrderBy(k => k, StringComparer.Ordinal).ToArray();
+                if (keywords.Length > 0) row["keywords"] = keywords;
+            } catch (Exception) { }
+            if (!IsBasicStrikeOrDefend(first)) {
+                string desc = HudStyle.GameText(Text(() => first.GetDescriptionForPile(PileType.Deck, null), ""));
+                if (desc.Length > 0) row["description"] = desc;
+            }
+            return row;
+        })
+        .ToArray();
+
+    private static Fields AllyRelic(RelicModel r) {
+        var row = new Fields {
+            ["id"] = r.Id.Entry,
+            ["name"] = Text(r.Title.GetFormattedText, r.Id.Entry),
+            ["description"] = HudStyle.GameText(Text(() => r.DynamicDescription.GetFormattedText()))
+        };
+        try {
+            if (r.ShowCounter) row["counter"] = r.DisplayAmount;
+            if (r.IsUsedUp || r.IsMelted) row["status"] = "used";
+            else if (r.Status != RelicStatus.Normal) row["status"] = r.Status.ToString().ToLowerInvariant();
+        } catch (Exception) { }
+        return row;
+    }
+
+    private static Fields AllyPotion(PotionModel p) => new() {
+        ["id"] = p.Id.Entry,
+        ["name"] = Text(p.Title.GetFormattedText, p.Id.Entry),
+        ["description"] = HudStyle.GameText(Text(() => p.DynamicDescription.GetFormattedText())),
+        ["target"] = p.TargetType.ToString()
+    };
 }

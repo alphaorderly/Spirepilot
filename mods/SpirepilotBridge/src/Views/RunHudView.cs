@@ -34,16 +34,16 @@ internal sealed class RunHudView : IDisposable {
     private readonly Label cost = HudStyle.OutlinedLabel(true, 2);
     private readonly Label summary = HudStyle.Label();
 
-    private readonly HSeparator metricRule = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
+    private readonly Control metricRule = HudSkins.MakeDivider(8f, 0.65f);
     private readonly HFlowContainer metrics = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
     private readonly List<(HBoxContainer Row, Label Name, Label Value)> cells = new();
 
     private readonly ScrollContainer comparison = new() { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
     private readonly Label comparisonText = HudStyle.Label();
 
-    private static readonly StyleBoxFlat ToggleOffStyle = HudStyle.Chip(HudStyle.StsTealDeep, HudStyle.StsBorder, 6, 2, 5, 1);
-    private static readonly StyleBoxFlat ToggleHoverStyle = HudStyle.Chip(new Color("#213844ee"), HudStyle.Gold.Darkened(.15f), 6, 2, 5, 1);
-    private static readonly StyleBoxFlat ToggleOnStyle = HudStyle.Chip(HudStyle.Warm, HudStyle.Gold, 6, 2, 5, 1);
+    private static readonly StyleBox ToggleOffStyle = HudSkins.ButtonNormal(9, 4);
+    private static readonly StyleBox ToggleHoverStyle = HudSkins.ButtonHover(9, 4);
+    private static readonly StyleBox ToggleOnStyle = HudSkins.ButtonActive(9, 4);
 
     public readonly Button RouteCycle = new();
     private readonly HBoxContainer actionRow = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
@@ -78,8 +78,8 @@ internal sealed class RunHudView : IDisposable {
     private float lastCompareWidth;
     private bool selected;
 
-    private readonly StyleBoxFlat normalPanel = HudStyle.StsCard(HudStyle.StsTeal, HudStyle.StsBorder, 12, 9, 8, 2),
-        accentPanel = HudStyle.StsCard(new Color("#202a22ec"), HudStyle.Gold, 12, 9, 8, 2);
+    private readonly StyleBox normalPanel = HudSkins.Panel(22, 18, 0.96f),
+        accentPanel = HudSkins.PanelGold(22, 18, 0.98f);
 
     public Rect2 PanelRect => panel.GetRect();
     public Rect2 DrawerRect => drawer.Visible ? drawer.GetRect() : default;
@@ -103,14 +103,14 @@ internal sealed class RunHudView : IDisposable {
         panel.AddChild(dockScroll);
         dockScroll.AddChild(dock);
         dock.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-        dock.AddThemeConstantOverride("separation", 6);
+        dock.AddThemeConstantOverride("separation", 9);
 
         // Header row: origin + meaningful status tag (hides noisy "비교" / "COMPARE")
         source.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         source.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
         source.AddThemeColorOverride("font_color", HudStyle.Muted);
-        tabBadge.AddThemeStyleboxOverride("normal", HudStyle.Chip(HudStyle.StsTealDeep, HudStyle.Gold.Darkened(.15f), 6, 1, 5, 1));
-        tabBadge.AddThemeColorOverride("font_color", HudStyle.Gold.Lightened(.12f));
+        tabBadge.AddThemeStyleboxOverride("normal", HudSkins.OctaChip(new Color("#3b2c15ee"), 7, 2));
+        tabBadge.AddThemeColorOverride("font_color", HudStyle.Gold.Lightened(.14f));
         headingRow.AddThemeConstantOverride("separation", 6);
         headingRow.AddChild(source);
         headingRow.AddChild(tabBadge);
@@ -119,7 +119,7 @@ internal sealed class RunHudView : IDisposable {
         // Hero block: optional portrait + title + cost badge + 2-line concise summary
         var hero = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
         hero.AddThemeConstantOverride("separation", 9);
-        artFrame.AddThemeStyleboxOverride("panel", HudStyle.Chip(HudStyle.StsTealDeep, HudStyle.StsRim, 2, 2, 5, 1));
+        artFrame.AddThemeStyleboxOverride("panel", HudSkins.Socket(4, 4));
         artFrame.AddChild(portrait);
         hero.AddChild(artFrame);
 
@@ -144,10 +144,11 @@ internal sealed class RunHudView : IDisposable {
         costWrap.AddChild(cost);
         titleRow.AddChild(costWrap);
 
+        summary.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         summary.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-        summary.MaxLinesVisible = 3;
+        summary.MaxLinesVisible = 4;
         summary.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
-        summary.AddThemeColorOverride("font_color", HudStyle.Ink.Darkened(.12f));
+        summary.AddThemeColorOverride("font_color", HudStyle.Ink.Darkened(.10f));
         copy.AddChild(summary);
         dock.AddChild(hero);
 
@@ -172,22 +173,31 @@ internal sealed class RunHudView : IDisposable {
         drawRow.AddChild(ClearDrawing);
         dock.AddChild(drawRow);
 
-        actionRow.AddThemeConstantOverride("separation", 5);
+        actionRow.AddThemeConstantOverride("separation", 6);
+        RlToggleBtn.CustomMinimumSize = new Vector2(56, 28);
         RlToggleBtn.AddThemeStyleboxOverride("normal", ToggleOnStyle);
         RlToggleBtn.AddThemeStyleboxOverride("hover", ToggleHoverStyle);
         RlToggleBtn.AddThemeStyleboxOverride("pressed", ToggleOnStyle);
+        RlToggleBtn.AddThemeColorOverride("font_outline_color", HudStyle.StsBorder);
+        RlToggleBtn.AddThemeConstantOverride("outline_size", 2);
         RlToggleBtn.Pressed += rlToggleClick;
         actionRow.AddChild(RlToggleBtn);
 
+        HudSkins.StyleButton(ExplainBtn, 9, 4);
+        ExplainBtn.CustomMinimumSize = new Vector2(0, 28);
         ExplainBtn.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         ExplainBtn.Pressed += explainClick;
         actionRow.AddChild(ExplainBtn);
 
-        Guide.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        HudSkins.StyleButton(Guide, 9, 4);
+        Guide.CustomMinimumSize = new Vector2(52, 28);
+        Guide.SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter;
         Guide.FocusMode = Control.FocusModeEnum.None;
         Guide.Pressed += guideClick;
         actionRow.AddChild(Guide);
 
+        HudSkins.StyleButton(DeckBtn, 9, 4);
+        DeckBtn.CustomMinimumSize = new Vector2(64, 28);
         HudIcons.SetButtonIcon(DeckBtn, HudIcons.DeckIcon, 14);
         DeckBtn.Pressed += () => DeckInspector.ToggleSelf();
         actionRow.AddChild(DeckBtn);
@@ -195,7 +205,7 @@ internal sealed class RunHudView : IDisposable {
 
         // Unified STS2 deep-teal details drawer
         Root.AddChild(drawer);
-        drawer.AddThemeStyleboxOverride("panel", HudStyle.StsCard(HudStyle.StsTealDeep, HudStyle.Gold.Darkened(.15f), 12, 10, 8, 2));
+        drawer.AddThemeStyleboxOverride("panel", HudSkins.Panel(20, 16, 0.97f));
         var column = new VBoxContainer();
         column.AddThemeConstantOverride("separation", 6);
         drawer.AddChild(column);
@@ -264,7 +274,7 @@ internal sealed class RunHudView : IDisposable {
             ? "클릭해서 AI 추천 켜기/끄기"
             : "Click to toggle AI recommendations on/off";
         RlToggleBtn.AddThemeStyleboxOverride("normal", enabled ? ToggleOnStyle : ToggleOffStyle);
-        RlToggleBtn.AddThemeColorOverride("font_color", enabled ? HudStyle.Gold.Lightened(.15f) : HudStyle.Muted);
+        RlToggleBtn.AddThemeColorOverride("font_color", enabled ? HudStyle.Gold.Lightened(.36f) : HudStyle.Muted);
     }
 
     public void SyncDeckButton(int cardCount, bool ko) {
@@ -418,17 +428,14 @@ internal sealed class RunHudView : IDisposable {
             topY = Math.Max(topY, MeasureRelicBottom(size) + 8f);
             anchors = anchors.Concat(MapRouteDrawer.ToolControls()).ToList();
         }
-        float width = Math.Min(Math.Clamp(size.X * .21f + (fontSize - 14) * 5f, 250f, 330f), size.X * .34f);
+        float minRowWidth = actionRow.Visible ? actionRow.GetCombinedMinimumSize().X + 52f : 280f;
+        float width = Math.Min(Math.Max(Math.Clamp(size.X * .235f + (fontSize - 14) * 5f, 320f, 404f), minRowWidth), size.X * .40f);
         float baseline = size.Y - margin;
 
-        float innerWidth = Math.Max(64, width - 28);
-        if (summary.Visible) {
-            float line = HudStyle.Regular.GetHeight(fontSize);
-            float measured = HudStyle.Regular.GetMultilineStringSize(summary.Text, HorizontalAlignment.Left,
-                Math.Max(48, innerWidth - (artFrame.Visible ? artFrame.GetCombinedMinimumSize().X + 9 : 0)), fontSize).Y;
-            summary.CustomMinimumSize = new Vector2(0, Math.Clamp(measured + 2, line, 3 * line + 4));
-        }
+        // Let Godot's real CJK/Latin text shaper wrap summary cleanly instead of clamping to a non-CJK font estimate
+        summary.CustomMinimumSize = Vector2.Zero;
         float maxHeight = Math.Max(48, baseline - topY - 24);
+        panel.Size = new Vector2(width, 0);
         float contents = dock.GetCombinedMinimumSize().Y;
         dockScroll.CustomMinimumSize = new Vector2(0, Math.Min(contents, maxHeight));
         dockScroll.MouseFilter = contents > maxHeight ? Control.MouseFilterEnum.Stop : Control.MouseFilterEnum.Ignore;

@@ -6,6 +6,8 @@ use std::time::Duration;
 
 #[cfg(test)]
 pub(crate) use codex::{fetch_shared_tierlist_at, test_codex_at};
+#[cfg(test)]
+pub(crate) use prompt::coop_noncombat_guidance;
 pub use codex::{custom_only_stats, fetch_shared_tierlist, test_codex, Codex, TierQuery};
 pub use llm::{models, test};
 pub use prompt::{advise_fallback, explain_rl, preview};

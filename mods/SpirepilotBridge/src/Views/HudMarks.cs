@@ -52,11 +52,11 @@ internal sealed partial class HudMarks {
 
     public IReadOnlyList<Rect2> ProtectedRects => protectedRects;
 
-    private readonly StyleBoxFlat pillNormal = HudStyle.StsCard(HudStyle.StsTealDeep, HudStyle.StsBorder, 0, 0, 6, 2),
-        pillSelected = HudStyle.StsCard(new Color("#1f2820f0"), HudStyle.Gold, 0, 0, 6, 2),
-        pillSkip = HudStyle.StsCard(new Color("#141d23d8"), HudStyle.StsRim.Darkened(.25f), 0, 0, 6, 1),
-        pillThreatDanger = HudStyle.StsCard(new Color("#2b1514eb"), HudStyle.Danger.Lightened(.08f), 0, 0, 5, 1),
-        pillThreatWarn = HudStyle.StsCard(new Color("#241e12e6"), HudStyle.Gold.Lightened(.05f), 0, 0, 5, 1);
+    private readonly StyleBox pillNormal = HudSkins.Panel(0, 0, 0.96f),
+        pillSelected = HudSkins.PanelGold(0, 0, 0.98f),
+        pillSkip = HudSkins.OctaChip(new Color("#141e25dd"), 0, 0),
+        pillThreatDanger = HudSkins.PanelDanger(0, 0, 0.96f),
+        pillThreatWarn = HudSkins.PanelGold(0, 0, 0.94f);
 
     private static readonly Regex TrailingDelta = new(@"^(?<head>.+?)\s*(?<delta>\([+\-−][^)]+\))$", RegexOptions.Compiled);
     private static readonly HashSet<string> TierLetters = new(StringComparer.OrdinalIgnoreCase) {
@@ -112,12 +112,16 @@ internal sealed partial class HudMarks {
         dirty = true;
     }
 
-    private readonly Dictionary<(Color Fill, Color Rim, int Border), StyleBoxFlat> pillStyleCache = new();
+    private readonly Dictionary<(Color Fill, Color Rim, int Border), StyleBox> pillStyleCache = new();
 
-    private StyleBoxFlat GetPillStyle(Color fill, Color rim, int border) {
+    private StyleBox GetPillStyle(Color fill, Color rim, int border) {
         var key = (fill, rim, border);
         if (!pillStyleCache.TryGetValue(key, out var style)) {
-            style = HudStyle.StsCard(fill, rim, 0, 0, 5, border);
+            bool isGold = rim.R > 0.78f && rim.G > 0.60f;
+            bool isDanger = rim.R > 0.78f && rim.G < 0.60f;
+            style = isDanger ? HudSkins.PanelDanger(0, 0, 0.96f)
+                : isGold ? HudSkins.PanelGold(0, 0, 0.98f)
+                : HudSkins.Panel(0, 0, 0.95f);
             pillStyleCache[key] = style;
         }
         return style;

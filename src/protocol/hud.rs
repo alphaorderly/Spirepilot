@@ -98,14 +98,18 @@ impl Client {
         ai_available: bool,
     ) -> Value {
         let is_combat = frame["screen"] == "combat";
-        let has_advice = advice.is_some_and(|a| {
-            a.choice.is_some()
-                || a.combat_plan.is_some()
-                || !a.options.is_empty()
-                || a.explanation.is_some()
-        });
+        let coop_combat = crate::coach::is_multiplayer(frame) && crate::coach::in_combat(frame);
+        let has_advice = !coop_combat
+            && advice.is_some_and(|a| {
+                a.choice.is_some()
+                    || a.combat_plan.is_some()
+                    || !a.options.is_empty()
+                    || a.explanation.is_some()
+            });
         let rl_active = settings.rl_active_for(is_combat);
-        let status = if !rl_active {
+        let status = if coop_combat {
+            "idle"
+        } else if !rl_active {
             "off"
         } else {
             match live {
@@ -117,16 +121,28 @@ impl Client {
         };
         let combat_active = is_combat && frame["combatTurn"]["playerTurn"] != false;
         let combat_tactics = combat_active.then(|| crate::coach::summarize_combat(frame).to_hud_json());
-        let focus_target = advice.and_then(Advice::combat_focus);
-        let choice = advice.and_then(|a| a.choice.as_deref());
-        let target = advice.and_then(Advice::combat_target);
-        let rl = advice.and_then(|a| a.rl.as_ref());
+        let focus_target = (!coop_combat)
+            .then(|| advice.and_then(Advice::combat_focus))
+            .flatten();
+        let choice = (!coop_combat)
+            .then(|| advice.and_then(|a| a.choice.as_deref()))
+            .flatten();
+        let target = (!coop_combat)
+            .then(|| advice.and_then(Advice::combat_target))
+            .flatten();
+        let rl = (!coop_combat)
+            .then(|| advice.and_then(|a| a.rl.as_ref()))
+            .flatten();
         let rl_supported = rl.is_some_and(|r| r.coverage.is_supported());
         let rl_win_rate = rl.and_then(|r| r.win_rate);
-        let has_explanation = advice.is_some_and(|a| a.explanation.is_some());
-        let error_message = match live {
-            LiveState::Failed(msg) => Some(msg.as_str()),
-            _ => None,
+        let has_explanation = !coop_combat && advice.is_some_and(|a| a.explanation.is_some());
+        let error_message = if coop_combat {
+            None
+        } else {
+            match live {
+                LiveState::Failed(msg) => Some(msg.as_str()),
+                _ => None,
+            }
         };
         json!({
             "protocol": 2, "client": self.id, "session": frame["session"],
@@ -134,7 +150,7 @@ impl Client {
             "status": status, "hidden": hidden,
             "choice": choice, "target": target, "focusTarget": focus_target,
             "selectedRoute": (frame["screen"] == "map").then_some(selected_route).flatten(),
-            "aiAvailable": ai_available,
+            "aiAvailable": !coop_combat && ai_available,
             "rlEnabled": settings.rl_enabled,
             "combatRlEnabled": settings.combat_rl_enabled,
             "coopAutoAi": settings.coop_auto_ai,
@@ -144,7 +160,9 @@ impl Client {
             "error": error_message,
             "combatTactics": combat_tactics,
             "combatState": frame["combatState"],
-            "presentation": advice.map(|a| super::hud_presentation::presentation(frame, a, settings.language == "en"))
+            "presentation": (!coop_combat)
+                .then(|| advice.map(|a| super::hud_presentation::presentation(frame, a, settings.language == "en")))
+                .flatten()
         })
     }
 }
@@ -396,5 +414,31 @@ mod tests {
         );
         assert_eq!(reward_still_on["status"], "idle");
         assert_eq!(reward_still_on["combatRlEnabled"], false);
+
+        // Multiplayer combat disables AI availability and presentation while preserving combatTactics.
+        let coop_combat = json!({
+            "screen":"combat","session":"s","hudOwner":"mod","hudProtocol":2,"hudRevision":6,
+            "run":{"players":2,"block":4},
+            "enemies":[{"id":"E:1","hp":30,"damage":10,"hits":1}],
+            "allies":[
+                {"id":"P:1","isSelf":true,"hp":70,"maxHp":80},
+                {"id":"P:2","isSelf":false,"hp":60,"maxHp":70,"ready":false}
+            ],
+            "combatTurn":{"playerTurn":true,"ready":true}
+        });
+        let coop_wire = client.reply_with_context(
+            &coop_combat,
+            &settings,
+            &LiveState::Idle,
+            None,
+            false,
+            None,
+            true,
+        );
+        assert_eq!(coop_wire["status"], "idle");
+        assert_eq!(coop_wire["aiAvailable"], false);
+        assert!(coop_wire["presentation"].is_null());
+        assert_eq!(coop_wire["combatTactics"]["alliesTotal"], 1);
+        assert_eq!(coop_wire["combatTactics"]["alliesActing"], 1);
     }
 }

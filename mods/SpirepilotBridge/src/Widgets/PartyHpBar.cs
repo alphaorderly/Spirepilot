@@ -3,37 +3,125 @@ using Godot;
 
 namespace SpirepilotBridge;
 
+// Exact Slay the Spire 2 native health bar replica (mirrors scenes/combat/health_bar.tscn):
+// - Fixed 16px native bar height (matches 20x16 / 22x16 / 15x16 official textures with zero vertical blur)
+// - NinePatchRect HpBackground (patch_margin_left/right = 9, top/bottom = 0)
+// - NinePatchRect BlockOutline (visible ONLY when Block > 0, official frost-blue stroke)
+// - Clipped Mask NinePatchRect (health_bar.png, ClipChildrenMode.Only) wrapping HpForeground (health_bar_fill.png)
+//   so fill and incoming damage NEVER bleed past the slanted ends
 internal sealed class PartyHpBar : Control {
     private static readonly Color StsCream = HudStyle.StsCream;
+    private static readonly Color NativeBgTint = new(0.165f, 0.376f, 0.420f, 0.78f);
+    private static readonly Color NativeBlockOutlineTint = new(0.706f, 0.886f, 1.0f, 1.0f);
+    private static readonly Color NativeRedFill = new(0.82f, 0.14f, 0.14f, 1.0f);
+    private static readonly Color NativeLowRedFill = new(0.92f, 0.18f, 0.18f, 1.0f);
+    private static readonly Color NativeBlockFill = new(0.28f, 0.56f, 0.78f, 1.0f);
 
     public int Hp { get; private set; }
     public int MaxHp { get; private set; } = 1;
     public int Block { get; private set; }
     public int Incoming { get; private set; }
 
-    private readonly Label hpLabel = HudStyle.OutlinedLabel(true, 4);
+    private readonly Control barContainer = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
+    private readonly NinePatchRect bgPatch = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
+    private readonly NinePatchRect blockOutline = new() { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false };
+    private readonly Control fgContainer = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
+    private readonly NinePatchRect maskPatch = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
+    private readonly NinePatchRect fgFill = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
+    private readonly ColorRect incomingRect = new() { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false, Color = new Color(0.08f, 0.01f, 0.02f, 0.62f) };
+
+    private readonly Label hpLabel = HudStyle.OutlinedLabel(true, 5);
     private readonly Control blockWrap = new() { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false };
-    private readonly TextureRect blockIcon = HudIcons.MakeIcon(HudIcons.Block, 18);
+    private readonly TextureRect blockIcon = HudIcons.MakeIcon(HudIcons.Block, 22);
     private readonly Label blockLabel = HudStyle.OutlinedLabel(true, 4);
 
     public PartyHpBar(float minWidth, float height, int labelSize) {
-        CustomMinimumSize = new Vector2(minWidth, height);
+        float barHeight = Math.Clamp(height, 15f, 18f);
+        CustomMinimumSize = new Vector2(minWidth, Math.Max(barHeight + 4f, 20f));
         SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
         MouseFilter = Control.MouseFilterEnum.Ignore;
 
+        // Centered 16px bar container (matches native STS2 health_bar.tscn 1:1)
+        barContainer.AnchorLeft = 0f;
+        barContainer.AnchorRight = 1f;
+        barContainer.AnchorTop = 0.5f;
+        barContainer.AnchorBottom = 0.5f;
+        barContainer.OffsetLeft = 0f;
+        barContainer.OffsetRight = 0f;
+        barContainer.OffsetTop = -barHeight * 0.5f;
+        barContainer.OffsetBottom = barHeight * 0.5f;
+        AddChild(barContainer);
+
+        // 1. Official HpBackground NinePatchRect (patch_margin_left/right = 9, top/bottom = 0)
+        bgPatch.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+        bgPatch.OffsetLeft = 1f;
+        bgPatch.OffsetRight = -1f;
+        bgPatch.Texture = HudIcons.Safe(HudIcons.HealthBarBg);
+        bgPatch.PatchMarginLeft = 9;
+        bgPatch.PatchMarginRight = 9;
+        bgPatch.Modulate = NativeBgTint;
+        barContainer.AddChild(bgPatch);
+
+        // 2. Official BlockOutline NinePatchRect (ONLY shown when Block > 0, exactly like STS2!)
+        blockOutline.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+        blockOutline.OffsetLeft = 1f;
+        blockOutline.OffsetRight = -1f;
+        blockOutline.Texture = HudIcons.Safe(HudSkins.OfficialHealthStroke);
+        blockOutline.PatchMarginLeft = 9;
+        blockOutline.PatchMarginRight = 9;
+        blockOutline.Modulate = NativeBlockOutlineTint;
+        barContainer.AddChild(blockOutline);
+
+        // 3. Official HpForegroundContainer + Mask (ClipChildrenMode.Only) so fill NEVER bleeds outside slanted corners
+        fgContainer.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+        fgContainer.OffsetLeft = 5f;
+        fgContainer.OffsetTop = 3f;
+        fgContainer.OffsetRight = -5f;
+        fgContainer.OffsetBottom = -3f;
+        barContainer.AddChild(fgContainer);
+
+        var maskTex = HudIcons.Safe(HudSkins.OfficialHealthMask);
+        maskPatch.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+        maskPatch.Texture = maskTex;
+        maskPatch.PatchMarginLeft = 6;
+        maskPatch.PatchMarginRight = 6;
+        maskPatch.ClipChildren = maskTex != null ? CanvasItem.ClipChildrenMode.Only : CanvasItem.ClipChildrenMode.Disabled;
+        fgContainer.AddChild(maskPatch);
+
+        fgFill.AnchorLeft = 0f;
+        fgFill.AnchorRight = 1f;
+        fgFill.AnchorTop = 0f;
+        fgFill.AnchorBottom = 1f;
+        fgFill.OffsetTop = -3f;
+        fgFill.OffsetBottom = 3f;
+        fgFill.Texture = HudIcons.Safe(HudSkins.OfficialHealthFill);
+        fgFill.PatchMarginLeft = 6;
+        fgFill.PatchMarginRight = 6;
+        fgFill.SelfModulate = NativeRedFill;
+        maskPatch.AddChild(fgFill);
+
+        incomingRect.AnchorTop = 0f;
+        incomingRect.AnchorBottom = 1f;
+        maskPatch.AddChild(incomingRect);
+
+        // 4. Crisp centered HP text (matches STS2 multiplayer_player_state.tscn)
         hpLabel.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+        hpLabel.OffsetTop = -3f;
+        hpLabel.OffsetBottom = 3f;
         hpLabel.HorizontalAlignment = HorizontalAlignment.Center;
         hpLabel.VerticalAlignment = VerticalAlignment.Center;
         hpLabel.AddThemeFontSizeOverride("font_size", labelSize);
         hpLabel.AddThemeColorOverride("font_color", StsCream);
-        hpLabel.AddThemeColorOverride("font_shadow_color", new Color(0f, 0f, 0f, 0.65f));
+        hpLabel.AddThemeColorOverride("font_outline_color", new Color("#0c1419"));
+        hpLabel.AddThemeColorOverride("font_shadow_color", new Color(0f, 0f, 0f, 0.55f));
         hpLabel.AddThemeConstantOverride("shadow_offset_x", 1);
-        hpLabel.AddThemeConstantOverride("shadow_offset_y", 2);
-        AddChild(hpLabel);
+        hpLabel.AddThemeConstantOverride("shadow_offset_y", 1);
+        barContainer.AddChild(hpLabel);
 
-        int iconPx = (int)Math.Clamp(height + 2f, 18f, 26f);
-        blockWrap.CustomMinimumSize = new Vector2(iconPx + 4, iconPx);
+        // 5. Official STS2 Block shield icon sitting cleanly on the left tip when Block > 0
+        int iconPx = 22;
+        blockWrap.CustomMinimumSize = new Vector2(iconPx, iconPx);
         blockWrap.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.CenterLeft);
         blockWrap.Position = new Vector2(-4f, -iconPx * 0.5f);
         blockIcon.CustomMinimumSize = new Vector2(iconPx, iconPx);
@@ -47,8 +135,6 @@ internal sealed class PartyHpBar : Control {
         blockLabel.AddThemeColorOverride("font_color", Colors.White);
         blockWrap.AddChild(blockLabel);
         AddChild(blockWrap);
-
-        Draw += Paint;
     }
 
     public void SetFontSize(int size) {
@@ -61,93 +147,35 @@ internal sealed class PartyHpBar : Control {
         int safeHp = Math.Clamp(hp, 0, safeMax);
         int safeBlock = Math.Max(0, block);
         int safeInc = Math.Max(0, incoming);
-        bool changed = Hp != safeHp || MaxHp != safeMax || Block != safeBlock || Incoming != safeInc;
         Hp = safeHp;
         MaxHp = safeMax;
         Block = safeBlock;
         Incoming = safeInc;
 
-        HudStyle.SetText(hpLabel, $"{Hp} / {MaxHp}");
-        bool lowHp = Hp > 0 && Hp * 100 < MaxHp * 35;
-        hpLabel.AddThemeColorOverride("font_color", Hp == 0 ? HudStyle.Muted : lowHp ? new Color("#ffd4d4") : StsCream);
-
-        blockWrap.Visible = Block > 0;
-        if (Block > 0) HudStyle.SetText(blockLabel, Block.ToString());
-        if (changed) QueueRedraw();
-    }
-
-    private void Paint() {
-        var s = Size;
-        if (s.X < 20f || s.Y < 8f) return;
-
-        float padLeft = Block > 0 ? 10f : 0f;
-        var barRect = new Rect2(padLeft, 0f, Math.Max(10f, s.X - padLeft), s.Y);
-        float ratio = Math.Clamp(Hp / (float)Math.Max(1, MaxHp), 0f, 1f);
-        bool lowHp = Hp > 0 && ratio < 0.35f;
-        bool midHp = Hp > 0 && ratio >= 0.35f && ratio < 0.60f;
+        float ratio = Math.Clamp(Hp / (float)safeMax, 0f, 1f);
         bool hasBlock = Block > 0;
+        bool lowHp = Hp > 0 && ratio < 0.35f;
 
-        if (HudIcons.Safe(HudIcons.HealthBarBg) is { } bgTex) {
-            try { DrawTextureRect(bgTex, barRect, false, new Color(0.12f, 0.22f, 0.27f, 0.92f)); }
-            catch (ObjectDisposedException) { DrawRect(barRect, new Color("#0b1319f0")); }
+        barContainer.OffsetLeft = hasBlock ? 10f : 0f;
+        blockWrap.Visible = hasBlock;
+        blockOutline.Visible = hasBlock;
+        if (hasBlock) HudStyle.SetText(blockLabel, Block.ToString());
+
+        fgFill.Visible = ratio > 0f;
+        fgFill.AnchorRight = ratio;
+        fgFill.SelfModulate = hasBlock ? NativeBlockFill : lowHp ? NativeLowRedFill : NativeRedFill;
+
+        int unblocked = Math.Max(0, Incoming - Block);
+        if (unblocked > 0 && Hp > 0) {
+            float dmgRatio = Math.Clamp(unblocked / (float)safeMax, 0f, ratio);
+            incomingRect.Visible = true;
+            incomingRect.AnchorLeft = Math.Max(0f, ratio - dmgRatio);
+            incomingRect.AnchorRight = ratio;
         } else {
-            DrawRect(barRect, new Color("#0b1319f0"));
+            incomingRect.Visible = false;
         }
 
-        var inner = barRect.Grow(-1.5f);
-        if (ratio > 0f && inner.Size.X > 1f) {
-            float fillW = Math.Max(3f, inner.Size.X * ratio);
-            var fillRect = new Rect2(inner.Position.X, inner.Position.Y, fillW, inner.Size.Y);
-            Color baseFill = hasBlock
-                ? new Color("#387aa3")
-                : lowHp ? new Color("#df3636")
-                : midHp ? new Color("#cc7c27")
-                : new Color("#bf3535");
-            Color topFill = baseFill.Lightened(0.24f);
-            Color botFill = baseFill.Darkened(0.22f);
-
-            DrawPolygon(
-                new Vector2[] {
-                    fillRect.Position,
-                    new(fillRect.End.X, fillRect.Position.Y),
-                    fillRect.End,
-                    new(fillRect.Position.X, fillRect.End.Y)
-                },
-                new[] { topFill, topFill, botFill, botFill }
-            );
-            DrawRect(new Rect2(fillRect.Position.X, fillRect.Position.Y, fillW, Math.Max(2f, fillRect.Size.Y * 0.30f)),
-                new Color(1f, 1f, 1f, 0.16f));
-
-            int unblocked = Math.Max(0, Incoming - Block);
-            if (unblocked > 0 && Hp > 0) {
-                float dmgRatio = Math.Clamp(unblocked / (float)Math.Max(1, MaxHp), 0f, ratio);
-                float dmgW = Math.Max(3f, inner.Size.X * dmgRatio);
-                float dmgX = Math.Max(inner.Position.X, fillRect.End.X - dmgW);
-                var dmgRect = new Rect2(dmgX, inner.Position.Y, fillRect.End.X - dmgX, inner.Size.Y);
-                DrawRect(dmgRect, new Color(0.08f, 0.01f, 0.02f, 0.58f));
-                for (float hx = dmgRect.Position.X - dmgRect.Size.Y; hx < dmgRect.End.X; hx += 6f) {
-                    float x1 = Math.Clamp(hx, dmgRect.Position.X, dmgRect.End.X);
-                    float x2 = Math.Clamp(hx + dmgRect.Size.Y, dmgRect.Position.X, dmgRect.End.X);
-                    if (x2 > x1 + 0.5f) {
-                        float y1 = dmgRect.End.Y - (x1 - hx);
-                        float y2 = dmgRect.End.Y - (x2 - hx);
-                        DrawLine(new Vector2(x1, y1), new Vector2(x2, y2), new Color("#ff7070aa"), 1.2f, true);
-                    }
-                }
-            }
-        }
-
-        if (hasBlock) {
-            float shieldW = Math.Clamp(Block / (float)Math.Max(1, MaxHp), 0.14f, 1f) * inner.Size.X;
-            DrawRect(new Rect2(inner.Position.X, inner.End.Y - 3f, shieldW, 3f), HudStyle.Block.Lightened(.25f));
-        }
-
-        Color rim = hasBlock ? HudStyle.Block.Lightened(.12f)
-            : lowHp ? new Color("#ff6666")
-            : HudStyle.StsRim.Lightened(.08f);
-        if (lowHp || hasBlock)
-            DrawRect(barRect.Grow(1f), new Color(rim.R, rim.G, rim.B, 0.32f), false, 2f);
-        DrawRect(new Rect2(barRect.Position.X + 0.5f, barRect.Position.Y + 0.5f, barRect.Size.X - 1f, barRect.Size.Y - 1f),
-            rim, false, hasBlock || lowHp ? 1.8f : 1.2f);
+        HudStyle.SetText(hpLabel, $"{Hp} / {MaxHp}");
+        hpLabel.AddThemeColorOverride("font_color", Hp == 0 ? HudStyle.Muted : lowHp ? new Color("#ffd4d4") : StsCream);
     }
 }

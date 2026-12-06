@@ -9,8 +9,11 @@ using MegaCrit.Sts2.Core.Entities.Powers;
 using MegaCrit.Sts2.Core.Entities.Relics;
 using MegaCrit.Sts2.Core.Entities.UI;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Cards;
 using MegaCrit.Sts2.Core.Nodes.Screens;
+using MegaCrit.Sts2.Core.Nodes.Screens.Capstones;
+using MegaCrit.Sts2.Core.Nodes.Screens.PauseMenu;
 using MegaCrit.Sts2.Core.Platform;
 using MegaCrit.Sts2.Core.Runs;
 
@@ -39,21 +42,32 @@ internal sealed class DeckInspectorModal : IDisposable {
         private void Paint() {
             var s = Size;
             if (s.X < 10f || s.Y < 4f) return;
-            DrawRect(new Rect2(Vector2.Zero, s), new Color("#0c141ae0"));
+            var barRect = new Rect2(Vector2.Zero, s);
+            if (HudIcons.Safe(HudIcons.HealthBarBg) is { } bgTex) {
+                try { DrawTextureRect(bgTex, barRect, false, new Color(0.08f, 0.13f, 0.17f, 0.92f)); }
+                catch (ObjectDisposedException) { DrawRect(barRect, new Color("#0c141ae0")); }
+            } else {
+                DrawRect(barRect, new Color("#0c141ae0"));
+            }
             int total = atk + skl + pwr + oth;
             if (total <= 0) return;
-            float x = 1f, w = s.X - 2f, h = s.Y - 2f;
+            float x = 2f, w = s.X - 4f, h = s.Y - 4f;
             void Seg(int n, Color c) {
                 if (n <= 0) return;
                 float sw = w * (n / (float)total);
-                DrawRect(new Rect2(x, 1f, Math.Max(2f, sw), h), c);
+                DrawRect(new Rect2(x, 2f, Math.Max(2f, sw), h), c);
                 x += sw;
             }
             Seg(pwr, HudStyle.Power);
             Seg(atk, HudStyle.Attack);
             Seg(skl, HudStyle.Skill);
             Seg(oth, HudStyle.Curse);
-            DrawRect(new Rect2(0.5f, 0.5f, s.X - 1f, s.Y - 1f), HudStyle.StsRim.Darkened(.1f), false, 1f);
+            if (HudIcons.Safe(HudSkins.OfficialHealthStroke) is { } strokeTex) {
+                try { DrawTextureRect(strokeTex, barRect, false, new Color("#476878")); }
+                catch (ObjectDisposedException) { DrawRect(barRect.Grow(-0.5f), HudStyle.StsRim.Darkened(.1f), false, 1f); }
+            } else {
+                DrawRect(new Rect2(0.5f, 0.5f, s.X - 1f, s.Y - 1f), HudStyle.StsRim.Darkened(.1f), false, 1f);
+            }
         }
     }
 
@@ -133,9 +147,17 @@ internal sealed class DeckInspectorModal : IDisposable {
 
             hoverRim.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
             hoverRim.Draw += () => {
-                var r = new Rect2(Vector2.Zero, hoverRim.Size);
-                hoverRim.DrawRect(r.Grow(1f), new Color(HudStyle.Gold.R, HudStyle.Gold.G, HudStyle.Gold.B, 0.25f), false, 4f);
-                hoverRim.DrawRect(r, HudStyle.Gold.Lightened(.18f), false, 2f);
+                var r = new Rect2(Vector2.Zero, hoverRim.Size).Grow(2f);
+                var gold = HudStyle.Gold.Lightened(.18f);
+                float arm = Math.Min(22f, Math.Min(r.Size.X, r.Size.Y) * 0.16f);
+                void Corner(Vector2 p, float dx, float dy) {
+                    hoverRim.DrawLine(p, p + new Vector2(dx * arm, 0), gold, 2.5f, true);
+                    hoverRim.DrawLine(p, p + new Vector2(0, dy * arm), gold, 2.5f, true);
+                }
+                Corner(r.Position, 1f, 1f);
+                Corner(new Vector2(r.End.X, r.Position.Y), -1f, 1f);
+                Corner(new Vector2(r.Position.X, r.End.Y), 1f, -1f);
+                Corner(r.End, -1f, -1f);
             };
             Box.AddChild(hoverRim);
 
@@ -143,19 +165,20 @@ internal sealed class DeckInspectorModal : IDisposable {
             countBadge.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.TopRight);
             countBadge.GrowHorizontal = Control.GrowDirection.Begin;
             countBadge.Position = new Vector2(-4f, 4f);
-            countBadge.AddThemeStyleboxOverride("normal", HudStyle.Chip(HudStyle.Warm, HudStyle.Gold, 7, 2, 6, 2));
-            countBadge.AddThemeColorOverride("font_color", StsCream);
+            countBadge.AddThemeStyleboxOverride("normal", HudSkins.OctaChip(new Color("#2d2010f0"), 7, 2));
+            countBadge.AddThemeColorOverride("font_color", HudStyle.Gold.Lightened(.2f));
             countBadge.AddThemeFontSizeOverride("font_size", 14);
             Box.AddChild(countBadge);
 
             Box.MouseEntered += () => {
                 hoverRim.Visible = true;
                 hoverRim.QueueRedraw();
-                if (Card != null) preview.Show(Card, Pile, Box, placement, Ko, edgeAnchor);
+                // Large native cards are already fully readable; only show hover preview when using tiny fallback tiles.
+                if (fallback.Visible && Card != null) preview.Show(Card, Pile, Box, placement, Ko, edgeAnchor);
             };
             Box.MouseExited += () => {
                 hoverRim.Visible = false;
-                if (Card != null) preview.Hide(Card);
+                if (fallback.Visible && Card != null) preview.Hide(Card);
             };
         }
 
@@ -231,7 +254,7 @@ internal sealed class DeckInspectorModal : IDisposable {
     }
 
     private sealed class ItemCell {
-        public readonly Control Box = new() { CustomMinimumSize = new Vector2(44, 44), MouseFilter = Control.MouseFilterEnum.Stop };
+        public readonly Control Box = new() { CustomMinimumSize = new Vector2(48, 48), MouseFilter = Control.MouseFilterEnum.Stop };
         public readonly TextureRect Icon = new() {
             ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
             StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
@@ -248,12 +271,23 @@ internal sealed class DeckInspectorModal : IDisposable {
             Box.Draw += () => {
                 var s = Box.Size;
                 if (s.X < 8 || s.Y < 8) return;
-                Box.DrawRect(new Rect2(Vector2.Zero, s), EmptySlot ? new Color("#0b141a88") : new Color("#101b22d8"));
-                Color border = EmptySlot ? HudStyle.StsRim.Darkened(.45f) : HaloColor.A > 0.01f ? HaloColor : HudStyle.StsRim;
-                Box.DrawRect(new Rect2(0.5f, 0.5f, s.X - 1f, s.Y - 1f), border, false, HaloColor.A > 0.01f && !EmptySlot ? 2f : 1f);
+                var rect = new Rect2(Vector2.Zero, s);
+                Color tint = EmptySlot
+                    ? new Color(0.72f, 0.78f, 0.84f, 0.72f)
+                    : HaloColor.A > 0.01f
+                        ? new Color(1.18f, 1.06f, 0.78f, 0.98f)
+                        : new Color(1f, 1f, 1f, 0.94f);
+                if (HudIcons.Safe(HudSkins.SlotSocketTex) is { } sock) {
+                    try { Box.DrawTextureRect(sock, rect, false, tint); }
+                    catch (ObjectDisposedException) { Box.DrawRect(rect, new Color("#101b22d8")); }
+                } else {
+                    Box.DrawRect(rect, EmptySlot ? new Color("#0b141a88") : new Color("#101b22d8"));
+                    Color border = EmptySlot ? HudStyle.StsRim.Darkened(.45f) : HaloColor.A > 0.01f ? HaloColor : HudStyle.StsRim;
+                    Box.DrawRect(new Rect2(0.5f, 0.5f, s.X - 1f, s.Y - 1f), border, false, HaloColor.A > 0.01f && !EmptySlot ? 2f : 1f);
+                }
             };
             Icon.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
-            Icon.OffsetLeft = 4; Icon.OffsetTop = 4; Icon.OffsetRight = -4; Icon.OffsetBottom = -4;
+            Icon.OffsetLeft = 6; Icon.OffsetTop = 6; Icon.OffsetRight = -6; Icon.OffsetBottom = -6;
             Box.AddChild(Icon);
 
             Counter.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.BottomRight);
@@ -398,20 +432,21 @@ internal sealed class DeckInspectorModal : IDisposable {
     private enum DeckPileTab { Deck, Draw, Discard, Exhaust }
     private enum DeckSortMode { Type, Cost, Rarity, Alpha }
 
-    private static readonly StyleBoxFlat TabNormal = HudStyle.Chip(HudStyle.StsTealDeep, HudStyle.StsRim, 10, 4, 6, 1);
-    private static readonly StyleBoxFlat TabHover = HudStyle.Chip(new Color("#223a47ee"), HudStyle.Gold, 10, 4, 6, 1);
-    private static readonly StyleBoxFlat TabActive = HudStyle.Chip(HudStyle.Warm, HudStyle.Gold, 10, 4, 6, 2);
+    private static readonly StyleBox TabNormal = HudSkins.SwitcherTab(false, false, 12, 5);
+    private static readonly StyleBox TabHover = HudSkins.SwitcherTab(false, true, 12, 5);
+    private static readonly StyleBox TabActive = HudSkins.SwitcherTab(true, false, 12, 5);
 
-    private static readonly StyleBoxFlat SortNormal = HudStyle.Chip(new Color("#101b22cc"), HudStyle.StsRim.Darkened(.15f), 8, 3, 5, 1);
-    private static readonly StyleBoxFlat SortActive = HudStyle.Chip(new Color("#2c2518ee"), HudStyle.Gold, 8, 3, 5, 2);
+    private static readonly StyleBox SortNormal = HudSkins.TabOnBarNormal(9, 4);
+    private static readonly StyleBox SortHover = HudSkins.TabOnBarHover(9, 4);
+    private static readonly StyleBox SortActive = HudSkins.TabOnBarActive(9, 4);
 
-    private static readonly StyleBoxFlat SelfBadgeStyle = HudStyle.Chip(HudStyle.Warm, HudStyle.Gold, 6, 1, 5, 1);
-    private static readonly StyleBoxFlat HandBarNormal = HudStyle.Chip(new Color("#13212ae0"), HudStyle.StsRim.Darkened(.15f), 10, 5, 6, 1);
-    private static readonly StyleBoxFlat HandBarHover = HudStyle.Chip(new Color("#1d313eee"), HudStyle.Gold.Darkened(.1f), 10, 5, 6, 1);
+    private static readonly StyleBox SelfBadgeStyle = HudStyle.Chip(new Color("#3b2a12f0"), HudStyle.Gold, 7, 1, 4, 1);
+    private static readonly StyleBox HandBarNormal = HudSkins.ButtonNormal(12, 5);
+    private static readonly StyleBox HandBarHover = HudSkins.ButtonHover(12, 5);
 
-    private static readonly StyleBoxFlat ModalPowerBuff = HudStyle.Chip(HudStyle.StsTealDeep, HudStyle.Positive, 6, 3, 5, 1);
-    private static readonly StyleBoxFlat ModalPowerDebuff = HudStyle.Chip(HudStyle.StsTealDeep, HudStyle.Danger, 6, 3, 5, 1);
-    private static readonly StyleBoxFlat ModalPowerNeutral = HudStyle.Chip(HudStyle.StsTealDeep, HudStyle.StsRim, 6, 3, 5, 1);
+    private static readonly StyleBox ModalPowerBuff = HudSkins.OctaChip(new Color("#163228ea"), 8, 3);
+    private static readonly StyleBox ModalPowerDebuff = HudSkins.OctaChip(new Color("#3b1a1dea"), 8, 3);
+    private static readonly StyleBox ModalPowerNeutral = HudSkins.OctaChip(new Color("#16252eea"), 8, 3);
     private static readonly Dictionary<CardType, StyleBoxFlat> HandTileStyles = new();
 
     private static StyleBoxFlat HandTileStyle(CardType type) {
@@ -447,7 +482,7 @@ internal sealed class DeckInspectorModal : IDisposable {
     private readonly HBoxContainer switcherBar = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
     private readonly List<SwitcherPill> switcherPool = new();
 
-    private readonly PartyHpBar modalHpBar = new(176f, 24f, 14);
+    private readonly PartyHpBar modalHpBar = new(196f, 16f, 13) { SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter };
     private readonly HBoxContainer modalEnergyWrap = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
     private readonly TextureRect modalEnergyIcon = HudIcons.MakeIcon(HudIcons.Energy(), 22);
     private readonly Label modalEnergyLabel = HudStyle.OutlinedLabel(true, 3);
@@ -490,7 +525,7 @@ internal sealed class DeckInspectorModal : IDisposable {
     private readonly HBoxContainer handRow = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
     private readonly Label handEmpty = HudStyle.OutlinedLabel(false, 2);
     private readonly List<NativeCardTile> handPool = new();
-    private readonly HSeparator handSeparator = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
+    private readonly Control handSeparator = HudSkins.MakeDivider(8f, 0.58f);
 
     private readonly Control deckToolbarWrap = new() { CustomMinimumSize = new Vector2(0, 42), SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, MouseFilter = Control.MouseFilterEnum.Ignore };
     private readonly HBoxContainer pileTabsRow = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
@@ -554,10 +589,12 @@ internal sealed class DeckInspectorModal : IDisposable {
             MouseDefaultCursorShape = Control.CursorShape.PointingHand
         };
         btn.AddThemeStyleboxOverride("normal", SortNormal);
-        btn.AddThemeStyleboxOverride("hover", TabHover);
+        btn.AddThemeStyleboxOverride("hover", SortHover);
         btn.AddThemeStyleboxOverride("pressed", SortActive);
-        btn.AddThemeColorOverride("font_color", HudStyle.Ink);
-        btn.AddThemeColorOverride("font_hover_color", HudStyle.Gold);
+        btn.AddThemeColorOverride("font_color", HudStyle.StsCream);
+        btn.AddThemeColorOverride("font_hover_color", HudStyle.Gold.Lightened(.18f));
+        btn.AddThemeColorOverride("font_outline_color", HudStyle.StsBorder);
+        btn.AddThemeConstantOverride("outline_size", 3);
         return btn;
     }
 
@@ -572,37 +609,41 @@ internal sealed class DeckInspectorModal : IDisposable {
             }
         };
 
-        modalPanel.AddThemeStyleboxOverride("panel", HudStyle.StsCard(new Color("#0e1a22fb"), HudStyle.Gold.Darkened(.1f), 18, 14, 12, 2));
+        modalPanel.AddThemeStyleboxOverride("panel", HudSkins.ModalFrame(28, 22));
         modalBackdrop.AddChild(modalPanel);
 
         var rootCol = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, SizeFlagsVertical = Control.SizeFlags.ExpandFill, MouseFilter = Control.MouseFilterEnum.Ignore };
         rootCol.AddThemeConstantOverride("separation", 10);
         modalPanel.AddChild(rootCol);
 
-        // Top Header: Portrait + Name + (Me badge) + Switcher (co-op only) + Vitals + Native Deck + Close
+        // Top Header: Portrait Medallion + Name + Switcher Plaques + Vitals + Native Deck + Close
         var header = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
         header.AddThemeConstantOverride("separation", 10);
 
-        header.AddChild(modalCharIcon);
-        var titleCol = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+        var portraitMedallion = new PanelContainer { SizeFlagsVertical = Control.SizeFlags.ShrinkCenter, MouseFilter = Control.MouseFilterEnum.Ignore };
+        portraitMedallion.AddThemeStyleboxOverride("panel", HudSkins.Socket(4, 4));
+        portraitMedallion.AddChild(modalCharIcon);
+        header.AddChild(portraitMedallion);
+
+        var titleCol = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore, SizeFlagsVertical = Control.SizeFlags.ShrinkCenter };
         titleCol.AddThemeConstantOverride("separation", 1);
         var nameRow = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
         nameRow.AddThemeConstantOverride("separation", 6);
         modalPlayerTitle.AddThemeColorOverride("font_color", StsCream);
         nameRow.AddChild(modalPlayerTitle);
         selfBadge.AddThemeStyleboxOverride("normal", SelfBadgeStyle);
-        selfBadge.AddThemeColorOverride("font_color", HudStyle.Gold.Lightened(.18f));
+        selfBadge.AddThemeColorOverride("font_color", HudStyle.Gold.Lightened(.38f));
         selfBadge.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
         selfBadge.Visible = false;
         nameRow.AddChild(selfBadge);
         modalReadyIcon.Visible = false;
         nameRow.AddChild(modalReadyIcon);
         titleCol.AddChild(nameRow);
-        modalCharSub.AddThemeColorOverride("font_color", HudStyle.Gold.Lightened(.12f));
+        modalCharSub.AddThemeColorOverride("font_color", HudStyle.Gold.Lightened(.10f));
         titleCol.AddChild(modalCharSub);
         header.AddChild(titleCol);
 
-        switcherBar.AddThemeConstantOverride("separation", 5);
+        switcherBar.AddThemeConstantOverride("separation", 4);
         switcherBar.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         switcherBar.Alignment = BoxContainer.AlignmentMode.Center;
         header.AddChild(switcherBar);
@@ -623,35 +664,30 @@ internal sealed class DeckInspectorModal : IDisposable {
         modalStarWrap.AddChild(modalStarLabel);
         header.AddChild(modalStarWrap);
 
-        modalNativeDeckBtn.AddThemeStyleboxOverride("normal", TabNormal);
-        modalNativeDeckBtn.AddThemeStyleboxOverride("hover", TabHover);
-        modalNativeDeckBtn.AddThemeStyleboxOverride("pressed", TabActive);
-        modalNativeDeckBtn.AddThemeColorOverride("font_color", HudStyle.Ink);
-        modalNativeDeckBtn.AddThemeColorOverride("font_hover_color", HudStyle.Gold);
+        HudSkins.StyleButton(modalNativeDeckBtn, 11, 5);
         HudIcons.SetButtonIcon(modalNativeDeckBtn, HudIcons.DeckIcon, 18);
         modalNativeDeckBtn.Pressed += OpenNativeDeck;
         header.AddChild(modalNativeDeckBtn);
 
-        modalCloseBtn.AddThemeStyleboxOverride("normal", TabNormal);
-        modalCloseBtn.AddThemeStyleboxOverride("hover", TabHover);
-        modalCloseBtn.AddThemeStyleboxOverride("pressed", TabActive);
-        modalCloseBtn.AddThemeColorOverride("font_color", HudStyle.Ink);
-        modalCloseBtn.AddThemeColorOverride("font_hover_color", HudStyle.Gold);
-        HudIcons.SetButtonIcon(modalCloseBtn, HudIcons.CloseX, 14);
+        HudSkins.StyleButton(modalCloseBtn, 10, 5);
+        HudIcons.SetButtonIcon(modalCloseBtn, HudIcons.CloseX, 13);
         modalCloseBtn.Pressed += Close;
         header.AddChild(modalCloseBtn);
         rootCol.AddChild(header);
 
-        rootCol.AddChild(new HSeparator { MouseFilter = Control.MouseFilterEnum.Ignore });
+        rootCol.AddChild(HudSkins.MakeDivider(10f, 0.85f));
 
-        // Main Split: Left (Powers + Relics + Potions) | Right (Hand + Deck Viewer)
+        // Main Split: Left Recessed Folio (Powers + Relics + Potions + Official Back Banner) | Right (Hand + Deck Gallery)
         var body = new HBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, SizeFlagsVertical = Control.SizeFlags.ExpandFill, MouseFilter = Control.MouseFilterEnum.Ignore };
         body.AddThemeConstantOverride("separation", 16);
         rootCol.AddChild(body);
 
+        var leftTray = new PanelContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill, MouseFilter = Control.MouseFilterEnum.Ignore };
+        leftTray.AddThemeStyleboxOverride("panel", HudSkins.RecessedTray(16, 14));
         leftCol.SizeFlagsVertical = Control.SizeFlags.ExpandFill;
-        leftCol.AddThemeConstantOverride("separation", 8);
-        body.AddChild(leftCol);
+        leftCol.AddThemeConstantOverride("separation", 9);
+        leftTray.AddChild(leftCol);
+        body.AddChild(leftTray);
 
         powerSection.AddThemeConstantOverride("separation", 6);
         powerHeading.AddThemeColorOverride("font_color", HudStyle.Positive.Lightened(.12f));
@@ -662,42 +698,35 @@ internal sealed class DeckInspectorModal : IDisposable {
         powerEmpty.AddThemeColorOverride("font_color", HudStyle.Muted);
         powerEmpty.Visible = false;
         powerSection.AddChild(powerEmpty);
-        powerSection.AddChild(new HSeparator { MouseFilter = Control.MouseFilterEnum.Ignore });
+        powerSection.AddChild(HudSkins.MakeDivider(8f, 0.52f));
         leftCol.AddChild(powerSection);
 
         relicHeading.AddThemeColorOverride("font_color", HudStyle.Gold.Lightened(.12f));
         leftCol.AddChild(relicHeading);
-        relicGrid.AddThemeConstantOverride("h_separation", 6);
-        relicGrid.AddThemeConstantOverride("v_separation", 6);
+        relicGrid.AddThemeConstantOverride("h_separation", 7);
+        relicGrid.AddThemeConstantOverride("v_separation", 7);
         relicScroll.AddChild(relicGrid);
         leftCol.AddChild(relicScroll);
         relicEmpty.AddThemeColorOverride("font_color", HudStyle.Muted);
         relicEmpty.Visible = false;
         leftCol.AddChild(relicEmpty);
 
-        leftCol.AddChild(new HSeparator { MouseFilter = Control.MouseFilterEnum.Ignore });
+        leftCol.AddChild(HudSkins.MakeDivider(8f, 0.52f));
 
         potionHeading.AddThemeColorOverride("font_color", HudStyle.Skill.Lightened(.15f));
         leftCol.AddChild(potionHeading);
-        potionGrid.AddThemeConstantOverride("h_separation", 6);
-        potionGrid.AddThemeConstantOverride("v_separation", 6);
+        potionGrid.AddThemeConstantOverride("h_separation", 7);
+        potionGrid.AddThemeConstantOverride("v_separation", 7);
         leftCol.AddChild(potionGrid);
         potionEmpty.AddThemeColorOverride("font_color", HudStyle.Muted);
         potionEmpty.Visible = false;
         leftCol.AddChild(potionEmpty);
 
-        var backSpacer = new Control { CustomMinimumSize = new Vector2(0, 4), MouseFilter = Control.MouseFilterEnum.Ignore };
+        var backSpacer = new Control { CustomMinimumSize = new Vector2(0, 6), MouseFilter = Control.MouseFilterEnum.Ignore };
         leftCol.AddChild(backSpacer);
-        modalBackBtn.AddThemeStyleboxOverride("normal", TabNormal);
-        modalBackBtn.AddThemeStyleboxOverride("hover", TabHover);
-        modalBackBtn.AddThemeStyleboxOverride("pressed", TabActive);
-        modalBackBtn.AddThemeColorOverride("font_color", StsCream);
-        modalBackBtn.AddThemeColorOverride("font_hover_color", HudStyle.Gold);
-        HudIcons.SetButtonIcon(modalBackBtn, HudIcons.BackButton ?? HudIcons.CloseX, 22);
+        HudSkins.StyleOfficialBackButton(modalBackBtn, 16, 7);
         modalBackBtn.Pressed += Close;
         leftCol.AddChild(modalBackBtn);
-
-        body.AddChild(new VSeparator { MouseFilter = Control.MouseFilterEnum.Ignore });
 
         // Right Column
         rightCol.AddThemeConstantOverride("separation", 8);
@@ -710,6 +739,8 @@ internal sealed class DeckInspectorModal : IDisposable {
         handToggleBtn.AddThemeStyleboxOverride("pressed", HandBarHover);
         handToggleBtn.AddThemeColorOverride("font_color", HudStyle.Gold.Lightened(.15f));
         handToggleBtn.AddThemeColorOverride("font_hover_color", StsCream);
+        handToggleBtn.AddThemeColorOverride("font_outline_color", HudStyle.StsBorder);
+        handToggleBtn.AddThemeConstantOverride("outline_size", 2);
         handToggleBtn.Pressed += ToggleHandSection;
         handSection.AddChild(handToggleBtn);
         handRow.AddThemeConstantOverride("separation", 8);
@@ -721,7 +752,7 @@ internal sealed class DeckInspectorModal : IDisposable {
         rightCol.AddChild(handSection);
         rightCol.AddChild(handSeparator);
 
-        // Toolbar: Pile tabs (in combat) or Deck title badge (out of combat) | Spacer | Sort controls + View toggle
+        // Toolbar: Official STS2 color_tab_bar tinted into our dark slate-bronze world + seamless text tabs
         if (HudIcons.ColorTabBar is { } tabBarTex) {
             var deckToolbarBg = new TextureRect {
                 ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
@@ -729,18 +760,18 @@ internal sealed class DeckInspectorModal : IDisposable {
                 MouseFilter = Control.MouseFilterEnum.Ignore
             };
             HudIcons.SetTexture(deckToolbarBg, tabBarTex);
-            deckToolbarBg.Modulate = new Color(0.85f, 0.92f, 0.98f, 0.85f);
+            deckToolbarBg.Modulate = new Color(0.44f, 0.56f, 0.64f, 0.92f);
             deckToolbarBg.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
             deckToolbarWrap.AddChild(deckToolbarBg);
         }
         var barHBox = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
         barHBox.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
-        barHBox.OffsetLeft = 10; barHBox.OffsetRight = -10;
+        barHBox.OffsetLeft = 14; barHBox.OffsetRight = -14;
         barHBox.OffsetTop = 4; barHBox.OffsetBottom = -4;
         barHBox.AddThemeConstantOverride("separation", 8);
         deckToolbarWrap.AddChild(barHBox);
 
-        pileTabsRow.AddThemeConstantOverride("separation", 5);
+        pileTabsRow.AddThemeConstantOverride("separation", 4);
         foreach (var (tab, btn) in pileTabButtons) {
             var captured = tab;
             btn.Pressed += () => {
@@ -755,7 +786,7 @@ internal sealed class DeckInspectorModal : IDisposable {
         barHBox.AddChild(pileTabsRow);
 
         deckOnlyBadge.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
-        deckOnlyBadge.AddThemeColorOverride("font_color", HudStyle.Gold.Lightened(.15f));
+        deckOnlyBadge.AddThemeColorOverride("font_color", HudStyle.Gold.Lightened(.18f));
         deckOnlyBadge.Visible = false;
         barHBox.AddChild(deckOnlyBadge);
 
@@ -763,7 +794,7 @@ internal sealed class DeckInspectorModal : IDisposable {
         barHBox.AddChild(flexSpacer);
 
         var sortRow = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
-        sortRow.AddThemeConstantOverride("separation", 4);
+        sortRow.AddThemeConstantOverride("separation", 2);
         foreach (var (sort, btn) in sortButtons) {
             var captured = sort;
             btn.Pressed += () => {
@@ -781,9 +812,9 @@ internal sealed class DeckInspectorModal : IDisposable {
         barHBox.AddChild(sortDivider);
 
         viewToggleBtn.AddThemeStyleboxOverride("normal", SortNormal);
-        viewToggleBtn.AddThemeStyleboxOverride("hover", TabHover);
+        viewToggleBtn.AddThemeStyleboxOverride("hover", SortHover);
         viewToggleBtn.AddThemeStyleboxOverride("pressed", SortActive);
-        viewToggleBtn.AddThemeColorOverride("font_color", HudStyle.Ink);
+        viewToggleBtn.AddThemeColorOverride("font_color", HudStyle.StsCream);
         viewToggleBtn.Pressed += () => {
             savedCompactList = !savedCompactList;
             deckScroll.ScrollVertical = 0;
@@ -858,9 +889,22 @@ internal sealed class DeckInspectorModal : IDisposable {
         if (!IsOpen) return false;
         if (ev is InputEventKey { Pressed: true, Echo: false, Keycode: Key.Escape }) {
             Close();
+            DismissLeakedPauseMenu();
             return true;
         }
         return false;
+    }
+
+    internal static void DismissLeakedPauseMenu() {
+        void TryClose() {
+            try {
+                if (NCapstoneContainer.Instance is { } cap && GodotObject.IsInstanceValid(cap) && cap.InUse
+                    && cap.CurrentCapstoneScreen is NPauseMenu or NCapstoneSubmenuStack) {
+                    cap.Close();
+                }
+            } catch (Exception) { }
+        }
+        Callable.From(TryClose).CallDeferred();
     }
 
     public void Open(ulong id) {
@@ -958,12 +1002,16 @@ internal sealed class DeckInspectorModal : IDisposable {
         if (showSwitcher) {
             while (switcherPool.Count < orderedIds.Count) {
                 var pill = new SwitcherPill();
-                pill.Btn.AddThemeFontSizeOverride("font_size", Math.Max(11, fontSize - 1));
+                pill.Btn.CustomMinimumSize = new Vector2(72, 32);
+                pill.Btn.Alignment = HorizontalAlignment.Center;
+                pill.Btn.AddThemeFontSizeOverride("font_size", Math.Max(12, fontSize - 1));
                 pill.Btn.AddThemeConstantOverride("icon_max_width", 20);
                 pill.Btn.AddThemeStyleboxOverride("hover", TabHover);
                 pill.Btn.AddThemeStyleboxOverride("pressed", TabActive);
-                pill.Btn.AddThemeColorOverride("font_hover_color", HudStyle.Gold);
-                pill.Btn.AddThemeColorOverride("font_pressed_color", HudStyle.Gold);
+                pill.Btn.AddThemeColorOverride("font_hover_color", HudStyle.Gold.Lightened(.18f));
+                pill.Btn.AddThemeColorOverride("font_pressed_color", HudStyle.Gold.Lightened(.20f));
+                pill.Btn.AddThemeColorOverride("font_outline_color", HudStyle.StsBorder);
+                pill.Btn.AddThemeConstantOverride("outline_size", 3);
                 pill.Btn.Pressed += () => {
                     if (selectedPlayerId != pill.PlayerId) Open(pill.PlayerId);
                 };
@@ -981,7 +1029,7 @@ internal sealed class DeckInspectorModal : IDisposable {
                 pill.Btn.Text = snap.IsSelf ? (ko ? "나" : "Me") : snap.Name;
                 HudIcons.SetButtonIcon(pill.Btn, snap.CharacterIcon, 20);
                 pill.Btn.AddThemeStyleboxOverride("normal", active ? TabActive : TabNormal);
-                pill.Btn.AddThemeColorOverride("font_color", active ? HudStyle.Gold : HudStyle.Ink);
+                pill.Btn.AddThemeColorOverride("font_color", active ? HudStyle.Gold.Lightened(.38f) : StsCream);
             }
         }
 

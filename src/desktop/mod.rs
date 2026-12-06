@@ -585,6 +585,19 @@ impl Desktop {
             let rl_supported = rl_summary.is_some_and(|(ok, _, _)| ok);
             let has_fallback = self.coach.has_fallback_advice();
             ui.horizontal_wrapped(|ui| {
+                if is_multiplayer && in_combat {
+                    icons::show(ui, icons::UiIcon::CoopCrest, 15.0);
+                    ui.label(
+                        RichText::new(tr(
+                            en,
+                            "협동 전투 · 전투 AI 추천 미제공 (보상·상점·지도 등 비전투 화면에서 AI 추천 지원)",
+                            "Co-op combat · Combat AI disabled (AI advice is available on non-combat screens)",
+                        ))
+                        .size(13.0)
+                        .color(MUTED),
+                    );
+                    return;
+                }
                 if is_combat {
                     let toggle_label = if rl_active {
                         tr(en, "전투 AI 켬", "Combat AI On")

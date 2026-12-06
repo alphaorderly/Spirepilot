@@ -32,13 +32,13 @@ internal sealed partial class CombatDockView {
         int Count, CardModel Sample);
 
     private sealed class PileTracker {
-        private static readonly StyleBoxFlat BarStyle = HudStyle.Chip(new Color("#0f1b23e8"), HudStyle.StsRim, 5, 3, 6, 1);
-        private static readonly StyleBoxFlat ToggleNormal = HudStyle.Chip(HudStyle.StsTealDeep, HudStyle.StsRim, 5, 1, 4, 1);
-        private static readonly StyleBoxFlat ToggleHover = HudStyle.Chip(new Color("#213844ee"), HudStyle.Gold, 5, 1, 4, 1);
-        private static readonly StyleBoxFlat TogglePressed = HudStyle.Chip(HudStyle.Warm, HudStyle.Gold, 5, 1, 4, 1);
-        private static readonly StyleBoxFlat TabActive = HudStyle.Chip(HudStyle.Warm, HudStyle.Gold, 7, 2, 5, 1);
-        private static readonly StyleBoxFlat TabInactive = HudStyle.Chip(HudStyle.StsTealDeep, HudStyle.StsBorder, 7, 2, 5, 1);
-        private static readonly StyleBoxFlat TabHover = HudStyle.Chip(new Color("#213844ee"), HudStyle.Gold.Darkened(.15f), 7, 2, 5, 1);
+        private static readonly StyleBox BarStyle = HudSkins.Panel(13, 9, 0.94f);
+        private static readonly StyleBox ToggleNormal = HudSkins.ButtonNormal(6, 2);
+        private static readonly StyleBox ToggleHover = HudSkins.ButtonHover(6, 2);
+        private static readonly StyleBox TogglePressed = HudSkins.ButtonActive(6, 2);
+        private static readonly StyleBox TabActive = HudSkins.ButtonActive(8, 2);
+        private static readonly StyleBox TabInactive = HudSkins.ButtonNormal(8, 2);
+        private static readonly StyleBox TabHover = HudSkins.ButtonHover(8, 2);
 
         public readonly PanelContainer HeaderBar = new() { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, MouseFilter = Control.MouseFilterEnum.Stop };
         public readonly HBoxContainer HeaderRow = new() { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, MouseFilter = Control.MouseFilterEnum.Ignore };
@@ -143,6 +143,7 @@ internal sealed partial class CombatDockView {
             if (onDeckClick != null) {
                 DeckBtn = new Button {
                     Visible = true,
+                    CustomMinimumSize = new Vector2(54, 24),
                     SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
                     FocusMode = Control.FocusModeEnum.None,
                     MouseDefaultCursorShape = Control.CursorShape.PointingHand

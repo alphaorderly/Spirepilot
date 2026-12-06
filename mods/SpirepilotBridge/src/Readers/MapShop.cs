@@ -225,19 +225,7 @@ internal static class MapReader {
         }
         var graph = BuildGraph(state, player, controls, mapScreen, out var options);
         if (state.Players.Count > 1) {
-            var allies = new List<Fields>();
-            foreach (var p in state.Players) {
-                var c = p.Creature;
-                allies.Add(new Fields {
-                    ["id"] = p.NetId.ToString(),
-                    ["character"] = p.Character.Id.Entry,
-                    ["isSelf"] = p == player,
-                    ["hp"] = c.CurrentHp,
-                    ["maxHp"] = c.MaxHp,
-                    ["gold"] = p.Gold
-                });
-            }
-            frame["allies"] = allies;
+            frame["allies"] = RunReader.ReadAllies(state, player);
         }
         scene.DecisionOwner = mapScreen;
         frame["screen"] = "map";

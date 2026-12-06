@@ -451,7 +451,6 @@ pub(crate) fn presentation(state: &Value, advice: &Advice, en: bool) -> Value {
             "defensive" => tr(en, "방어", "DEFEND"),
             "aggressive" => tr(en, "공세", "OFFENSE"),
             "setup" => tr(en, "세팅", "SETUP"),
-            "coop" => tr(en, "협동", "CO-OP"),
             _ => tr(en, "브리핑", "BRIEF"),
         }
     } else if selected_option.is_some_and(is_skip) {

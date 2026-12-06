@@ -2,7 +2,7 @@
 //!
 //! All tactical combat decisions and lethal detection are now handled by `src/rl/` (`spire-mentor`).
 //! This module retains only trivial incoming-damage / block / ally counts for HUD numeric readouts
-//! and the fallback combat prompt parser for RL-unsupported situations (e.g. co-op multiplayer).
+//! and the fallback combat prompt parser for solo RL-unsupported situations (e.g. newly patched content).
 
 mod types;
 
@@ -86,7 +86,7 @@ pub fn needs_target(opt: &Value) -> bool {
     matches!(s(opt, "target"), "AnyEnemy" | "AnyAlly" | "AnyPlayer")
 }
 
-/// JSON schema for the RL-unsupported manual combat fallback prompt (e.g. co-op multiplayer).
+/// JSON schema for the RL-unsupported manual combat fallback prompt (solo unsupported content).
 pub fn fallback_schema() -> Value {
     json!({
         "type": "object",
@@ -111,7 +111,6 @@ pub fn fallback_schema() -> Value {
                 }
             },
             "contingencies": { "type": "array", "items": { "type": "string" } },
-            "coopNote": { "type": "string" },
             "openingSteps": {
                 "type": "array",
                 "items": {
@@ -126,7 +125,7 @@ pub fn fallback_schema() -> Value {
                 }
             }
         },
-        "required": ["headline", "summary", "priorityTarget", "targetReason", "cardGuides", "contingencies", "coopNote", "openingSteps"],
+        "required": ["headline", "summary", "priorityTarget", "targetReason", "cardGuides", "contingencies", "openingSteps"],
         "additionalProperties": false
     })
 }
@@ -158,11 +157,10 @@ struct RawFallbackBriefing {
     target_reason: String,
     card_guides: Vec<RawCardGuide>,
     contingencies: Vec<String>,
-    coop_note: String,
     opening_steps: Vec<RawStep>,
 }
 
-/// Parse an LLM fallback combat briefing for RL-unsupported fights (e.g. co-op).
+/// Parse an LLM fallback combat briefing for solo RL-unsupported fights.
 pub fn parse_fallback(
     input: &Value,
     reply: Value,
@@ -281,11 +279,7 @@ pub fn parse_fallback(
 
     let briefing = CombatBriefing {
         headline: headline.to_owned(),
-        plan_style: if !raw.coop_note.trim().is_empty() {
-            "coop".into()
-        } else {
-            "balanced".into()
-        },
+        plan_style: "balanced".into(),
         focus: String::new(),
         summary: raw.summary.trim().to_owned(),
         priority_target,
@@ -299,7 +293,6 @@ pub fn parse_fallback(
             .filter(|c| !c.is_empty())
             .take(3)
             .collect(),
-        coop_note: raw.coop_note.trim().to_owned(),
         opening_steps: steps.clone(),
         opening_next: 0,
         opening_stale: false,

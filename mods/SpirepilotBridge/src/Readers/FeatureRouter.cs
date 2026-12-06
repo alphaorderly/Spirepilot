@@ -58,22 +58,8 @@ internal static class FeatureRouter {
                 if (!Equals(frame["screen"], "map")) {
                     guard("mapGraph", () => MapReader.AttachGraph(frame, state, player));
                 }
-                if (state.Players.Count > 1 && !frame.ContainsKey("allies")) {
-                    guard("allies", () => {
-                        var allies = new List<Fields>(state.Players.Count);
-                        foreach (var p in state.Players) {
-                            var c = p.Creature;
-                            allies.Add(new Fields {
-                                ["id"] = p.NetId.ToString(),
-                                ["character"] = p.Character.Id.Entry,
-                                ["isSelf"] = p == player,
-                                ["hp"] = c.CurrentHp,
-                                ["maxHp"] = c.MaxHp,
-                                ["gold"] = p.Gold
-                            });
-                        }
-                        frame["allies"] = allies;
-                    });
+                if (state.Players.Count > 1 && !frame.ContainsKey("allies") && !Equals(frame["inCombat"], true)) {
+                    guard("allies", () => frame["allies"] = RunReader.ReadAllies(state, player));
                 }
             }
         }
