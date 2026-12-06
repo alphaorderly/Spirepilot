@@ -18,8 +18,8 @@ pub enum AiPage {
     Profile,
 }
 
-const SIDEBAR_WIDTH: f32 = 210.0;
-const NARROW: f32 = 620.0;
+const SIDEBAR_WIDTH: f32 = 220.0;
+const NARROW: f32 = 640.0;
 
 fn provider_name(id: &str) -> &'static str {
     PROVIDERS
@@ -59,9 +59,11 @@ impl Preferences {
     }
 
     fn ai_sidebar(&mut self, ui: &mut egui::Ui, coach: &mut Coach, en: bool) {
+        ui.spacing_mut().item_spacing.y = 4.0;
         let heading = |ui: &mut egui::Ui, text: &str| {
-            ui.add_space(6.0);
+            ui.add_space(16.0);
             ui.label(RichText::new(text).size(12.5).color(DIM));
+            ui.add_space(2.0);
         };
         if ui
             .selectable_label(
@@ -337,16 +339,31 @@ impl Preferences {
             },
         );
 
-        ui.add_space(10.0);
+        ui.add_space(12.0);
         section_box(
             ui,
-            tr(en, "AI 설명 (수동 호출 전용)", "AI Explanation (Manual Only)"),
+            tr(
+                en,
+                "AI 설명 · 멀티플레이 자동 추천",
+                "AI Explanation & Co-op Auto Advice",
+            ),
             FrameTone::Iron,
             |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 ui.checkbox(
                     &mut self.draft.ai_enabled,
-                    tr(en, "수동 AI 설명 사용", "Enable manual AI explanation"),
+                    tr(en, "AI 설명·추천 사용", "Enable AI explanation & advice"),
+                );
+                ui.add_enabled(
+                    self.draft.ai_enabled,
+                    egui::Checkbox::new(
+                        &mut self.draft.coop_auto_ai,
+                        tr(
+                            en,
+                            "멀티플레이(협동) 비전투 화면에서 자동 AI 추천 (전투 제외)",
+                            "Auto-run AI recommendations on co-op non-combat screens (excludes combat)",
+                        ),
+                    ),
                 );
                 egui::Grid::new("ai_roles")
                     .num_columns(2)
@@ -362,8 +379,8 @@ impl Preferences {
                 ui.label(
                     RichText::new(tr(
                         en,
-                        "AI는 자동으로 호출되지 않습니다. 버튼 또는 단축키(Opt/Alt+Shift+R)를 누를 때만 RL 모델의 선택을 자연어로 설명합니다. RL이 미지원인 화면(예: 멀티플레이 협동)에서는 AI가 직접 추천합니다.",
-                        "AI is never called automatically. It only runs when you press the button or shortcut (Alt/Opt+Shift+R) to explain the RL choice in natural language, or provide direct advice on RL-unsupported screens (such as co-op).",
+                        "솔로 및 전투 화면에서는 버튼 또는 단축키(Opt/Alt+Shift+R)를 누를 때만 AI가 호출됩니다. 멀티플레이(협동)는 RL 미지원이므로, 위 옵션을 켜면 전투를 제외한 보상·상점·지도·이벤트·휴식 등에서 AI가 자동으로 추천합니다(동일 화면 캐시·상점 묶음 추적으로 중복 호출 방지).",
+                        "Solo and combat screens remain manual-only (button or Alt/Opt+Shift+R). Because co-op multiplayer is not covered by RL, enabling the option above automatically runs AI on non-combat co-op screens (rewards, shops, map, events, rest) with caching and shop bundle tracking to avoid redundant calls.",
                     ))
                     .size(12.5)
                     .color(MUTED),

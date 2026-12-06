@@ -2,7 +2,7 @@ use super::super::{
     art_cache::option_key,
     icons::{self, UiIcon},
     style_kit::{bevel_box, format_encounter_risk, section_box, ui_bar_note, ui_tab_button, FrameTone},
-    theme::{bold_font, tr, CAUTION, DANGER, DIM, GOLD, GOLD_DIM, INK, MUTED, POSITIVE, SURFACE},
+    theme::{bold_font, tr, CAUTION, DANGER, DIM, GOLD, GOLD_DIM, INK, MUTED, OUTLINE, POSITIVE, SURFACE, SURFACE_ALT},
 };
 use crate::coach::{map_entry_label_in_context, Advice, Route};
 use eframe::egui::{
@@ -67,12 +67,12 @@ fn paint_minimap(
     bevel_box(
         ui,
         FrameTone::Iron,
-        Color32::from_rgb(16, 19, 25),
+        SURFACE_ALT,
         false,
-        Margin::symmetric(10, 10),
+        Margin::symmetric(12, 12),
         None,
         |ui| {
-            let (rect, resp) = ui.allocate_exact_size(vec2(canvas_w - 20.0, canvas_h), Sense::click());
+            let (rect, resp) = ui.allocate_exact_size(vec2(canvas_w - 24.0, canvas_h), Sense::click());
             let pad_x = 26.0;
             let pad_y = 20.0;
             let inner = rect.shrink2(vec2(pad_x, pad_y));
@@ -106,7 +106,7 @@ fn paint_minimap(
                                 if coords.contains_key(&target) {
                                     p.line_segment(
                                         [from, to_pos(target.0, target.1)],
-                                        Stroke::new(1.0_f32, Color32::from_rgb(56, 63, 78)),
+                                        Stroke::new(1.0_f32, OUTLINE),
                                     );
                                 }
                             }

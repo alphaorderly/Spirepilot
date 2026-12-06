@@ -3,8 +3,8 @@ use super::super::{
     icons::{self, UiIcon},
     style_kit::{bevel_box, format_encounter_risk, ui_bar_note, ui_divider, FrameTone},
     theme::{
-        bold_font, tr, BLOCK_COLOR, CAUTION, DANGER, DIM, GOLD, GOLD_DIM, INK, MUTED, POSITIVE,
-        SURFACE, SURFACE_ALT,
+        bold_font, tr, BG, BLOCK_COLOR, CAUTION, DANGER, DIM, GOLD, GOLD_DIM, INK, MUTED, OUTLINE,
+        POSITIVE, SURFACE, SURFACE_ALT,
     },
 };
 use super::show_option_cards;
@@ -33,21 +33,21 @@ fn paint_hp_bar(ui: &mut Ui, hp: i64, max_hp: i64, block: i64, width: f32, heigh
     let ratio = (safe_hp as f32 / safe_max as f32).clamp(0.0, 1.0);
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let p = ui.painter();
-    p.rect_filled(rect, 3.0, Color32::from_rgb(11, 19, 25));
+    p.rect_filled(rect, 4.0, BG);
     let inner = rect.shrink(1.5);
     if ratio > 0.0 {
         let fill_w = (inner.width() * ratio).max(3.0);
         let fill_rect = Rect::from_min_size(inner.min, vec2(fill_w, inner.height()));
         let fill_col = if block > 0 {
-            Color32::from_rgb(56, 122, 163)
+            Color32::from_rgb(56, 118, 156)
         } else if ratio < 0.35 {
-            Color32::from_rgb(223, 54, 54)
+            Color32::from_rgb(206, 68, 68)
         } else if ratio < 0.60 {
-            Color32::from_rgb(204, 124, 39)
+            Color32::from_rgb(194, 126, 52)
         } else {
-            Color32::from_rgb(191, 53, 53)
+            Color32::from_rgb(176, 62, 62)
         };
-        p.rect_filled(fill_rect, 2.0, fill_col);
+        p.rect_filled(fill_rect, 2.5, fill_col);
     }
     if block > 0 {
         let shield_w = (inner.width() * (block as f32 / safe_max as f32).clamp(0.15, 1.0)).min(inner.width());
@@ -59,9 +59,9 @@ fn paint_hp_bar(ui: &mut Ui, hp: i64, max_hp: i64, block: i64, width: f32, heigh
     } else if ratio < 0.35 && safe_hp > 0 {
         DANGER
     } else {
-        Color32::from_rgb(60, 91, 105)
+        OUTLINE
     };
-    p.rect_stroke(rect, 3.0, Stroke::new(1.3_f32, rim), egui::StrokeKind::Inside);
+    p.rect_stroke(rect, 4.0, Stroke::new(1.0_f32, rim), egui::StrokeKind::Inside);
     let label = if block > 0 {
         format!("{safe_hp}/{safe_max} (+{block})")
     } else {
@@ -140,23 +140,23 @@ pub(super) fn show_combat(
                 ui,
                 FrameTone::Gold,
                 SURFACE,
-                true,
-                Margin::symmetric(14, 11),
-                Some(tr(en, "턴 전략 브리핑", "TURN BRIEFING")),
+                false,
+                Margin::symmetric(20, 16),
+                Some(tr(en, "턴 전략 브리핑", "Turn briefing")),
                 |ui| {
-                    ui.label(RichText::new(&b.headline).font(bold_font(16.5)).color(GOLD));
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    ui.label(RichText::new(&b.headline).font(bold_font(17.0)).color(GOLD));
                     if !b.summary.is_empty() {
-                        ui.add_space(2.0);
-                        ui.label(RichText::new(&b.summary).size(13.5).color(INK));
+                        ui.label(RichText::new(&b.summary).size(14.0).color(INK));
                     }
                     if !b.priority_target_name.is_empty() {
-                        ui.add_space(4.0);
+                        ui.add_space(2.0);
                         ui.horizontal_wrapped(|ui| {
-                            icons::show(ui, UiIcon::FocusTarget, 15.0);
+                            icons::show(ui, UiIcon::FocusTarget, 16.0);
                             ui.label(
                                 RichText::new(format!(
                                     "{}: {}{}",
-                                    tr(en, "우선 목표", "Priority Target"),
+                                    tr(en, "우선 목표", "Priority target"),
                                     b.priority_target_name,
                                     if b.target_reason.is_empty() {
                                         String::new()
@@ -164,21 +164,21 @@ pub(super) fn show_combat(
                                         format!(" — {}", b.target_reason)
                                     }
                                 ))
-                                .size(13.0)
+                                .size(13.5)
                                 .color(INK),
                             );
                         });
                     }
                     if !b.card_guides.is_empty() {
-                        ui.add_space(4.0);
+                        ui_divider(ui, FrameTone::Iron);
                         for g in &b.card_guides {
                             let role_lbl = match g.role.as_str() {
-                                "opener" => tr(en, "선행", "OPENER"),
-                                "core" => tr(en, "핵심", "CORE"),
-                                "finisher" => tr(en, "마무리", "FINISH"),
-                                "defend" => tr(en, "방어", "DEFEND"),
-                                "hold" => tr(en, "보류", "HOLD"),
-                                _ => tr(en, "선택", "OPT"),
+                                "opener" => tr(en, "선행", "Opener"),
+                                "core" => tr(en, "핵심", "Core"),
+                                "finisher" => tr(en, "마무리", "Finish"),
+                                "defend" => tr(en, "방어", "Defend"),
+                                "hold" => tr(en, "보류", "Hold"),
+                                _ => tr(en, "선택", "Optional"),
                             };
                             let col = match g.role.as_str() {
                                 "hold" => MUTED,
@@ -198,28 +198,30 @@ pub(super) fn show_combat(
                             };
                             ui.label(
                                 RichText::new(line)
-                                    .size(13.0)
+                                    .size(13.5)
                                     .color(if g.playable { col } else { DIM }),
                             );
                         }
                     }
                     if !b.coop_note.is_empty() {
-                        ui.add_space(4.0);
+                        ui.add_space(2.0);
                         ui.horizontal_wrapped(|ui| {
                             icons::show(ui, UiIcon::CoopCrest, 16.0);
-                            ui.label(RichText::new(&b.coop_note).size(13.0).color(INK));
+                            ui.label(RichText::new(&b.coop_note).size(13.5).color(INK));
                         });
                     }
-                    for tip in &b.contingencies {
-                        ui.label(RichText::new(format!("• {tip}")).size(12.5).color(MUTED));
+                    if !b.contingencies.is_empty() {
+                        ui_divider(ui, FrameTone::Iron);
+                        for tip in &b.contingencies {
+                            ui.label(RichText::new(format!("• {tip}")).size(13.0).color(MUTED));
+                        }
                     }
                     if let Some(hint) = &b.stale_hint {
-                        ui.add_space(2.0);
-                        ui.label(RichText::new(hint).size(12.0).color(CAUTION));
+                        ui.label(RichText::new(hint).size(12.5).color(CAUTION));
                     }
                 },
             );
-            ui.add_space(6.0);
+            ui.add_space(12.0);
         } else {
             if plan.steps.len() == 1 {
                 ui.label(
@@ -248,8 +250,8 @@ pub(super) fn show_combat(
                 FrameTone::Iron,
                 SURFACE,
                 false,
-                Margin::symmetric(14, 10),
-                Some(tr(en, "파티 현황", "PARTY")),
+                Margin::symmetric(16, 12),
+                Some(tr(en, "파티 현황", "Party")),
                 |ui| {
                     for ally in others {
                         ui.horizontal_wrapped(|ui| {
@@ -302,7 +304,7 @@ pub(super) fn show_combat(
                     }
                 },
             );
-            ui.add_space(6.0);
+            ui.add_space(12.0);
         }
     }
 
@@ -311,31 +313,32 @@ pub(super) fn show_combat(
         ui,
         FrameTone::Iron,
         SURFACE,
-        true,
-        Margin::symmetric(15, 12),
+        false,
+        Margin::symmetric(16, 14),
         None,
         |ui| {
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
                 let mut chips = Vec::new();
                 if let Some(turn) = run["turn"].as_i64() {
-                    chips.push((tr(en, "턴", "TURN"), format!("{turn}"), INK));
+                    chips.push((tr(en, "턴", "Turn"), format!("{turn}"), INK));
                 }
                 if let Some(energy) = run["energy"].as_i64() {
-                    chips.push((tr(en, "에너지", "ENERGY"), format!("{energy}"), GOLD));
+                    chips.push((tr(en, "에너지", "Energy"), format!("{energy}"), GOLD));
                 }
-                chips.push((tr(en, "방어도", "BLOCK"), format!("{block}"), BLOCK_COLOR));
+                chips.push((tr(en, "방어도", "Block"), format!("{block}"), BLOCK_COLOR));
                 if let Some(incoming) = incoming_damage(state) {
                     chips.push((
-                        tr(en, "예고 피해", "INCOMING"),
+                        tr(en, "예고 피해", "Incoming"),
                         format!("{incoming}"),
                         if incoming > block { DANGER } else { POSITIVE },
                     ));
                 }
                 for (idx, (lbl, val, col)) in chips.into_iter().enumerate() {
                     if idx > 0 {
-                        ui.label(RichText::new("|").color(DIM));
+                        ui.label(RichText::new("·").color(DIM));
                     }
-                    ui.label(RichText::new(lbl).size(12.0).color(MUTED));
+                    ui.label(RichText::new(lbl).size(12.5).color(MUTED));
                     ui.label(RichText::new(val).font(bold_font(15.0)).color(col));
                 }
             });
@@ -368,8 +371,8 @@ pub(super) fn show_combat(
                         tone,
                         SURFACE_ALT,
                         false,
-                        Margin::symmetric(12, 8),
-                        is_target.then(|| tr(en, "목표", "TARGET")),
+                        Margin::symmetric(12, 10),
+                        is_target.then(|| tr(en, "목표", "Target")),
                         |ui| {
                             ui.horizontal_wrapped(|ui| {
                                 // Render official STS2 intent icons for ALL intents (attack, defend, buff, debuff, etc.)

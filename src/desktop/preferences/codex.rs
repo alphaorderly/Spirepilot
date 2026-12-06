@@ -13,16 +13,12 @@ impl Preferences {
         section_box(
             ui,
             tr(en, "Spire Codex API 키", "Spire Codex API Key"),
-            if has_codex {
-                FrameTone::Gold
-            } else {
-                FrameTone::Iron
-            },
+            FrameTone::Iron,
             |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 ui_ledger_row(
                     ui,
-                    "STATUS",
+                    tr(en, "상태", "Status"),
                     match &saved_key {
                         Ok(true) => tr(en, "이 기기에 키 저장됨", "Key saved on this device"),
                         Ok(false) => tr(
@@ -36,7 +32,7 @@ impl Preferences {
                 );
                 ui_ledger_row(
                     ui,
-                    "LIMIT",
+                    tr(en, "요청 한도", "Rate limit"),
                     tr(
                         en,
                         "키 없이 분당 15회 · 유효한 등록 키로 분당 60회 이상",
@@ -44,7 +40,7 @@ impl Preferences {
                     ),
                     MUTED,
                 );
-                ui_ledger_row(ui, "STORAGE", "spirepilot-keys/spire-codex.txt", MUTED);
+                ui_ledger_row(ui, tr(en, "저장 위치", "Storage"), "spirepilot-keys/spire-codex.txt", MUTED);
                 ui.hyperlink_to(
                     tr(
                         en,

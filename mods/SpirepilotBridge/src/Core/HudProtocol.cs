@@ -165,6 +165,7 @@ internal sealed class HudReply {
     public bool AiAvailable { get; set; }
     public bool? RlEnabled { get; set; }
     public bool? CombatRlEnabled { get; set; }
+    public bool? CoopAutoAi { get; set; }
     public bool RlSupported { get; set; }
     public double? RlWinRate { get; set; }
     public bool HasExplanation { get; set; }

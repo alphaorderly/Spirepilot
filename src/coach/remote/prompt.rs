@@ -379,6 +379,12 @@ pub fn advise_fallback(
         system.push(' ');
         system.push_str(card_tier::GUIDANCE);
     }
+    let players = decision::player_count(input);
+    if players > 1 {
+        system.push_str(&format!(
+            " This is a {players}-player co-op multiplayer run; weigh team survivability, co-op synergies, and allies' status when present."
+        ));
+    }
     let reply = generate(
         http,
         p,

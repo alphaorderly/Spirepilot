@@ -488,3 +488,320 @@ fn rl_combat_plan_surfaces_only_single_next_action() {
     assert!(advice.title.contains("Bash"));
     assert!(plan.is_local_lethal);
 }
+
+fn coop_reward_frame(hud_rev: u64) -> Value {
+    json!({
+        "protocol": 1,
+        "hudProtocol": 2,
+        "hudRevision": hud_rev,
+        "gameVersion": "v0.114.0",
+        "session": "coop-run",
+        "connected": true,
+        "screen": "reward",
+        "run": {
+            "character": "IRONCLAD",
+            "players": 2,
+            "act": 1,
+            "floor": 4,
+            "ascension": 10,
+            "hp": 68,
+            "maxHp": 80,
+            "gold": 120,
+            "deck": [
+                {"id": "STRIKE_IRONCLAD", "modelId": "STRIKE_IRONCLAD", "name": "Strike", "upgraded": false},
+                {"id": "BASH", "modelId": "BASH", "name": "Bash", "upgraded": false}
+            ],
+            "relics": [{"id": "BURNING_BLOOD", "modelId": "BURNING_BLOOD", "name": "Burning Blood"}],
+            "potions": []
+        },
+        "allies": [
+            {"id": "1", "character": "IRONCLAD", "isSelf": true, "hp": 68, "maxHp": 80, "gold": 120},
+            {"id": "2", "character": "SILENT", "isSelf": false, "hp": 52, "maxHp": 70, "gold": 90}
+        ],
+        "options": [
+            {"key": "reward:0:POMMEL_STRIKE", "id": "POMMEL_STRIKE", "modelId": "POMMEL_STRIKE", "kind": "card", "name": "Pommel Strike", "cost": 1, "description": "Deal 9 damage. Draw 1 card.", "enabled": true},
+            {"key": "reward:1:SHRUG_IT_OFF", "id": "SHRUG_IT_OFF", "modelId": "SHRUG_IT_OFF", "kind": "card", "name": "Shrug It Off", "cost": 1, "description": "Gain 8 Block. Draw 1 card.", "enabled": true},
+            {"key": "reward:2:SKIP", "id": "SKIP", "kind": "skip", "name": "Skip", "enabled": true}
+        ],
+        "enemies": [],
+        "map": {}
+    })
+}
+
+fn enable_test_ai(coach: &mut Coach, coop_auto_ai: bool) {
+    let mut s = coach.settings.clone();
+    s.ai_enabled = true;
+    s.coop_auto_ai = coop_auto_ai;
+    let id = s.ai_profile.clone();
+    coach.apply_settings(s, &id, Some("sk-ant-test-1234567890")).unwrap();
+}
+
+#[test]
+fn coop_frames_skip_rl_worker_and_mark_unsupported_immediately() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut coach = Coach::open(dir.path().to_owned());
+    coach.set_offline(true);
+
+    let frame = coop_reward_frame(1);
+    coach.update(&frame);
+    assert!(
+        !coach.rl_pending(),
+        "co-op frame must not dispatch to the RL worker thread"
+    );
+    assert!(
+        !coach.rl_supported(),
+        "co-op frame must mark RL unsupported synchronously"
+    );
+    assert_eq!(
+        coach.live_state,
+        LiveState::Idle,
+        "without coop_auto_ai opt-in, co-op reward must stay idle"
+    );
+}
+
+#[test]
+fn coop_auto_ai_guards_combat_in_combat_selection_trivial_screens_and_caches_fallback() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut coach = Coach::open(dir.path().to_owned());
+    coach.auto_ai_debounce = Duration::from_millis(25);
+    enable_test_ai(&mut coach, true);
+
+    // 1. Co-op combat must NEVER auto-trigger AI.
+    coach.update(&coop_combat_frame());
+    assert!(!coach.auto_ai_pending());
+    assert!(!coach.explain_pending);
+    assert_eq!(coach.live_state, LiveState::Idle);
+
+    // 2. Co-op in-combat card selection (inCombat == true) must NEVER auto-trigger AI or Codex.
+    let in_combat_sel = json!({
+        "protocol": 1,
+        "session": "coop-run",
+        "connected": true,
+        "screen": "selection",
+        "inCombat": true,
+        "run": {"character": "IRONCLAD", "players": 2, "hp": 60, "maxHp": 80, "energy": 2},
+        "options": [
+            {"key": "selection:0:STRIKE", "id": "STRIKE", "kind": "card", "name": "Strike", "enabled": true},
+            {"key": "selection:1:DEFEND", "id": "DEFEND", "kind": "card", "name": "Defend", "enabled": true}
+        ]
+    });
+    coach.update(&in_combat_sel);
+    assert!(!coach.auto_ai_pending());
+    assert!(!coach.stats_pending);
+    assert_eq!(coach.live_state, LiveState::Idle);
+
+    // 3. Co-op mid-pick (selectedCount > 0) and trivial 1-option screen must NEVER auto-trigger AI.
+    let mid_pick = json!({
+        "protocol": 1,
+        "session": "coop-run",
+        "connected": true,
+        "screen": "upgrade",
+        "selectedCount": 1,
+        "run": {"character": "IRONCLAD", "players": 2, "hp": 60, "maxHp": 80},
+        "options": [
+            {"key": "upgrade:0:STRIKE", "id": "STRIKE", "kind": "card", "name": "Strike", "enabled": true},
+            {"key": "upgrade:1:SKIP", "id": "SKIP", "kind": "skip", "name": "Confirm", "enabled": true}
+        ]
+    });
+    coach.update(&mid_pick);
+    assert!(!coach.auto_ai_pending());
+    assert_eq!(coach.live_state, LiveState::Idle);
+
+    let single_option = json!({
+        "protocol": 1,
+        "session": "coop-run",
+        "connected": true,
+        "screen": "event",
+        "run": {"character": "IRONCLAD", "players": 2, "hp": 60, "maxHp": 80},
+        "options": [
+            {"key": "event:0:CONTINUE", "id": "CONTINUE", "kind": "event", "name": "Continue", "enabled": true}
+        ]
+    });
+    coach.update(&single_option);
+    assert!(!coach.auto_ai_pending());
+    assert_eq!(coach.live_state, LiveState::Idle);
+
+    // 4. Co-op non-combat reward enters debounced Waiting, and cancelling aborts before dispatch.
+    let reward = coop_reward_frame(10);
+    coach.update(&reward);
+    assert!(coach.auto_ai_pending());
+    assert_eq!(coach.live_state, LiveState::Waiting);
+    coach.cancel_explain();
+    assert!(!coach.auto_ai_pending());
+    assert!(!coach.explain_pending);
+    assert_eq!(coach.live_state, LiveState::Idle);
+
+    // 5. Populating fallback cache serves reopened screen (bumped hudRevision) immediately with 0 calls.
+    let cached_advice = Advice {
+        title: "카드 보상".into(),
+        detail: "Shrug It Off keeps party defense stable.".into(),
+        source: "anthropic · claude-haiku-5-5".into(),
+        choice: Some("reward:1:SHRUG_IT_OFF".into()),
+        ..Default::default()
+    };
+    let sem = decision::semantic(&reward);
+    coach.store_fallback_cache(&sem, &cached_advice);
+
+    let reopened = coop_reward_frame(11);
+    coach.update(&reopened);
+    assert!(
+        !coach.auto_ai_pending() && !coach.explain_pending,
+        "reopened co-op screen must hit fallback cache without scheduling a new LLM call"
+    );
+    assert_eq!(coach.live_state, LiveState::Idle);
+    assert_eq!(
+        coach.advice.as_ref().and_then(|a| a.choice.as_deref()),
+        Some("reward:1:SHRUG_IT_OFF")
+    );
+    assert!(coach.has_fallback_advice());
+}
+
+#[test]
+fn coop_map_ally_and_vote_changes_do_not_retrigger_or_wipe_advice() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut coach = Coach::open(dir.path().to_owned());
+    coach.set_offline(true);
+
+    let mut map_frame = json!({
+        "protocol": 1,
+        "hudProtocol": 2,
+        "hudRevision": 5,
+        "session": "coop-run",
+        "connected": true,
+        "screen": "map",
+        "run": {"character": "IRONCLAD", "players": 2, "act": 1, "floor": 2, "hp": 70, "maxHp": 80, "gold": 100},
+        "allies": [
+            {"id": "1", "character": "IRONCLAD", "isSelf": true, "hp": 70, "maxHp": 80, "gold": 100},
+            {"id": "2", "character": "SILENT", "isSelf": false, "hp": 60, "maxHp": 70, "gold": 95}
+        ],
+        "map": {
+            "nodes": [
+                {"col": 1, "row": 0, "kind": "monster", "available": true, "children": [[1, 1]]},
+                {"col": 3, "row": 0, "kind": "event", "available": true, "children": [[3, 1]]},
+                {"col": 1, "row": 1, "kind": "rest", "available": false, "children": []},
+                {"col": 3, "row": 1, "kind": "shop", "available": false, "children": []}
+            ]
+        },
+        "options": [
+            {"key": "1,0", "id": "1,0", "kind": "map", "mapKind": "monster", "name": "monster", "col": 1, "row": 0, "enabled": true},
+            {"key": "3,0", "id": "3,0", "kind": "map", "mapKind": "event", "name": "event", "col": 3, "row": 0, "enabled": true}
+        ]
+    });
+
+    coach.update(&map_frame);
+    coach.apply_fallback_advice(Advice {
+        title: "지도".into(),
+        detail: "Take left route for rest.".into(),
+        source: "anthropic · test".into(),
+        choice: Some("1,0".into()),
+        ..Default::default()
+    });
+    let rev_before = coach.scene_revision();
+
+    // Teammate votes on node 3,0 and heals / spends gold.
+    map_frame["options"][1]["votes"] = json!(["SILENT"]);
+    map_frame["allies"][1]["hp"] = json!(65);
+    map_frame["allies"][1]["gold"] = json!(40);
+    coach.update(&map_frame);
+
+    assert_eq!(
+        coach.scene_revision(),
+        rev_before,
+        "ally HP/gold and map vote changes must not trigger recalculation"
+    );
+    assert_eq!(
+        coach.advice.as_ref().and_then(|a| a.choice.as_deref()),
+        Some("1,0"),
+        "existing map advice must remain intact"
+    );
+    assert_eq!(
+        coach.current.as_ref().unwrap()["options"][1]["votes"],
+        json!(["SILENT"]),
+        "latest votes must still be stored for manual re-ask"
+    );
+}
+
+#[test]
+fn shop_tracking_reuses_remaining_bundle_locally_without_retriggering_ai() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut coach = Coach::open(dir.path().to_owned());
+    enable_test_ai(&mut coach, true);
+
+    let shop_before = json!({
+        "protocol": 1,
+        "hudProtocol": 2,
+        "hudRevision": 20,
+        "session": "coop-run",
+        "connected": true,
+        "screen": "shop",
+        "run": {"character": "IRONCLAD", "players": 2, "act": 1, "floor": 5, "hp": 70, "maxHp": 80, "gold": 250, "potionCapacity": 3, "potions": []},
+        "options": [
+            {"key": "shop:0:SHRUG_IT_OFF", "id": "SHRUG_IT_OFF", "modelId": "SHRUG_IT_OFF", "kind": "card", "name": "Shrug It Off", "cost": 75, "enabled": true},
+            {"key": "shop:1:BAG_OF_PREP", "id": "BAG_OF_PREP", "modelId": "BAG_OF_PREP", "kind": "relic", "name": "Bag of Preparation", "cost": 150, "enabled": true},
+            {"key": "shop:2:LEAVE", "id": "LEAVE", "kind": "leave", "name": "Leave", "enabled": true}
+        ]
+    });
+    coach.update(&shop_before);
+    coach.cancel_explain();
+
+    // Simulate LLM recommending buying both Shrug It Off + Bag of Preparation.
+    coach.apply_fallback_advice(Advice {
+        title: "상점".into(),
+        detail: "Buy Shrug It Off + Bag of Preparation.".into(),
+        source: "anthropic · test".into(),
+        choice: Some("shop:0:SHRUG_IT_OFF".into()),
+        purchases: vec![Purchase {
+            alternative: false,
+            keys: vec!["shop:0:SHRUG_IT_OFF".into(), "shop:1:BAG_OF_PREP".into()],
+            cost: 225,
+            remaining: 25,
+        }],
+        insights: vec![
+            OptionInsight {
+                key: "shop:0:SHRUG_IT_OFF".into(),
+                id: "SHRUG_IT_OFF".into(),
+                name: "Shrug It Off".into(),
+                summary: "Efficient block and draw.".into(),
+                ..Default::default()
+            },
+            OptionInsight {
+                key: "shop:1:BAG_OF_PREP".into(),
+                id: "BAG_OF_PREP".into(),
+                name: "Bag of Preparation".into(),
+                summary: "Strong turn-1 setup.".into(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    });
+
+    // Player buys Shrug It Off (75G); Bag of Preparation shifts to key shop:0:BAG_OF_PREP.
+    let shop_after = json!({
+        "protocol": 1,
+        "hudProtocol": 2,
+        "hudRevision": 21,
+        "session": "coop-run",
+        "connected": true,
+        "screen": "shop",
+        "run": {"character": "IRONCLAD", "players": 2, "act": 1, "floor": 5, "hp": 70, "maxHp": 80, "gold": 175, "potionCapacity": 3, "potions": []},
+        "options": [
+            {"key": "shop:0:BAG_OF_PREP", "id": "BAG_OF_PREP", "modelId": "BAG_OF_PREP", "kind": "relic", "name": "Bag of Preparation", "cost": 150, "enabled": true},
+            {"key": "shop:1:LEAVE", "id": "LEAVE", "kind": "leave", "name": "Leave", "enabled": true}
+        ]
+    });
+    coach.update(&shop_after);
+
+    assert!(
+        !coach.auto_ai_pending() && !coach.explain_pending,
+        "buying an item from the planned bundle must update locally without re-calling AI"
+    );
+    assert_eq!(coach.live_state, LiveState::Idle);
+    assert_eq!(
+        coach.advice.as_ref().and_then(|a| a.choice.as_deref()),
+        Some("shop:0:BAG_OF_PREP")
+    );
+    assert_eq!(
+        coach.advice.as_ref().unwrap().purchases[0].keys,
+        vec!["shop:0:BAG_OF_PREP"]
+    );
+}

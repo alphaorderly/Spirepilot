@@ -11,6 +11,27 @@ pub fn number(v: &Value, field: &str) -> Option<i64> {
         .as_i64()
         .or_else(|| v[field].as_str()?.parse().ok())
 }
+pub fn player_count(frame: &Value) -> i64 {
+    let run = &frame["run"];
+    let explicit = number(run, "playerCount")
+        .or_else(|| number(run, "players"))
+        .unwrap_or(1);
+    let allies = items(frame, "allies").len() as i64;
+    explicit.max(allies).max(1)
+}
+pub fn is_multiplayer(frame: &Value) -> bool {
+    player_count(frame) > 1
+}
+pub fn in_combat(frame: &Value) -> bool {
+    s(frame, "screen") == "combat" || frame["inCombat"] == true
+}
+pub fn legal_option_count(frame: &Value) -> usize {
+    let screen = s(frame, "screen");
+    items(frame, "options")
+        .iter()
+        .filter(|v| !key(v).is_empty() && legal(v, &frame["run"], screen))
+        .count()
+}
 pub fn key(v: &Value) -> &str {
     v["key"]
         .as_str()
@@ -466,14 +487,34 @@ pub fn semantic(frame: &Value) -> Value {
             .iter()
             .map(|n| only(n, &["col", "row", "kind", "available", "visited", "children", "quests"]))
             .collect();
-        if s(frame, "screen") == "map" && !items(frame, "allies").is_empty() {
-            out["allies"] = items(frame, "allies")
-                .iter()
-                .map(|v| only(v, &["id", "character", "isSelf", "hp", "maxHp", "gold"]))
-                .collect();
-        }
+    }
+    if s(frame, "screen") != "combat" && !items(frame, "allies").is_empty() {
+        out["allies"] = items(frame, "allies")
+            .iter()
+            .map(|v| only(v, &["id", "character", "isSelf", "hp", "maxHp", "gold"]))
+            .collect();
     }
     out
+}
+
+/// Comparison key for deciding whether a new semantic frame requires re-running recommendations.
+/// On non-combat screens, strips volatile multiplayer teammate telemetry (`allies` HP/gold and
+/// map option `votes`) so ally activity does not wipe active advice or trigger duplicate LLM calls.
+pub fn decision_identity(semantic_frame: &Value) -> Value {
+    let mut id = semantic_frame.clone();
+    if !in_combat(&id) {
+        if let Some(m) = id.as_object_mut() {
+            m.remove("allies");
+        }
+        if let Some(opts) = id.get_mut("options").and_then(Value::as_array_mut) {
+            for opt in opts {
+                if let Some(om) = opt.as_object_mut() {
+                    om.remove("votes");
+                }
+            }
+        }
+    }
+    id
 }
 
 pub fn remote_input(input: &Value) -> Value {

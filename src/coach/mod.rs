@@ -14,7 +14,7 @@ mod workers;
 pub(crate) fn summarize_combat(frame: &Value) -> combat::CombatSummary {
     combat::summarize(&decision::semantic(frame))
 }
-pub(crate) use decision::{plain, screen_name, tr};
+pub(crate) use decision::{in_combat, is_multiplayer, plain, screen_name, tr};
 pub(crate) use map::entry_label_in_context as map_entry_label_in_context;
 pub(crate) use settings::atomic_write;
 pub use settings::{CodexBracket, Profile, Settings, TierDisplayMode, PROVIDERS};
@@ -36,13 +36,15 @@ use std::{
         Arc,
     },
     thread,
+    time::{Duration, Instant},
 };
-use trackers::{local_map_preview, AdviceCacheKey, ADVICE_CACHE_LIMIT};
+use trackers::{local_map_preview, AdviceCacheKey, ShopTracking, ADVICE_CACHE_LIMIT};
 use workers::{
     codex_worker, explain_worker, rl_worker, Event, ExplainJob, JobQueue, RlJob, StatsJob,
 };
 
 const PREFS: &str = "native-settings-v1.json";
+const AUTO_AI_DEBOUNCE: Duration = Duration::from_millis(350);
 
 pub struct Coach {
     pub settings: Settings,
@@ -59,6 +61,10 @@ pub struct Coach {
     tier_packs: Vec<TierPackSummary>,
     active_pack_cache: Option<tier_pack::TierPack>,
     explain_cache: VecDeque<(AdviceCacheKey, String, AiExplanation)>,
+    fallback_cache: VecDeque<(AdviceCacheKey, Advice)>,
+    shop_tracking: Option<ShopTracking>,
+    auto_ai_deadline: Option<(u64, Instant)>,
+    auto_ai_debounce: Duration,
     dir: PathBuf,
     current: Option<Value>,
     rev: Arc<AtomicU64>,
@@ -124,6 +130,10 @@ impl Coach {
             tier_packs: vec![],
             active_pack_cache: None,
             explain_cache: VecDeque::new(),
+            fallback_cache: VecDeque::new(),
+            shop_tracking: None,
+            auto_ai_deadline: None,
+            auto_ai_debounce: AUTO_AI_DEBOUNCE,
             dir,
             current: None,
             rev,
@@ -311,6 +321,7 @@ impl Coach {
             || self.settings.show_guide != proposed.show_guide
             || self.settings.language != proposed.language;
         let ai_changed = self.settings.ai_enabled != proposed.ai_enabled
+            || self.settings.coop_auto_ai != proposed.coop_auto_ai
             || self.settings.ai_profile != proposed.ai_profile
             || old_profile != new_profile
             || key_changed;
@@ -323,8 +334,10 @@ impl Coach {
         }
         if key_changed || ai_changed || tier_changed {
             self.explain_cache.clear();
+            self.fallback_cache.clear();
+            self.shop_tracking = None;
         }
-        if rl_changed || tier_changed {
+        if rl_changed || tier_changed || ai_changed {
             self.refresh();
         }
         if should_sync_weights {
@@ -368,6 +381,22 @@ impl Coach {
         Ok(())
     }
 
+    pub fn set_coop_auto_ai(&mut self, enabled: bool) -> Result<(), String> {
+        if self.protected_storage {
+            return Err("Existing settings could not be read".into());
+        }
+        if self.settings.coop_auto_ai == enabled {
+            return Ok(());
+        }
+        let mut proposed = self.settings.clone();
+        proposed.coop_auto_ai = enabled;
+        let bytes = serde_json::to_vec_pretty(&proposed).map_err(|e| e.to_string())?;
+        settings::atomic_write(&self.dir.join(PREFS), &bytes)?;
+        self.settings.coop_auto_ai = enabled;
+        self.refresh();
+        Ok(())
+    }
+
     pub fn provider_has_key(&self, provider: &str) -> bool {
         let cache_key = format!("provider:{provider}");
         if let Some(&cached) = self.key_presence_cache.borrow().get(&cache_key) {
@@ -382,6 +411,7 @@ impl Coach {
         settings::write_provider_key(&self.dir, provider, key)?;
         self.key_presence_cache.borrow_mut().clear();
         self.explain_cache.clear();
+        self.fallback_cache.clear();
         Ok(())
     }
 
@@ -399,6 +429,7 @@ impl Coach {
         settings::write_key(&self.dir, p, "")?;
         self.key_presence_cache.borrow_mut().clear();
         self.explain_cache.clear();
+        self.fallback_cache.clear();
         Ok(())
     }
 
@@ -637,11 +668,13 @@ impl Coach {
         self.rl_pending = false;
         self.stats_pending = false;
         self.explain_pending = false;
+        self.shop_tracking = None;
+        self.auto_ai_deadline = None;
         let _ = self.rl_tx.send(RlJob::Reset("disconnected".into()));
     }
 
     fn cache_key(&self, current: &Value) -> Option<AdviceCacheKey> {
-        if s(current, "screen") == "combat" {
+        if decision::in_combat(current) {
             return None;
         }
         let profile = self.settings.active_ai_profile().ok()?;
@@ -690,6 +723,40 @@ impl Coach {
             .push_back((key, exp.rl_fingerprint.clone(), exp.clone()));
     }
 
+    fn cached_fallback(&mut self, current: &Value) -> Option<Advice> {
+        let key = self.cache_key(current)?;
+        let pos = self.fallback_cache.iter().position(|(k, _)| k == &key)?;
+        let entry = self.fallback_cache.remove(pos)?;
+        let advice = entry.1.clone();
+        self.fallback_cache.push_back(entry);
+        Some(advice)
+    }
+
+    fn store_fallback_cache(&mut self, current: &Value, advice: &Advice) {
+        let Some(key) = self.cache_key(current) else {
+            return;
+        };
+        if let Some(pos) = self.fallback_cache.iter().position(|(k, _)| k == &key) {
+            self.fallback_cache.remove(pos);
+        }
+        if self.fallback_cache.len() >= ADVICE_CACHE_LIMIT {
+            self.fallback_cache.pop_front();
+        }
+        self.fallback_cache.push_back((key, advice.clone()));
+    }
+
+    fn should_auto_ai_frame(frame: &Value) -> bool {
+        if decision::in_combat(frame) {
+            return false;
+        }
+        // Never auto-fire while mid-pick or on a confirm-only selection screen.
+        if decision::number(frame, "selectedCount").unwrap_or(0) > 0 {
+            return false;
+        }
+        // Avoid spending an LLM call on trivial 1-option screens (Confirm / Continue / single node).
+        decision::legal_option_count(frame) >= 2
+    }
+
     fn refresh(&mut self) {
         self.models.clear();
         if let Some(current) = self.current.take() {
@@ -697,6 +764,7 @@ impl Coach {
         } else {
             self.rev.fetch_add(1, Ordering::Release);
             self.explain_rev.fetch_add(1, Ordering::Release);
+            self.auto_ai_deadline = None;
         }
     }
 
@@ -710,8 +778,17 @@ impl Coach {
             return;
         }
         let current = decision::semantic(frame);
-        if self.current.as_ref() == Some(&current) {
-            return;
+        if let Some(prev) = &self.current {
+            if prev == &current {
+                return;
+            }
+            // Ignore volatile co-op teammate telemetry (allies HP/gold, map votes) on non-combat
+            // screens so active advice and in-flight requests are not wiped, while keeping `current`
+            // fresh for manual re-requests.
+            if decision::decision_identity(prev) == decision::decision_identity(&current) {
+                self.current = Some(current);
+                return;
+            }
         }
         self.activate(current);
     }
@@ -722,6 +799,7 @@ impl Coach {
         self.rl_pending = false;
         self.stats_pending = false;
         self.explain_pending = false;
+        self.auto_ai_deadline = None;
         self.advice = None;
         self.live_state = LiveState::Idle;
 
@@ -744,10 +822,27 @@ impl Coach {
                 | "potion_swap"
         ) && !items(&current, "options").is_empty();
         let combat = screen == "combat";
+        let in_combat = decision::in_combat(&current);
+        let multiplayer = decision::is_multiplayer(&current);
         let turn = &current["combatTurn"];
         let actionable = !combat
             || turn.is_null()
             || (turn["ready"] == true && turn["playerTurn"] == true);
+
+        let tracked_shop = match self.shop_tracking.take() {
+            Some(mut tracking) => match tracking.observe(&current) {
+                Some(Some(updated)) => {
+                    self.shop_tracking = Some(tracking);
+                    Some(updated)
+                }
+                Some(None) => {
+                    self.shop_tracking = Some(tracking);
+                    None
+                }
+                None => None,
+            },
+            None => None,
+        };
 
         self.current = Some(current);
         if !self.settings.show_guide || !is_decision || !actionable {
@@ -765,9 +860,28 @@ impl Coach {
             }
         }
 
-        // 1. Always run local RL automatically (works 100% offline, zero API cost).
+        let coop_auto_ai = self.settings.coop_auto_ai_active(multiplayer, in_combat)
+            && self.has_ai_explainer();
+
+        // 1. Local RL for solo play; in co-op multiplayer, mark RL unsupported synchronously
+        // without dispatching to the RL worker thread.
         if self.settings.rl_active_for(combat) {
-            if let Some(frame) = self.current.clone() {
+            if multiplayer {
+                let reason = if coop_auto_ai {
+                    tr(
+                        en,
+                        "멀티플레이(협동) 비전투 화면 — 자동 AI 추천을 사용합니다.",
+                        "Co-op non-combat screen — using automatic AI advice.",
+                    )
+                } else {
+                    tr(
+                        en,
+                        "멀티플레이(협동) 모드는 RL 미지원 — AI 직접 추천을 누르거나 설정에서 비전투 자동 AI를 켜세요.",
+                        "Co-op multiplayer is not covered by RL — press Ask AI or enable Co-op Auto AI in Settings.",
+                    )
+                };
+                self.apply_rl(RlRecommendation::unsupported(reason));
+            } else if let Some(frame) = self.current.clone() {
                 if self
                     .rl_tx
                     .send(RlJob::Evaluate {
@@ -783,8 +897,17 @@ impl Coach {
             }
         }
 
-        // 2. Auxiliary Spire Codex public statistics & custom tier packs (never invokes LLM).
-        if !combat {
+        // Apply tracked multi-item shop bundle locally without re-invoking the LLM.
+        let reused_shop_bundle = if let Some(updated) = tracked_shop {
+            self.apply_fallback_advice(updated);
+            true
+        } else {
+            false
+        };
+
+        // 2. Auxiliary Spire Codex public statistics & custom tier packs (never invokes LLM;
+        // skipped during combat and in-combat card selections).
+        if !in_combat {
             if self.offline {
                 if self.settings.tier_display != TierDisplayMode::CodexOnly {
                     if let (Some(frame), Some(pack)) = (&self.current, &self.active_pack_cache) {
@@ -808,11 +931,73 @@ impl Coach {
                 });
             }
         }
+
+        // 3. Opt-in automatic AI fallback for co-op multiplayer non-combat screens.
+        if !reused_shop_bundle && coop_auto_ai {
+            if let Some(frame) = self.current.clone() {
+                if Self::should_auto_ai_frame(&frame) {
+                    if let Some(cached) = self.cached_fallback(&frame) {
+                        self.apply_fallback_advice(cached);
+                    } else if self.auto_ai_debounce.is_zero() {
+                        self.dispatch_auto_ai();
+                    } else {
+                        self.auto_ai_deadline =
+                            Some((next_rev, Instant::now() + self.auto_ai_debounce));
+                        self.live_state = LiveState::Waiting;
+                    }
+                }
+            }
+        }
+    }
+
+    fn dispatch_auto_ai(&mut self) {
+        let Some(frame) = self.current.clone() else {
+            self.live_state = LiveState::Idle;
+            return;
+        };
+        let in_combat = decision::in_combat(&frame);
+        let multiplayer = decision::is_multiplayer(&frame);
+        if !self.settings.coop_auto_ai_active(multiplayer, in_combat)
+            || !Self::should_auto_ai_frame(&frame)
+        {
+            self.live_state = LiveState::Idle;
+            return;
+        }
+        let Ok((profile, secret)) = self.credentials(&self.settings.ai_profile) else {
+            self.live_state = LiveState::Idle;
+            return;
+        };
+        if let Some(cached) = self.cached_fallback(&frame) {
+            self.apply_fallback_advice(cached);
+            self.live_state = LiveState::Idle;
+            return;
+        }
+        let en = self.settings.language == "en";
+        let rl = self.advice.as_ref().and_then(|a| a.rl.clone());
+        let ex_rev = self.explain_rev.fetch_add(1, Ordering::AcqRel) + 1;
+        self.explain_pending = self.explain_queue.submit(ExplainJob {
+            rev: ex_rev,
+            input: frame,
+            rl,
+            profile,
+            secret,
+            codex_key: self.codex_request_key("").ok().flatten(),
+            codex_bracket: self.settings.codex_bracket,
+            tier_display: self.settings.tier_display,
+            custom_pack: self.active_pack_cache.clone(),
+            en,
+        });
+        if self.explain_pending {
+            self.live_state = LiveState::Waiting;
+        } else {
+            self.live_state = LiveState::Failed("AI worker unavailable".into());
+        }
     }
 
     /// Manually request an AI natural-language explanation of the RL model's choice (or direct
-    /// LLM fallback when RL does not cover the current position). Never called automatically.
+    /// LLM fallback when RL does not cover the current position).
     pub fn request_explain(&mut self) {
+        self.auto_ai_deadline = None;
         let Some(frame) = self.current.clone() else {
             return;
         };
@@ -869,6 +1054,13 @@ impl Coach {
                 }
             }
         }
+        if !self.rl_supported() && !self.has_fallback_advice() {
+            if let Some(cached) = self.cached_fallback(&frame) {
+                self.apply_fallback_advice(cached);
+                self.live_state = LiveState::Idle;
+                return;
+            }
+        }
 
         let ex_rev = self.explain_rev.fetch_add(1, Ordering::AcqRel) + 1;
         self.explain_pending = self.explain_queue.submit(ExplainJob {
@@ -891,11 +1083,15 @@ impl Coach {
     }
 
     pub fn cancel_explain(&mut self) {
-        if self.live_state != LiveState::Waiting && !self.explain_pending {
+        if self.live_state != LiveState::Waiting
+            && !self.explain_pending
+            && self.auto_ai_deadline.is_none()
+        {
             return;
         }
         self.explain_rev.fetch_add(1, Ordering::Release);
         self.explain_pending = false;
+        self.auto_ai_deadline = None;
         self.live_state = LiveState::Idle;
     }
 
@@ -903,15 +1099,28 @@ impl Coach {
         self.rl_pending
     }
 
+    pub fn auto_ai_pending(&self) -> bool {
+        self.auto_ai_deadline.is_some()
+    }
+
     pub fn busy(&self) -> bool {
         self.rl_pending
             || self.stats_pending
             || self.explain_pending
+            || self.auto_ai_deadline.is_some()
             || self.weight_sync_running
             || self.extra_jobs > 0
     }
 
     pub fn poll(&mut self) {
+        if let Some((rev, deadline)) = self.auto_ai_deadline {
+            if rev != self.rev.load(Ordering::Acquire) {
+                self.auto_ai_deadline = None;
+            } else if Instant::now() >= deadline {
+                self.auto_ai_deadline = None;
+                self.dispatch_auto_ai();
+            }
+        }
         while let Ok(event) = self.rx.try_recv() {
             self.handle(event);
         }
@@ -1265,6 +1474,20 @@ impl Coach {
         advice.explanation = Some(exp);
     }
 
+    fn apply_fallback_advice(&mut self, mut fallback: Advice) {
+        let existing = self.advice.take();
+        fallback.rl = existing.as_ref().and_then(|a| a.rl.clone());
+        self.advice = Some(fallback);
+        if let Some(prev) = existing {
+            self.merge_stats_preview(prev);
+        }
+        if let (Some(frame), Some(advice)) = (&self.current, &self.advice) {
+            if let Some(tracking) = ShopTracking::start(frame, advice) {
+                self.shop_tracking = Some(tracking);
+            }
+        }
+    }
+
     fn handle(&mut self, event: Event) {
         let current_rev = self.rev.load(Ordering::Acquire);
         let current_ex_rev = self.explain_rev.load(Ordering::Acquire);
@@ -1304,10 +1527,11 @@ impl Coach {
             Event::FallbackAdvice(r, result) if r == current_ex_rev => {
                 self.explain_pending = false;
                 match result {
-                    Ok(mut fallback) => {
-                        let existing_rl = self.advice.as_ref().and_then(|a| a.rl.clone());
-                        fallback.rl = existing_rl;
-                        self.advice = Some(fallback);
+                    Ok(fallback) => {
+                        if let Some(frame) = self.current.clone() {
+                            self.store_fallback_cache(&frame, &fallback);
+                        }
+                        self.apply_fallback_advice(fallback);
                         self.live_state = LiveState::Idle;
                     }
                     Err(e) => {
@@ -1515,6 +1739,14 @@ impl Coach {
             .as_ref()
             .and_then(|a| a.rl.as_ref())
             .is_some_and(|r| r.coverage.is_supported())
+    }
+
+    /// True if an RL-unsupported screen currently holds a direct AI fallback recommendation.
+    pub fn has_fallback_advice(&self) -> bool {
+        !self.rl_supported()
+            && self.advice.as_ref().is_some_and(|a| {
+                a.choice.is_some() || a.combat_plan.is_some() || !a.options.is_empty()
+            })
     }
 
     /// Human-readable reason if RL does not cover the current frame.

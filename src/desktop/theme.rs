@@ -4,26 +4,26 @@ use eframe::egui::{
     Color32, FontData, FontFamily,
 };
 
-pub const INK: Color32 = Color32::from_rgb(245, 239, 226);
-pub const MUTED: Color32 = Color32::from_rgb(164, 178, 189);
-pub const DIM: Color32 = Color32::from_rgb(108, 126, 138);
-pub const GOLD: Color32 = Color32::from_rgb(232, 178, 92);
-pub const GOLD_DIM: Color32 = Color32::from_rgb(158, 118, 59);
-pub const GOLD_DARK: Color32 = Color32::from_rgb(56, 44, 24);
-// Unified STS2 deep-teal palette matching the in-game overlay (HudStyle.cs)
-pub const BG: Color32 = Color32::from_rgb(13, 22, 28);
-pub const SIDEBAR: Color32 = Color32::from_rgb(9, 17, 22);
-pub const SURFACE: Color32 = Color32::from_rgb(21, 36, 45);
-pub const SURFACE_ALT: Color32 = Color32::from_rgb(16, 27, 34);
-pub const SURFACE_ELEVATED: Color32 = Color32::from_rgb(29, 49, 61);
-pub const OUTLINE: Color32 = Color32::from_rgb(50, 78, 91);
-pub const IRON_OUTER: Color32 = Color32::from_rgb(60, 91, 105);
-pub const IRON_INNER: Color32 = Color32::from_rgb(34, 54, 64);
-pub const POSITIVE: Color32 = Color32::from_rgb(115, 216, 164);
-pub const CAUTION: Color32 = Color32::from_rgb(232, 160, 78);
-pub const DANGER: Color32 = Color32::from_rgb(239, 122, 118);
-pub const DANGER_DARK: Color32 = Color32::from_rgb(46, 24, 28);
-pub const BLOCK_COLOR: Color32 = Color32::from_rgb(111, 194, 235);
+pub const INK: Color32 = Color32::from_rgb(242, 238, 229);
+pub const MUTED: Color32 = Color32::from_rgb(168, 178, 186);
+pub const DIM: Color32 = Color32::from_rgb(120, 132, 142);
+pub const GOLD: Color32 = Color32::from_rgb(230, 180, 96);
+pub const GOLD_DIM: Color32 = Color32::from_rgb(142, 110, 58);
+pub const GOLD_DARK: Color32 = Color32::from_rgb(44, 36, 24);
+// Calm deep slate-ink neutral ramp tinted softly toward the Spirepilot world
+pub const BG: Color32 = Color32::from_rgb(16, 21, 26);
+pub const SIDEBAR: Color32 = Color32::from_rgb(12, 16, 20);
+pub const SURFACE: Color32 = Color32::from_rgb(22, 29, 35);
+pub const SURFACE_ALT: Color32 = Color32::from_rgb(18, 24, 30);
+pub const SURFACE_ELEVATED: Color32 = Color32::from_rgb(30, 39, 47);
+pub const OUTLINE: Color32 = Color32::from_rgb(42, 54, 64);
+pub const IRON_OUTER: Color32 = Color32::from_rgb(44, 56, 67);
+pub const IRON_INNER: Color32 = Color32::from_rgb(33, 43, 52);
+pub const POSITIVE: Color32 = Color32::from_rgb(92, 204, 148);
+pub const CAUTION: Color32 = Color32::from_rgb(228, 162, 82);
+pub const DANGER: Color32 = Color32::from_rgb(230, 108, 108);
+pub const DANGER_DARK: Color32 = Color32::from_rgb(44, 24, 28);
+pub const BLOCK_COLOR: Color32 = Color32::from_rgb(104, 186, 228);
 
 pub(crate) use crate::coach::tr;
 
@@ -64,29 +64,44 @@ pub fn setup(ctx: &egui::Context) {
         }],
     ));
     ctx.style_mut(|style| {
-        style.spacing.item_spacing = egui::vec2(8., 9.);
-        style.spacing.button_padding = egui::vec2(10., 5.);
-        style.spacing.interact_size.y = 23.;
+        style.spacing.item_spacing = egui::vec2(8., 8.);
+        style.spacing.button_padding = egui::vec2(12., 6.);
+        style.spacing.interact_size.y = 28.;
         style
             .text_styles
-            .insert(egui::TextStyle::Small, egui::FontId::proportional(12.));
+            .insert(egui::TextStyle::Small, egui::FontId::proportional(12.5));
         style
             .text_styles
             .insert(egui::TextStyle::Body, egui::FontId::proportional(14.));
         style
             .text_styles
-            .insert(egui::TextStyle::Button, egui::FontId::proportional(14.));
+            .insert(egui::TextStyle::Button, egui::FontId::proportional(13.5));
         let v = &mut style.visuals;
         v.override_text_color = Some(INK);
         v.panel_fill = BG;
         v.window_fill = BG;
         v.extreme_bg_color = SIDEBAR;
-        v.widgets.inactive.bg_fill = SURFACE;
-        v.widgets.noninteractive.bg_stroke.color = OUTLINE;
+        v.widgets.noninteractive.bg_fill = SURFACE;
+        v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, OUTLINE);
         v.widgets.noninteractive.fg_stroke.color = INK;
+        v.widgets.noninteractive.corner_radius = egui::CornerRadius::same(6);
+        v.widgets.inactive.bg_fill = SURFACE;
+        v.widgets.inactive.weak_bg_fill = SURFACE;
+        v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, OUTLINE);
+        v.widgets.inactive.fg_stroke.color = INK;
+        v.widgets.inactive.corner_radius = egui::CornerRadius::same(6);
         v.widgets.hovered.bg_fill = SURFACE_ELEVATED;
+        v.widgets.hovered.weak_bg_fill = SURFACE_ELEVATED;
+        v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, Color32::from_rgb(66, 82, 96));
+        v.widgets.hovered.fg_stroke.color = INK;
+        v.widgets.hovered.corner_radius = egui::CornerRadius::same(6);
         v.widgets.active.bg_fill = GOLD_DARK;
-        v.selection.bg_fill = Color32::from_rgb(42, 38, 34);
+        v.widgets.active.weak_bg_fill = GOLD_DARK;
+        v.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, GOLD_DIM);
+        v.widgets.active.fg_stroke.color = GOLD;
+        v.widgets.active.corner_radius = egui::CornerRadius::same(6);
+        v.selection.bg_fill = GOLD_DARK;
+        v.selection.stroke = egui::Stroke::new(1.0_f32, GOLD_DIM);
         v.hyperlink_color = GOLD;
     });
 }

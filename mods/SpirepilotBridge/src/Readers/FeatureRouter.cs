@@ -54,8 +54,27 @@ internal static class FeatureRouter {
         Control? top = null;
         guard("overlayStack", () => top = NOverlayStack.Instance?.Peek() as Control);
         void AttachMapIfNeeded() {
-            if (!Equals(frame["screen"], "idle") && !Equals(frame["screen"], "combat") && !Equals(frame["screen"], "map")) {
-                guard("mapGraph", () => MapReader.AttachGraph(frame, state, player));
+            if (!Equals(frame["screen"], "idle") && !Equals(frame["screen"], "combat")) {
+                if (!Equals(frame["screen"], "map")) {
+                    guard("mapGraph", () => MapReader.AttachGraph(frame, state, player));
+                }
+                if (state.Players.Count > 1 && !frame.ContainsKey("allies")) {
+                    guard("allies", () => {
+                        var allies = new List<Fields>(state.Players.Count);
+                        foreach (var p in state.Players) {
+                            var c = p.Creature;
+                            allies.Add(new Fields {
+                                ["id"] = p.NetId.ToString(),
+                                ["character"] = p.Character.Id.Entry,
+                                ["isSelf"] = p == player,
+                                ["hp"] = c.CurrentHp,
+                                ["maxHp"] = c.MaxHp,
+                                ["gold"] = p.Gold
+                            });
+                        }
+                        frame["allies"] = allies;
+                    });
+                }
             }
         }
         if (top != null) {

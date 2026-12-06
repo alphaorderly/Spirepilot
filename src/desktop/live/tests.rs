@@ -151,7 +151,7 @@ use eframe::egui::Rect;
                 &mut expanded,
             );
         });
-        assert!(texts.iter().any(|t| t == "#1 구매"));
+        assert!(texts.iter().any(|t| t == "1순위 구매"));
         assert!(texts.iter().any(|t| t == "진정한 끈기"));
         assert!(texts.iter().any(|t| t == "50G"));
         assert!(texts.iter().any(|t| t == "티어 B"));

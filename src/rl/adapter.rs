@@ -479,7 +479,13 @@ fn build_envelope(frame: &Value, msg_type: &str, potions: Vec<Value>) -> Map<Str
     let run = &frame["run"];
     let character = clean_character(s(run, "character"));
     let game_version = normalize_game_version(s(frame, "gameVersion"), &character);
-    let players = i64_or(run, "players", 1).max(1);
+    let players = run
+        .get("playerCount")
+        .and_then(Value::as_i64)
+        .or_else(|| run.get("players").and_then(Value::as_i64))
+        .unwrap_or(1)
+        .max(items(frame, "allies").len() as i64)
+        .max(1);
     let game_mode = {
         let raw = s(run, "gameMode");
         if raw.is_empty() {
@@ -702,11 +708,16 @@ fn infer_selection_prompt_key(frame: &Value) -> Option<String> {
 pub fn translate_frame(frame: &Value, en: bool) -> Result<TranslatedRequest, String> {
     let tr = |ko: &'static str, eng: &'static str| if en { eng } else { ko };
     let run = &frame["run"];
-    let players = i64_or(run, "players", 1);
+    let players = run
+        .get("playerCount")
+        .and_then(Value::as_i64)
+        .or_else(|| run.get("players").and_then(Value::as_i64))
+        .unwrap_or(1)
+        .max(items(frame, "allies").len() as i64);
     if players > 1 {
         return Err(tr(
-            "멀티플레이(협동) 모드는 RL 미지원 — AI 설명 버튼으로 LLM 조언을 요청하세요.",
-            "Co-op multiplayer is not covered by RL — press AI Explain for LLM advice.",
+            "멀티플레이(협동) 모드는 RL 미지원 — AI 추천/설명을 사용하세요.",
+            "Co-op multiplayer is not covered by RL — use AI advice instead.",
         )
         .into());
     }

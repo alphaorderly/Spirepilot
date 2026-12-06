@@ -46,6 +46,9 @@ internal sealed partial class RunHud {
         bool waiting = !recsOff && ((requesting && requestAction == "explain") || status == "waiting");
         explainWaiting = waiting;
 
+        bool rlSupported = advice?.RlSupported == true;
+        bool hasFallbackAdvice = !rlSupported && (briefing != null || activeChoice != null || status == "advice");
+
         string hero = recsOff
             ? (rlEnabled ? L("전투 AI 꺼짐", "Combat AI Off") : L("AI 추천 꺼짐", "AI Recs Off"))
             : showingAlt
@@ -55,9 +58,11 @@ internal sealed partial class RunHud {
                     : briefing != null && !string.IsNullOrWhiteSpace(briefing.Headline)
                         ? briefing.Headline
                         : status switch {
-                            "waiting" => data?.Title is { Length: > 0 } wt ? wt : L("AI 설명 생성 중…", "Generating AI explanation…"),
+                            "waiting" => data?.Title is { Length: > 0 } wt ? wt
+                                : rlSupported ? L("AI 설명 생성 중…", "Generating AI explanation…") : L("AI 추천 생성 중…", "Generating AI advice…"),
                             "advice" => data?.Title is { Length: > 0 } at ? at : (isRlLethal ? L("이번 턴 처치 (RL)", "RL Lethal") : L("RL 전투 추천", "RL Action")),
-                            "failed" => data?.Title is { Length: > 0 } ft ? ft : L("AI 설명 실패", "AI request failed"),
+                            "failed" => data?.Title is { Length: > 0 } ft ? ft
+                                : rlSupported ? L("AI 설명 실패", "AI request failed") : L("AI 추천 실패", "AI request failed"),
                             _ => L("전투", "Combat")
                         };
         string badgeText = recsOff ? ""
@@ -70,7 +75,7 @@ internal sealed partial class RunHud {
             : showingAlt
                 ? alt!.Reason
                 : waiting
-                    ? L("AI 설명 생성 중…", "Generating AI explanation…")
+                    ? (rlSupported ? L("AI 설명 생성 중…", "Generating AI explanation…") : L("AI 추천 생성 중…", "Generating AI advice…"))
                     : status == "failed" && !string.IsNullOrWhiteSpace(advice?.Error)
                         ? advice!.Error!
                         : explanation != null && !string.IsNullOrWhiteSpace(explanation.Summary)
@@ -115,7 +120,6 @@ internal sealed partial class RunHud {
         dock.SyncRlToggle(combatRlActive, connected, ko);
         bool aiAvailable = connected && (advice?.AiAvailable ?? true);
         bool hasExp = advice?.HasExplanation == true || explanation != null;
-        bool rlSupported = advice?.RlSupported == true;
 
         dock.Guide.Visible = !recsOff;
         dock.Guide.Disabled = !waiting && !aiAvailable;
@@ -126,7 +130,7 @@ internal sealed partial class RunHud {
                 : !aiAvailable
                     ? L("AI 미설정", "AI off")
                     : !rlSupported
-                        ? L("AI 직접 추천", "Ask AI")
+                        ? (hasFallbackAdvice ? L("AI 다시 추천", "Re-ask AI") : L("AI 직접 추천", "Ask AI"))
                         : hasExp ? L("AI 재설명", "Re-explain") : L("AI 설명", "AI Explain");
         HudIcons.SetButtonIcon(dock.Guide,
             waiting ? HudIcons.CloseX

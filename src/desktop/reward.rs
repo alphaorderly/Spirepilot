@@ -118,33 +118,33 @@ impl Offer<'_> {
                 }
                 if let Some(wr) = ins.win_rate {
                     items.push((
-                        tr(en, "관측 승률", "PICK WR").to_owned(),
+                        tr(en, "관측 승률", "Pick WR").to_owned(),
                         format!("{wr:.1}%"),
                         wr_color(ins, self.all_insights, self.recommended),
                     ));
                 }
                 if let Some(cs) = ins.coach_score {
                     items.push((
-                        tr(en, "추천 점수", "SCORE").to_owned(),
+                        tr(en, "추천 점수", "Score").to_owned(),
                         format!("{cs:.1}"),
                         GOLD,
                     ));
                 } else if let Some(ds) = ins.draft_score {
                     items.push((
-                        tr(en, "덱 추천도", "DRAFT").to_owned(),
+                        tr(en, "덱 추천도", "Draft").to_owned(),
                         format!("{ds:.1}%"),
                         GOLD,
                     ));
                 } else if let Some(sc) = ins.codex_score {
                     items.push((
-                        tr(en, "점수", "SCORE").to_owned(),
+                        tr(en, "점수", "Score").to_owned(),
                         format!("{sc:.0}"),
                         GOLD,
                     ));
                 }
                 if let Some(rate) = ins.pick_or_buy_rate {
                     items.push((
-                        tr(en, "선택률", "PICK").to_owned(),
+                        tr(en, "선택률", "Pick").to_owned(),
                         format_pct(rate),
                         INK,
                     ));
@@ -164,10 +164,10 @@ impl Offer<'_> {
             } else {
                 for (idx, (lbl, val, color)) in items.iter().enumerate() {
                     if idx > 0 {
-                        ui.label(RichText::new("|").size(12.0).color(DIM));
+                        ui.label(RichText::new("·").size(12.5).color(DIM));
                     }
-                    ui.label(RichText::new(lbl).size(12.0).color(MUTED));
-                    ui.label(RichText::new(val).font(bold_font(13.0)).color(*color));
+                    ui.label(RichText::new(lbl).size(12.5).color(MUTED));
+                    ui.label(RichText::new(val).font(bold_font(13.5)).color(*color));
                 }
             }
 
@@ -183,8 +183,8 @@ impl Offer<'_> {
             ui,
             FrameTone::Iron,
             SURFACE_ALT,
-            true,
-            Margin::symmetric(14, 12),
+            false,
+            Margin::symmetric(16, 12),
             None,
             |ui| {
                 let wide = ui.available_width() >= 480.0;
@@ -201,7 +201,7 @@ impl Offer<'_> {
                         if let Some(wr) = ins.win_rate {
                             ui_stat_bar(
                                 ui,
-                                tr(en, "관측 승률", "OBSERVED WIN RATE"),
+                                tr(en, "관측 승률", "Observed win rate"),
                                 (wr / 100.0) as f32,
                                 &format!("{wr:.2}%"),
                                 wr_color(ins, self.all_insights, self.recommended),
@@ -210,7 +210,7 @@ impl Offer<'_> {
                         if let Some(rate) = ins.pick_or_buy_rate {
                             ui_stat_bar(
                                 ui,
-                                tr(en, "커뮤니티 선택률", "PICK RATE"),
+                                tr(en, "커뮤니티 선택률", "Pick rate"),
                                 (rate / 100.0) as f32,
                                 &format!("{rate:.2}%"),
                                 GOLD,
@@ -219,7 +219,7 @@ impl Offer<'_> {
                         if let Some(ds) = ins.draft_score {
                             ui_stat_bar(
                                 ui,
-                                tr(en, "덱 맞춤 추천도", "DRAFT ADVICE"),
+                                tr(en, "덱 맞춤 추천도", "Draft score"),
                                 (ds / 100.0) as f32,
                                 &format!("{ds:.1}%"),
                                 POSITIVE,
@@ -227,7 +227,7 @@ impl Offer<'_> {
                         } else if let Some(cs) = ins.codex_score {
                             ui_stat_bar(
                                 ui,
-                                tr(en, "Codex 점수", "CODEX SCORE"),
+                                tr(en, "Codex 점수", "Codex score"),
                                 (cs / 100.0).clamp(0.0, 1.0) as f32,
                                 &format!("{cs:.0}"),
                                 GOLD,
@@ -316,39 +316,39 @@ impl Offer<'_> {
         let skip = is_skip(self.option);
         let corner_tab = if self.recommended {
             Some(if skip {
-                tr(en, "#1 넘기기", "#1 SKIP")
+                tr(en, "넘기기 추천", "Top skip")
             } else {
-                tr(en, "#1 추천", "#1 PICK")
+                tr(en, "1순위 추천", "Top pick")
             })
         } else {
             None
         };
 
         let mut toggled = false;
-        let pad_v = if skip && !self.recommended { 10 } else { 13 };
+        let pad_v = if skip && !self.recommended { 12 } else { 16 };
         let resp = bevel_box(
             ui,
             tone,
             SURFACE,
-            true,
-            Margin::symmetric(15, pad_v),
+            false,
+            Margin::symmetric(16, pad_v),
             corner_tab,
             |ui| {
                 ui.add_enabled_ui(self.option["enabled"] != false, |ui| {
                     ui.horizontal_top(|ui| {
                         if !skip {
                             let art_size = if ui.available_width() >= 420.0 {
-                                vec2(92.0, 78.0)
+                                vec2(92.0, 76.0)
                             } else {
-                                vec2(74.0, 64.0)
+                                vec2(76.0, 64.0)
                             };
                             portrait(ui, self.texture.as_ref(), tone, art_size);
-                            ui.add_space(6.0);
+                            ui.add_space(8.0);
                         }
 
                         ui.vertical(|ui| {
                             ui.set_min_width(ui.available_width());
-                            ui.spacing_mut().item_spacing.y = 5.0;
+                            ui.spacing_mut().item_spacing.y = 6.0;
 
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(

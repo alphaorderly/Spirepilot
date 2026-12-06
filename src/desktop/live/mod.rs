@@ -187,7 +187,7 @@ fn show_shop(
         en,
         force_details,
         expanded_offer,
-        tr(en, "#1 구매", "#1 BUY"),
+        tr(en, "1순위 구매", "Top buy"),
         choice,
     );
 }
@@ -223,7 +223,7 @@ fn show_generic_options(
         en,
         force_details,
         expanded_offer,
-        tr(en, "#1 추천", "#1 PICK"),
+        tr(en, "1순위 추천", "Top pick"),
         choice,
     );
 }
@@ -306,8 +306,8 @@ pub(super) fn show_option_cards(
             ui,
             tone,
             SURFACE,
-            is_recommended,
-            Margin::symmetric(14, 11),
+            false,
+            Margin::symmetric(16, 12),
             is_recommended.then_some(top_tab),
             |ui| {
                 ui.add_enabled_ui(enabled, |ui| {
@@ -318,12 +318,12 @@ pub(super) fn show_option_cards(
                                 "card" | "relic" | "potion"
                             )
                         {
-                            item_art(ui, texture.as_ref(), tone, vec2(62.0, 56.0));
-                            ui.add_space(6.0);
+                            item_art(ui, texture.as_ref(), tone, vec2(64.0, 56.0));
+                            ui.add_space(8.0);
                         }
                         ui.vertical(|ui| {
                             ui.set_min_width(ui.available_width());
-                            ui.spacing_mut().item_spacing.y = 4.0;
+                            ui.spacing_mut().item_spacing.y = 6.0;
 
                             ui.horizontal_wrapped(|ui| {
                                 let title = if screen == "map" && option["col"].is_number() {

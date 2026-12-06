@@ -28,7 +28,8 @@ pub(super) fn option_thumbnail(
 ) {
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let p = ui.painter();
-    p.rect_filled(rect, 3.0, Color32::from_rgb(16, 17, 22));
+    let radius = egui::CornerRadius::same(6);
+    p.rect_filled(rect, radius, super::theme::BG);
     if let Some(texture) = texture {
         let source = texture.size_vec2();
         if source.x > 0.0 && source.y > 0.0 {
@@ -42,12 +43,12 @@ pub(super) fn option_thumbnail(
             diamond.id(),
             icon_rect,
             Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-            Color32::from_rgba_unmultiplied(200, 210, 220, 160),
+            Color32::from_rgba_unmultiplied(168, 178, 186, 140),
         );
     }
     p.rect_stroke(
         rect,
-        3.0,
+        radius,
         Stroke::new(stroke_width, tone.inner_stroke()),
         egui::StrokeKind::Inside,
     );

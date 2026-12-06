@@ -36,7 +36,7 @@ impl Client {
             "overlay":settings.show_overlay,"guide":settings.show_guide,
             "position":settings.normalized_position(),"fontSize":settings.font_size.round() as u32,
             "rlEnabled":settings.rl_enabled,"combatRlEnabled":settings.combat_rl_enabled,
-            "aiEnabled":settings.ai_enabled})
+            "aiEnabled":settings.ai_enabled,"coopAutoAi":settings.coop_auto_ai})
     }
 
     pub fn poll_request(&mut self, frame: &Value) -> Option<HudAction> {
@@ -137,6 +137,7 @@ impl Client {
             "aiAvailable": ai_available,
             "rlEnabled": settings.rl_enabled,
             "combatRlEnabled": settings.combat_rl_enabled,
+            "coopAutoAi": settings.coop_auto_ai,
             "rlSupported": rl_supported,
             "rlWinRate": rl_win_rate,
             "hasExplanation": has_explanation,

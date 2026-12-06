@@ -51,7 +51,7 @@ impl Preferences {
                 "Spire Codex 통계 기준 (승천 · 숙련도)",
                 "Spire Codex Stats Bracket (Ascension & Skill)",
             ),
-            FrameTone::Gold,
+            FrameTone::Iron,
             |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 ui.horizontal_wrapped(|ui| {
@@ -97,16 +97,12 @@ impl Preferences {
             },
         );
 
-        ui.add_space(10.0);
+        ui.add_space(12.0);
         let packs: Vec<_> = coach.tier_packs().to_vec();
         section_box(
             ui,
             tr(en, "커스텀 티어 팩", "Custom Tier Packs"),
-            if !coach.settings.active_tier_pack.is_empty() {
-                FrameTone::Gold
-            } else {
-                FrameTone::Iron
-            },
+            FrameTone::Iron,
             |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 ui_bar_note(

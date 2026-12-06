@@ -114,8 +114,10 @@ internal sealed class HudRevision {
             return;
         }
         var nonCombat = new HashCode();
-        foreach (var key in new[] { "screen", "screenId", "subscreen", "prompt", "promptKey", "description", "eventId", "inCombat", "selectedCount", "pendingEnchantment", "run", "combatTurn", "options", "enemies", "allies", "map" })
-            Add(ref nonCombat, frame.GetValueOrDefault(key));
+        // Omit volatile co-op teammate state ("allies" and option "votes") so ally HP/gold ticks
+        // or map vote hovers do not bump hudRevision, cancel active AI requests, or flicker the HUD.
+        foreach (var key in new[] { "screen", "screenId", "subscreen", "prompt", "promptKey", "description", "eventId", "inCombat", "selectedCount", "pendingEnchantment", "run", "combatTurn", "options", "enemies", "map" })
+            Add(ref nonCombat, frame.GetValueOrDefault(key), skipVotes: true);
         if (frame.GetValueOrDefault("screen") is "selection" or "upgrade" or "reward" or "shop" or "relic" or "treasure" or "potion_swap")
             foreach (var option in RunHud.Rows(frame,"options")) {
                 var bound = HudBindings.Bound(option);
@@ -145,17 +147,17 @@ internal sealed class HudRevision {
         return hash.ToHashCode();
     }
 
-    private static void Add(ref HashCode hash, object? data) {
+    private static void Add(ref HashCode hash, object? data, bool skipVotes = false) {
         switch (data) {
             case Fields fields:
                 foreach (var (key, value) in fields) {
-                    if (key is "savePath" or "profile" or "seed") continue;
+                    if (key is "savePath" or "profile" or "seed" || (skipVotes && key == "votes")) continue;
                     hash.Add(key);
-                    Add(ref hash, value);
+                    Add(ref hash, value, skipVotes);
                 }
                 break;
             case IEnumerable sequence when data is not string:
-                foreach (var value in sequence) Add(ref hash, value);
+                foreach (var value in sequence) Add(ref hash, value, skipVotes);
                 hash.Add(-1);
                 break;
             default: hash.Add(data); break;

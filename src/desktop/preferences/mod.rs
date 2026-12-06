@@ -1,6 +1,6 @@
 use super::{
     style_kit::{
-        bevel_box, section_box, ui_bar_note, ui_button, ui_divider, ui_ledger_row, ui_tab_button,
+        bevel_box, section_box, ui_bar_note, ui_button, ui_divider, ui_shortcut_row, ui_tab_button,
         FrameTone,
     },
     theme::{bold_font, tr, GOLD, INK, MUTED, SURFACE_ALT},
@@ -89,7 +89,7 @@ impl Preferences {
         match coach.apply_settings(self.draft.clone(), &self.selected, key) {
             Ok(()) => {
                 self.key.clear();
-                self.notice = tr(en, "설정을 저장했습니다.", "Settings saved.").into();
+                self.notice = tr(en, "설정을 저장했습니다", "Settings saved").into();
                 true
             }
             Err(err) => {
@@ -179,14 +179,14 @@ impl Preferences {
                     FrameTone::Gold,
                     SURFACE_ALT,
                     false,
-                    Margin::symmetric(12, 8),
-                    Some(tr(en, "미리보기", "PREVIEW")),
+                    Margin::symmetric(16, 12),
+                    Some(tr(en, "미리보기", "Preview")),
                     |ui| {
                         ui.label(
                             RichText::new(tr(
                                 en,
-                                "이번 보상에 맞는 카드를 비교합니다. · 관측 승률 58.4%",
-                                "Compare the offered cards. · PICK WR 58.4%",
+                                "이번 보상에 맞는 카드를 비교합니다 · 관측 승률 58.4%",
+                                "Compare the offered cards · Pick WR 58.4%",
                             ))
                             .font(bold_font(self.draft.font_size))
                             .color(GOLD),
@@ -208,7 +208,7 @@ impl Preferences {
             },
         );
 
-        ui.add_space(10.0);
+        ui.add_space(12.0);
         section_box(
             ui,
             tr(en, "게임 브리지 연결", "Game Bridge Connection"),
@@ -232,8 +232,8 @@ impl Preferences {
                             "{} · {path}",
                             tr(
                                 en,
-                                "설치했습니다. 게임을 다시 시작하세요.",
-                                "Installed. Restart the game."
+                                "설치했습니다. 게임을 다시 시작하세요",
+                                "Installed — restart the game"
                             )
                         ),
                         Err(e) => e,
@@ -252,37 +252,34 @@ impl Preferences {
             },
         );
 
-        ui.add_space(10.0);
+        ui.add_space(12.0);
         section_box(
             ui,
             tr(en, "전역 단축키", "Global Shortcuts"),
             FrameTone::Iron,
             |ui| {
-                let modifiers = if cfg!(target_os = "macos") {
-                    "Opt + Shift +"
-                } else {
-                    "Alt + Shift +"
-                };
+                ui.spacing_mut().item_spacing.y = 6.0;
+                let primary_mod = if cfg!(target_os = "macos") { "Opt" } else { "Alt" };
                 for (key, ko, eng) in [
-                    ("R", "AI 설명 요청 · 취소 (전투/비전투 공용)", "Request / cancel AI explanation (all screens)"),
-                    ("T", "전투 대안 플랜 / 지도 대안 경로 전환", "Toggle alternative combat plan / map route"),
-                    ("D", "다음 페이지 / 상세 근거 전환", "Next page / toggle details"),
-                    ("V", "통합 덱 인스펙터 열기/닫기 (내 덱 · 아군 덱)", "Toggle unified deck inspector (my deck & allies)"),
+                    ("R", "AI 설명·추천 요청 / 취소 (전투·비전투 공용)", "Request or cancel AI advice (all screens)"),
+                    ("T", "전투 대안 플랜 / 지도 대안 경로 전환", "Toggle alternative combat plan or map route"),
+                    ("D", "다음 페이지 / 상세 근거 전환", "Next page or toggle details"),
+                    ("V", "통합 덱 인스펙터 열기 / 닫기 (내 덱 · 아군 덱)", "Toggle unified deck inspector (self & allies)"),
                     ("G", "이번 가이드 표시 전환", "Toggle this guide"),
                     ("M", "솔로 전투 중 멀티플레이어 파티 바 미리보기", "Preview multiplayer party bar in solo combat"),
                 ] {
-                    ui_ledger_row(ui, &format!("{modifiers} {key}"), tr(en, ko, eng), INK);
+                    ui_shortcut_row(ui, &[primary_mod, "Shift", key], tr(en, ko, eng));
                 }
             },
         );
 
-        ui.add_space(10.0);
+        ui.add_space(12.0);
         bevel_box(
             ui,
             FrameTone::Iron,
             SURFACE_ALT,
             false,
-            Margin::symmetric(14, 10),
+            Margin::symmetric(16, 12),
             None,
             |ui| {
                 ui.collapsing(

@@ -334,6 +334,8 @@ pub struct Settings {
     pub rl_auto_update_weights: bool,
     /// Enable manual AI natural-language explanations (never called automatically).
     pub ai_enabled: bool,
+    /// Automatically run AI recommendations on co-op multiplayer non-combat screens (excludes combat).
+    pub coop_auto_ai: bool,
     pub profiles: Vec<Profile>,
     /// Single AI profile used when the user manually requests an explanation (or fallback).
     pub ai_profile: String,
@@ -357,6 +359,7 @@ impl Default for Settings {
             rl_search_mode: RlSearchMode::Balanced,
             rl_auto_update_weights: true,
             ai_enabled: false,
+            coop_auto_ai: false,
             profiles: vec![Profile::default()],
             ai_profile: "default".into(),
             codex_bracket: CodexBracket::All,
@@ -369,6 +372,11 @@ impl Settings {
     /// Whether RL recommendations should run for the given screen kind.
     pub fn rl_active_for(&self, is_combat: bool) -> bool {
         self.rl_enabled && (!is_combat || self.combat_rl_enabled)
+    }
+
+    /// Whether co-op non-combat screens should automatically invoke the AI fallback advisor.
+    pub fn coop_auto_ai_active(&self, is_multiplayer: bool, in_combat: bool) -> bool {
+        self.rl_enabled && self.ai_enabled && self.coop_auto_ai && is_multiplayer && !in_combat
     }
 
     /// Deserialize saved settings JSON, migrating legacy `analysis_profile` / `live_profile`
