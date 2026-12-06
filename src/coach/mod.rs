@@ -40,9 +40,17 @@ use std::{
     time::{Duration, Instant},
 };
 use trackers::{local_map_preview, AdviceCacheKey, BriefingAnchor, MapTracking, ShopTracking, ADVICE_CACHE_LIMIT};
-use workers::{strategy_worker, worker, Event, JobQueue, LiveJob, StrategyJob};
+use workers::{strategy_worker, worker, Event, JobQueue, LiveJob, MapReviewJob, StrategyJob};
 
 const PREFS: &str = "native-settings-v1.json";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum MapJobMode {
+    #[default]
+    Full,
+    Review,
+    ForceReplan,
+}
 
 pub struct Coach {
     pub settings: Settings,
@@ -61,6 +69,9 @@ pub struct Coach {
     strategy_queue: JobQueue<StrategyJob>,
     shop_tracking: Option<ShopTracking>,
     map_tracking: Option<MapTracking>,
+    map_job_mode: MapJobMode,
+    map_review_pending: bool,
+    map_replan_reason: Option<String>,
     advice_cache: VecDeque<(AdviceCacheKey, Advice)>,
     pub status: String,
     pub codex_connection: CodexConnection,
@@ -118,6 +129,9 @@ impl Coach {
             strategy_queue,
             shop_tracking: None,
             map_tracking: None,
+            map_job_mode: MapJobMode::Full,
+            map_review_pending: false,
+            map_replan_reason: None,
             advice_cache: VecDeque::new(),
             status: String::new(),
             codex_connection: CodexConnection::Idle,
@@ -299,6 +313,9 @@ impl Coach {
         if model_changed {
             if key_changed || tier_changed {
                 self.advice_cache.clear();
+            }
+            if strategy_changed {
+                self.map_tracking = None;
             }
             self.refresh_inner(strategy_changed);
         }
@@ -554,6 +571,9 @@ impl Coach {
         self.combat_auto_suppressed_turn = None;
         self.shop_tracking = None;
         self.map_tracking = None;
+        self.map_job_mode = MapJobMode::Full;
+        self.map_review_pending = false;
+        self.map_replan_reason = None;
         self.strategy.reset();
         self.rev.fetch_add(1, Ordering::Release);
         self.strategy_rev.fetch_add(1, Ordering::Release);
@@ -561,10 +581,20 @@ impl Coach {
         self.live_pending = false;
     }
     fn cache_key(&self, current: &Value) -> Option<AdviceCacheKey> {
-        if s(current, "screen") == "combat" {
+        let screen = s(current, "screen");
+        if screen == "combat" {
             return None;
         }
-        let profile = self.settings.profile(self.settings.decision_profile_id()).ok()?;
+        let profile_id = if screen == "map" {
+            self.settings.map_planner_profile_id()
+        } else {
+            self.settings.decision_profile_id()
+        };
+        let profile = self
+            .settings
+            .profile(profile_id)
+            .or_else(|_| self.settings.profile(&self.settings.live_profile))
+            .ok()?;
         Some(AdviceCacheKey {
             input: decision::remote_input(current).to_string(),
             profile_id: profile.id.clone(),
@@ -894,6 +924,14 @@ impl Coach {
     pub fn strategy_pending(&self) -> bool {
         self.strategy.pending
     }
+    /// Whether the fast AI is currently checking in the background if the tracked map plan needs replanning.
+    pub fn map_review_pending(&self) -> bool {
+        self.map_review_pending
+    }
+    /// Short reason why the map route is being re-planned, when triggered by the fast AI or the player.
+    pub fn map_replan_reason(&self) -> Option<&str> {
+        self.map_replan_reason.as_deref()
+    }
     fn has_live_ai(&self) -> bool {
         self.settings.ai_enabled
             && self
@@ -906,6 +944,9 @@ impl Coach {
         self.briefing_anchor = None;
         self.pending_combat_frame = None;
         self.shop_tracking = None;
+        self.map_job_mode = MapJobMode::Full;
+        self.map_review_pending = false;
+        self.map_replan_reason = None;
         if self.map_tracking.as_ref().is_some_and(|mt| !mt.matches(&current)) {
             self.map_tracking = None;
         }
@@ -1057,26 +1098,43 @@ impl Coach {
                 .current
                 .as_ref()
                 .and_then(|frame| ShopTracking::start(frame, &cached));
-            if let Some(mt) = self
-                .current
-                .as_ref()
-                .and_then(|frame| MapTracking::from_advice(frame, &cached))
-            {
-                self.map_tracking = Some(mt);
+            if self.map_tracking.is_none() {
+                if let Some(mt) = self
+                    .current
+                    .as_ref()
+                    .and_then(|frame| MapTracking::from_advice(frame, &cached))
+                {
+                    self.map_tracking = Some(mt);
+                }
             }
             self.advice = Some(cached);
             self.live_state = LiveState::Idle;
-        } else {
-            if is_map {
-                // Show 0ms carried-over tracked route or local DP routes immediately while waiting for AI.
+        } else if is_map {
+            // On a branching map node:
+            // - If still on the tracked act route and fast AI is ready, show the kept route immediately
+            //   (0ms, non-blocking) and run a lightweight fast-AI gatekeeper in the background.
+            // - Otherwise (first floor of act or diverged off-route), go straight to the slow map planner.
+            let kept = self
+                .current
+                .as_ref()
+                .and_then(|frame| self.map_tracking.as_ref()?.preview_advice(frame, en, true));
+            if let Some(kept_advice) = kept.filter(|_| self.has_live_ai()) {
+                self.advice = Some(kept_advice);
+                self.live_state = LiveState::Idle;
+                self.map_job_mode = MapJobMode::Review;
+                self.map_review_pending = true;
+                self.due = Some(Instant::now() + Duration::from_millis(80));
+                self.stats_only = false;
+            } else {
                 if let Some(frame) = &self.current {
-                    self.advice = self
-                        .map_tracking
-                        .as_ref()
-                        .and_then(|mt| mt.preview_advice(frame, en, false))
-                        .or_else(|| local_map_preview(frame, en));
+                    self.advice = local_map_preview(frame, en);
                 }
+                self.map_job_mode = MapJobMode::Full;
+                self.due = Some(Instant::now() + Duration::from_millis(150));
+                self.stats_only = false;
+                self.live_state = LiveState::Waiting;
             }
+        } else {
             self.due = Some(Instant::now() + Duration::from_millis(350));
             self.stats_only = false;
             self.live_state = LiveState::Waiting;
@@ -1157,8 +1215,56 @@ impl Coach {
             self.live_state = LiveState::Idle;
         }
     }
+    /// Force a full slow-AI map re-plan immediately (0ms debounce), bypassing cache and fast-AI review.
+    pub fn request_map_replan(&mut self) {
+        if !self.settings.ai_enabled || self.offline {
+            return;
+        }
+        let is_branching_map = self.current.as_ref().is_some_and(|frame| {
+            s(frame, "screen") == "map"
+                && items(frame, "options")
+                    .iter()
+                    .filter(|o| decision::legal(o, &frame["run"], "map"))
+                    .count()
+                    >= 2
+        });
+        if !is_branching_map {
+            return;
+        }
+        let has_planner = self
+            .credentials(self.settings.map_planner_profile_id())
+            .or_else(|_| self.credentials(&self.settings.live_profile))
+            .is_ok();
+        if !has_planner {
+            self.live_state = LiveState::NeedsSetup;
+            return;
+        }
+        self.rev.fetch_add(1, Ordering::Release);
+        self.live_pending = false;
+        self.map_review_pending = false;
+        self.map_replan_reason = Some(
+            tr(
+                self.settings.language == "en",
+                "수동 재계산 요청",
+                "Manual re-plan requested",
+            )
+            .into(),
+        );
+        self.map_job_mode = MapJobMode::ForceReplan;
+        self.due = Some(Instant::now());
+        self.stats_only = false;
+        self.live_state = LiveState::Waiting;
+    }
     pub fn retry_live(&mut self) {
         if matches!(self.live_state, LiveState::Failed(_)) {
+            if self
+                .current
+                .as_ref()
+                .is_some_and(|f| s(f, "screen") == "map")
+            {
+                self.request_map_replan();
+                return;
+            }
             if let Some(current) = self.current.take() {
                 self.combat_auto_suppressed_turn = None;
                 self.activate(current);
@@ -1200,12 +1306,17 @@ impl Coach {
                 }
                 return;
             }
-            let combat = s(input, "screen") == "combat";
-            // Combat turns need the fast realtime profile; other decisions may go to analysis,
-            // falling back to realtime when the analysis profile cannot be used.
+            let screen = s(input, "screen");
+            let combat = screen == "combat";
+            let is_map = screen == "map";
+            let en = self.settings.language == "en";
+            // Combat turns use fast realtime; map full plans use analysis (slow AI) when assigned;
+            // other decisions follow `decision_profile_id()`, falling back to realtime.
             let profile = if self.settings.ai_enabled && !self.stats_only {
                 let routed = if combat {
                     &self.settings.live_profile
+                } else if is_map {
+                    self.settings.map_planner_profile_id()
                 } else {
                     self.settings.decision_profile_id()
                 };
@@ -1216,15 +1327,46 @@ impl Coach {
                 None
             };
             if profile.is_none() && !self.stats_only {
+                self.map_review_pending = false;
                 self.live_state = LiveState::NeedsSetup;
-                if s(input, "screen") == "combat" {
+                if combat {
                     return;
                 }
             }
+            let (map_review, map_context) = if is_map && !self.stats_only && profile.is_some() {
+                match self.map_job_mode {
+                    MapJobMode::Review => {
+                        let fast = self.credentials(&self.settings.live_profile).ok();
+                        let plan = self
+                            .map_tracking
+                            .as_ref()
+                            .and_then(|mt| mt.plan_context(input, en, None));
+                        match (fast, plan) {
+                            (Some(fast_profile), Some(plan)) => {
+                                (Some(MapReviewJob { fast_profile, plan }), None)
+                            }
+                            _ => {
+                                self.map_review_pending = false;
+                                return;
+                            }
+                        }
+                    }
+                    MapJobMode::Full | MapJobMode::ForceReplan => {
+                        let ctx = self.map_tracking.as_ref().map(|mt| {
+                            mt.plan_context(input, en, self.map_replan_reason.clone())
+                                .unwrap_or_else(|| mt.off_route_context())
+                        });
+                        (None, ctx)
+                    }
+                }
+            } else {
+                (None, None)
+            };
             let model = profile.is_some();
-            if model && s(input, "screen") == "combat" {
+            if model && combat {
                 self.pending_combat_frame = Some(input.clone());
             }
+            let is_review = map_review.is_some();
             self.live_pending = self.queue.submit(LiveJob {
                 rev: self.rev.load(Ordering::Acquire),
                 input: input.clone(),
@@ -1235,18 +1377,43 @@ impl Coach {
                 custom_pack: self.active_pack_cache.clone(),
                 combat_focus: self.combat_focus.clone(),
                 strategy: combat.then(|| self.strategy.strategy.clone()).flatten(),
-                en: self.settings.language == "en",
+                map_review,
+                map_context,
+                en,
             });
             if !self.live_pending && model {
-                self.live_state = LiveState::Failed("AI worker unavailable".into());
+                self.map_review_pending = false;
+                if !is_review {
+                    self.live_state = LiveState::Failed("AI worker unavailable".into());
+                }
             }
         }
     }
     fn handle(&mut self, event: Event) {
         let current_rev = self.rev.load(Ordering::Acquire);
         match event {
+            Event::MapReviewKept(r) if r == current_rev => {
+                self.live_pending = false;
+                self.map_review_pending = false;
+                self.map_replan_reason = None;
+                if let (Some(frame), Some(advice)) = (self.current.clone(), self.advice.clone()) {
+                    self.store_cache(&frame, &advice);
+                }
+            }
+            Event::MapReviewReplan(r, reason) if r == current_rev => {
+                self.map_review_pending = false;
+                self.map_replan_reason = (!reason.is_empty()).then_some(reason);
+                self.live_state = LiveState::Waiting;
+            }
+            Event::MapReviewFailed(r, _err) if r == current_rev => {
+                self.live_pending = false;
+                self.map_review_pending = false;
+                // Keep the already-displayed tracked route intact on transient fast-AI failures.
+            }
             Event::Live(r, result) if r == current_rev => {
                 self.live_pending = false;
+                self.map_review_pending = false;
+                self.map_replan_reason = None;
                 let request_frame = self.pending_combat_frame.take();
                 match result {
                     Ok(a) => {
@@ -1322,7 +1489,7 @@ impl Coach {
                     // Enrich a 0ms local map preview with Codex stats/risks while keeping any tracked route.
                     if let Some(existing) = self.advice.as_mut() {
                         if existing.choice.is_none() && existing.meta.is_none() {
-                            if stats_preview.routes.is_empty() {
+                            if !existing.routes.is_empty() {
                                 stats_preview.routes = existing.routes.clone();
                             }
                             *existing = stats_preview;

@@ -49,10 +49,11 @@ internal sealed class RunHudView : IDisposable {
         Visible = false,
         MouseDefaultCursorShape = Control.CursorShape.PointingHand
     };
-    // Map only: draw the shown route with the game's pen, or erase all of the player's map lines.
+    // Map only: draw the shown route with the game's pen, erase lines, or request a full AI re-plan.
     private readonly HBoxContainer drawRow = new() { Visible = false };
     public readonly Button DrawRoute = new() { FocusMode = Control.FocusModeEnum.None, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
     public readonly Button ClearDrawing = new() { FocusMode = Control.FocusModeEnum.None };
+    public readonly Button ReplanRoute = new() { FocusMode = Control.FocusModeEnum.None, Visible = false };
 
     // Right-side details drawer
     private readonly PanelContainer drawer = new();
@@ -158,6 +159,7 @@ internal sealed class RunHudView : IDisposable {
         drawRow.AddThemeConstantOverride("separation", 5);
         drawRow.AddChild(DrawRoute);
         drawRow.AddChild(ClearDrawing);
+        drawRow.AddChild(ReplanRoute);
         dock.AddChild(drawRow);
 
         actionRow.AddThemeConstantOverride("separation", 5);
@@ -250,15 +252,25 @@ internal sealed class RunHudView : IDisposable {
         Guide.TooltipText = model.Length > 0 ? model + "\n" + keys : keys;
     }
 
-    public void SetMapDrawing(bool visible, bool canDraw, bool ko) {
+    public void SetMapDrawing(bool visible, bool canDraw, bool canReplan, bool ko) {
         drawRow.Visible = visible;
         if (!visible) return;
         DrawRoute.Disabled = !canDraw;
         HudIcons.SetButtonIcon(DrawRoute, HudIcons.Quill, 15);
         string draw = ko ? "경로 그리기" : "Draw route";
         string clear = ko ? "지우기" : "Clear";
+        string replan = ko ? "재계산" : "Re-plan";
         if (DrawRoute.Text != draw) DrawRoute.Text = draw;
         if (ClearDrawing.Text != clear) ClearDrawing.Text = clear;
+        ReplanRoute.Visible = canReplan;
+        ReplanRoute.Disabled = !canReplan;
+        if (canReplan) {
+            if (ReplanRoute.Text != replan) ReplanRoute.Text = replan;
+            string mods = OperatingSystem.IsMacOS() ? "⌥⇧R" : "Alt+Shift+R";
+            ReplanRoute.TooltipText = ko
+                ? $"분석 AI로 지도 경로를 처음부터 다시 계산합니다 ({mods})"
+                : $"Re-plan the map route with the analysis AI ({mods})";
+        }
         DrawRoute.TooltipText = ko ? "표시된 경로를 지도에 펜으로 그립니다" : "Draw the shown route on the map with the pen";
         ClearDrawing.TooltipText = ko ? "지도에 그린 내 선을 모두 지웁니다" : "Erase all of your lines on the map";
     }

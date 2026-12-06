@@ -2320,3 +2320,299 @@ use std::sync::Mutex;
             card_tier::TierBasis::CustomUnverified
         );
     }
+
+    fn branching_map_nodes() -> Value {
+        json!([
+            {"col":1,"row":0,"kind":"Monster","children":[[1,1],[2,1]]},
+            {"col":4,"row":0,"kind":"Elite","children":[[4,1]]},
+            {"col":1,"row":1,"kind":"RestSite","children":[[1,2],[2,2]]},
+            {"col":2,"row":1,"kind":"Elite","children":[[2,2]]},
+            {"col":4,"row":1,"kind":"Shop","children":[[3,2],[4,2]]},
+            {"col":1,"row":2,"kind":"Shop","children":[[2,3]]},
+            {"col":2,"row":2,"kind":"Monster","children":[[2,3]]},
+            {"col":3,"row":2,"kind":"RestSite","children":[[2,3]]},
+            {"col":4,"row":2,"kind":"Elite","children":[[2,3]]},
+            {"col":2,"row":3,"kind":"Boss","children":[]}
+        ])
+    }
+
+    #[test]
+    fn map_fast_ai_gatekeeper_keeps_on_route_plan_without_slow_ai_and_caches_reopen() {
+        let model_calls = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let codex_calls = Arc::new(AtomicU64::new(0));
+        let calls_ref = model_calls.clone();
+        let codex_ref = codex_calls.clone();
+        let base = spawn_mock(move |_, path, _, body| {
+            if path != "/api/model" {
+                codex_ref.fetch_add(1, Ordering::SeqCst);
+                return (200, "", "{}".into());
+            }
+            let req: Value = serde_json::from_str(body).unwrap();
+            let model = s(&req, "model").to_owned();
+            let input: Value = serde_json::from_str(s(&req["messages"][0], "content")).unwrap();
+            let role = input["role"].as_str().unwrap_or("plan").to_owned();
+            calls_ref.lock().unwrap().push((model.clone(), role.clone()));
+            if role == "map_review" {
+                assert_eq!(model, "claude-haiku-5-5", "gatekeeper must run on fast realtime AI");
+                assert!(req["max_tokens"].as_u64().unwrap() <= 160);
+                assert_eq!(req["thinking"]["type"], "disabled");
+                assert_eq!(req["system"][0]["cache_control"]["type"], "ephemeral");
+                assert_eq!(input["planned"]["next"], "1,1");
+                assert_eq!(input["changes"]["hpDelta"], -5);
+                assert_eq!(input["changes"]["goldDelta"], 20);
+                return (200, "", anthropic_response(&json!({"replan": false, "reason": ""})));
+            }
+            assert_eq!(model, "claude-opus-5-5", "full map plan must run on slow analysis AI");
+            let mut reply = model_reply("1,0", "", &["1,0", "4,0"]);
+            reply["reason"] = json!("Left route gives safe rest and shop.");
+            reply["ratings"][0]["path"] = json!(["1,0", "1,1", "1,2", "2,3"]);
+            reply["ratings"][1]["path"] = json!(["4,0", "4,1", "4,2", "2,3"]);
+            (200, "", anthropic_response(&reply))
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut coach = two_role_coach(dir.path(), base);
+        let nodes = branching_map_nodes();
+
+        // Floor 0: no tracked plan -> slow AI plans the full act.
+        let floor0 = json!({
+            "protocol":1,"session":"s1","screen":"map","hudProtocol":2,"hudRevision":1,
+            "run":{"character":"IRONCLAD","act":1,"floor":0,"hp":70,"maxHp":80,"gold":100,"deck":[{"id":"STRIKE"}],"relics":[],"potions":[]},
+            "map":{"nodes":nodes},
+            "options":[
+                {"key":"1,0","id":"1,0","kind":"map","mapKind":"Monster","col":1,"row":0,"enabled":true},
+                {"key":"4,0","id":"4,0","kind":"map","mapKind":"Elite","col":4,"row":0,"enabled":true}
+            ]
+        });
+        coach.update(&floor0);
+        assert_eq!(coach.live_state, LiveState::Waiting);
+        finish_live(&mut coach);
+        assert_eq!(coach.live_state, LiveState::Idle);
+        assert_eq!(coach.advice.as_ref().unwrap().choice.as_deref(), Some("1,0"));
+        let codex_after_floor0 = codex_calls.load(Ordering::SeqCst);
+
+        // Floor 1 (on-route branch): 0ms kept recommendation immediately visible, fast AI runs in background.
+        let mut floor1 = json!({
+            "protocol":1,"session":"s1","screen":"map","hudProtocol":2,"hudRevision":2,
+            "run":{"character":"IRONCLAD","act":1,"floor":1,"hp":65,"maxHp":80,"gold":120,"deck":[{"id":"STRIKE"}],"relics":[],"potions":[]},
+            "map":{"current":{"col":1,"row":0},"nodes":nodes},
+            "options":[
+                {"key":"1,1","id":"1,1","kind":"map","mapKind":"RestSite","col":1,"row":1,"enabled":true},
+                {"key":"2,1","id":"2,1","kind":"map","mapKind":"Elite","col":2,"row":1,"enabled":true}
+            ]
+        });
+        coach.update(&floor1);
+        assert_eq!(coach.live_state, LiveState::Idle, "kept route must not block HUD with Waiting");
+        assert!(coach.map_review_pending());
+        assert_eq!(coach.advice.as_ref().unwrap().choice.as_deref(), Some("1,1"));
+        assert_eq!(
+            coach.advice.as_ref().unwrap().recommended_route().unwrap().nodes,
+            vec![(1, 1), (1, 2), (2, 3)]
+        );
+
+        finish_live(&mut coach);
+        assert!(!coach.map_review_pending());
+        assert_eq!(coach.live_state, LiveState::Idle);
+        assert_eq!(coach.advice.as_ref().unwrap().choice.as_deref(), Some("1,1"));
+        assert_eq!(
+            codex_calls.load(Ordering::SeqCst),
+            codex_after_floor0,
+            "KEEP path must make 0 Codex HTTP calls"
+        );
+        assert_eq!(
+            *model_calls.lock().unwrap(),
+            vec![
+                ("claude-opus-5-5".into(), "plan".into()),
+                ("claude-haiku-5-5".into(), "map_review".into()),
+            ]
+        );
+
+        // Reopening Floor 1 map hits advice_cache: 0 fast AI calls and 0 slow AI calls.
+        floor1["hudRevision"] = json!(3);
+        coach.update(&floor1);
+        assert!(!coach.map_review_pending());
+        assert!(coach.due.is_none());
+        assert_eq!(coach.advice.as_ref().unwrap().choice.as_deref(), Some("1,1"));
+        assert_eq!(model_calls.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn map_fast_ai_replan_hands_off_to_slow_ai_and_supports_off_route_and_manual_replan() {
+        let seen = Arc::new(Mutex::new(Vec::<(String, String, Value)>::new()));
+        let seen_ref = seen.clone();
+        let base = spawn_mock(move |_, path, _, body| {
+            if path != "/api/model" {
+                return (200, "", "{}".into());
+            }
+            let req: Value = serde_json::from_str(body).unwrap();
+            let model = s(&req, "model").to_owned();
+            let input: Value = serde_json::from_str(s(&req["messages"][0], "content")).unwrap();
+            let role = input["role"].as_str().unwrap_or("plan").to_owned();
+            seen_ref.lock().unwrap().push((model.clone(), role.clone(), input.clone()));
+            if role == "map_review" {
+                return (
+                    200,
+                    "",
+                    anthropic_response(&json!({"replan": true, "reason": "체력 급감으로 경로 재검토"})),
+                );
+            }
+            let opts = items(&input["game"], "options");
+            let keys: Vec<&str> = opts.iter().map(decision::key).collect();
+            let mut reply = model_reply(keys[0], "", &keys);
+            if keys.contains(&"1,0") {
+                reply["ratings"][0]["path"] = json!(["1,0", "1,1", "1,2", "2,3"]);
+                reply["ratings"][1]["path"] = json!(["4,0", "4,1", "4,2", "2,3"]);
+            } else if keys.contains(&"1,1") {
+                reply["pick"] = json!("1,1");
+                reply["reason"] = json!("Replanned to rest immediately.");
+                reply["ratings"][0]["path"] = json!(["1,1", "1,2", "2,3"]);
+                reply["ratings"][1]["path"] = json!(["2,1", "2,2", "2,3"]);
+            } else {
+                reply["pick"] = json!("3,2");
+                reply["reason"] = json!("Recovered off-route branch.");
+                reply["ratings"][0]["path"] = json!(["3,2", "2,3"]);
+                reply["ratings"][1]["path"] = json!(["4,2", "2,3"]);
+            }
+            (200, "", anthropic_response(&reply))
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut coach = two_role_coach(dir.path(), base);
+        let nodes = branching_map_nodes();
+
+        // 1. Floor 0 initial plan by slow AI.
+        let floor0 = json!({
+            "protocol":1,"session":"s1","screen":"map","hudProtocol":2,"hudRevision":1,
+            "run":{"character":"IRONCLAD","act":1,"floor":0,"hp":70,"maxHp":80,"gold":100,"deck":[],"relics":[],"potions":[]},
+            "map":{"nodes":nodes},
+            "options":[
+                {"key":"1,0","id":"1,0","kind":"map","mapKind":"Monster","col":1,"row":0,"enabled":true},
+                {"key":"4,0","id":"4,0","kind":"map","mapKind":"Elite","col":4,"row":0,"enabled":true}
+            ]
+        });
+        coach.update(&floor0);
+        finish_live(&mut coach);
+
+        // 2. Floor 1 on-route: fast AI triggers replan -> worker hands off directly to slow AI in same turn.
+        let floor1 = json!({
+            "protocol":1,"session":"s1","screen":"map","hudProtocol":2,"hudRevision":2,
+            "run":{"character":"IRONCLAD","act":1,"floor":1,"hp":22,"maxHp":80,"gold":100,"deck":[],"relics":[],"potions":[]},
+            "map":{"current":{"col":1,"row":0},"nodes":nodes},
+            "options":[
+                {"key":"1,1","id":"1,1","kind":"map","mapKind":"RestSite","col":1,"row":1,"enabled":true},
+                {"key":"2,1","id":"2,1","kind":"map","mapKind":"Elite","col":2,"row":1,"enabled":true}
+            ]
+        });
+        coach.update(&floor1);
+        finish_live(&mut coach);
+        assert_eq!(coach.live_state, LiveState::Idle);
+        assert_eq!(coach.advice.as_ref().unwrap().detail, "Replanned to rest immediately.");
+
+        // 3. Manual re-plan on Floor 1 bypasses cache & fast AI, invoking slow AI directly with 0ms due.
+        coach.request_map_replan();
+        assert_eq!(coach.live_state, LiveState::Waiting);
+        assert!(!coach.map_review_pending());
+        finish_live(&mut coach);
+
+        // 4. Off-route branch (3,2 / 4,2 not in planned [(1,1),(1,2),(2,3)]): skips fast AI, goes straight to slow AI!
+        let off_route = json!({
+            "protocol":1,"session":"s1","screen":"map","hudProtocol":2,"hudRevision":3,
+            "run":{"character":"IRONCLAD","act":1,"floor":2,"hp":22,"maxHp":80,"gold":100,"deck":[],"relics":[],"potions":[]},
+            "map":{"current":{"col":4,"row":1},"nodes":nodes},
+            "options":[
+                {"key":"3,2","id":"3,2","kind":"map","mapKind":"RestSite","col":3,"row":2,"enabled":true},
+                {"key":"4,2","id":"4,2","kind":"map","mapKind":"Elite","col":4,"row":2,"enabled":true}
+            ]
+        });
+        coach.update(&off_route);
+        assert_eq!(coach.live_state, LiveState::Waiting);
+        assert!(!coach.map_review_pending(), "off-route must bypass fast AI gatekeeper");
+        finish_live(&mut coach);
+
+        let log = seen.lock().unwrap();
+        let summary: Vec<(&str, &str)> = log.iter().map(|(m, r, _)| (m.as_str(), r.as_str())).collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("claude-opus-5-5", "plan"),        // Floor 0 initial
+                ("claude-haiku-5-5", "map_review"), // Floor 1 fast AI check
+                ("claude-opus-5-5", "plan"),        // Floor 1 immediate slow AI replan
+                ("claude-opus-5-5", "plan"),        // Floor 1 manual replan (bypassed fast AI)
+                ("claude-opus-5-5", "plan"),        // Floor 2 off-route (bypassed fast AI)
+            ]
+        );
+        assert_eq!(
+            log[2].2["game"]["map"]["previousPlan"]["replanReason"],
+            "체력 급감으로 경로 재검토"
+        );
+        assert_eq!(log[4].2["game"]["map"]["previousPlan"]["diverged"], true);
+    }
+
+    #[test]
+    fn map_tracking_survives_act2_transient_empty_run_and_stats_do_not_overwrite_routes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut coach = Coach::open(dir.path().to_owned());
+        coach.settings.ai_enabled = false;
+        let nodes = branching_map_nodes();
+
+        let act2_floor0 = json!({
+            "protocol":1,"session":"s2","screen":"map","hudProtocol":2,"hudRevision":1,
+            "run":{"character":"IRONCLAD","act":2,"floor":18,"hp":50,"maxHp":80,"gold":150},
+            "map":{"nodes":nodes},
+            "options":[
+                {"key":"1,0","id":"1,0","kind":"map","mapKind":"Monster","col":1,"row":0,"enabled":true},
+                {"key":"4,0","id":"4,0","kind":"map","mapKind":"Elite","col":4,"row":0,"enabled":true}
+            ]
+        });
+        let tracked = Advice {
+            title: "지도".into(),
+            detail: "Act 2 plan.".into(),
+            source: "mock".into(),
+            choice: Some("1,0".into()),
+            routes: vec![Route {
+                option_key: "1,0".into(),
+                name: "전투 → 휴식 → 상점 → 보스".into(),
+                nodes: vec![(1, 0), (1, 1), (1, 2), (2, 3)],
+                stats: RouteStats::default(),
+            }],
+            ..Default::default()
+        };
+        coach.map_tracking = MapTracking::from_advice(&decision::semantic(&act2_floor0), &tracked);
+
+        // Transient idle frame with empty `run` between rooms must NOT wipe Act 2 map_tracking.
+        let transient_idle = json!({"protocol":1,"session":"s2","screen":"idle","run":{},"options":[]});
+        coach.update(&transient_idle);
+        assert!(coach.map_tracking.is_some(), "Act 2 map_tracking must survive empty-run idle frame");
+
+        // Returning to map in Act 2 still slices the tracked route, and Event::Stats preserves existing routes.
+        let act2_floor1 = json!({
+            "protocol":1,"session":"s2","screen":"map","hudProtocol":2,"hudRevision":2,
+            "run":{"character":"IRONCLAD","act":2,"floor":19,"hp":45,"maxHp":80,"gold":170},
+            "map":{"current":{"col":1,"row":0},"nodes":nodes},
+            "options":[
+                {"key":"1,1","id":"1,1","kind":"map","mapKind":"RestSite","col":1,"row":1,"enabled":true},
+                {"key":"2,1","id":"2,1","kind":"map","mapKind":"Elite","col":2,"row":1,"enabled":true}
+            ]
+        });
+        coach.update(&act2_floor1);
+        let before_routes = coach.advice.as_ref().unwrap().routes.clone();
+        let rev = coach.rev.load(Ordering::Acquire);
+        let stats_preview = Advice {
+            title: "지도".into(),
+            source: "Spire Codex".into(),
+            routes: vec![Route {
+                option_key: "2,1".into(),
+                name: "엘리트 → 전투 → 보스".into(),
+                nodes: vec![(2, 1), (2, 2), (2, 3)],
+                stats: RouteStats::default(),
+            }],
+            meta: Some(CodexMeta {
+                source: "Spire Codex".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        coach.handle(Event::Stats(rev, Some(stats_preview), true));
+        assert_eq!(coach.advice.as_ref().unwrap().routes, before_routes);
+        assert!(coach.advice.as_ref().unwrap().meta.is_some());
+    }

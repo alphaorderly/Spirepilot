@@ -55,6 +55,7 @@ internal sealed partial class RunHud {
                 var created = view;
                 created.DrawRoute.Pressed += () => MapRouteDrawer.Draw(created.Marks.RouteNodes());
                 created.ClearDrawing.Pressed += MapRouteDrawer.Clear;
+                created.ReplanRoute.Pressed += OnMapReplan;
             }
             window = host.GetWindow();
             if (window != null && GodotObject.IsInstanceValid(window))
@@ -245,7 +246,8 @@ internal sealed partial class RunHud {
         UpdateMetrics(hud,frame,run,options,data,choice,path,ko);
         int routeIndex = path != null ? Math.Max(0, Array.FindIndex(routes, r => r.Key == path.Key)) : 0;
         hud.SetRouteSwitcher(screen == "map" && routes.Length > 1, routeIndex, routes.Length, ko);
-        hud.SetMapDrawing(screen == "map", path != null && path.Nodes.Length > 0, ko);
+        bool canReplanMap = screen == "map" && options.Count(Available) >= 2 && status is "advice" or "failed" && !requesting;
+        hud.SetMapDrawing(screen == "map", path != null && path.Nodes.Length > 0, canReplanMap, ko);
         hud.Guide.Disabled = requesting;
         hud.Guide.Text = requesting ? L("요청 중…","Requesting…") : status switch {
             "ready" => L("연계 요청","Request combat plan"),
@@ -623,6 +625,7 @@ internal sealed partial class RunHud {
                 else if ((combatView?.NextPage() ?? view?.NextPage()) != true) opened = null;
                 break;
             case Key.R when !hidden && screen == "combat": OnCombatPrimary(); break;
+            case Key.R when !hidden && screen == "map": OnMapReplan(); break;
             case Key.R when !hidden && CanRequest(): OnGuide(); break;
             case Key.Key1 when !hidden && screen == "combat": OnCombatFocus("balanced"); break;
             case Key.Key2 when !hidden && screen == "combat": OnCombatFocus("defensive"); break;
@@ -696,6 +699,13 @@ internal sealed partial class RunHud {
         string next = combatAutoMode is "always" or "danger" ? "manual" : "always";
         combatAutoMode = next;
         SendCombatRequest("setAutoMode", combatFocus, false, next);
+    }
+    private void OnMapReplan() {
+        if (screen != "map") return;
+        if (activeReply?.Status is not ("advice" or "failed")) return;
+        SendCombatRequest("reanalyze", "", true);
+        activeReply = null;
+        if (view != null) view.ReplanRoute.Disabled = true;
     }
     private void OnGuide() {
         if (!CanRequest()) { Toggle(Guide); return; }

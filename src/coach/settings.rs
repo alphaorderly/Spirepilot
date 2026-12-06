@@ -441,6 +441,13 @@ impl Settings {
             _ => &self.live_profile,
         }
     }
+    /// Profile that plans full act map routes: uses the analysis profile when assigned, else realtime.
+    pub fn map_planner_profile_id(&self) -> &str {
+        match self.analysis() {
+            Some(p) => &p.id,
+            None => &self.live_profile,
+        }
+    }
     /// Profiles that read the stored key `name` (a provider's shared key or a dedicated one).
     pub fn key_users(&self, name: &str) -> Vec<&Profile> {
         self.profiles.iter().filter(|p| p.key_name() == name).collect()

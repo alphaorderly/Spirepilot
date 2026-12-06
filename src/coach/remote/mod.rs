@@ -11,7 +11,8 @@ pub use llm::{models, test};
 pub(crate) use llm::generate_combat;
 #[cfg(test)]
 pub use prompt::advise;
-pub use prompt::{advise_with_focus, preview};
+pub(crate) use prompt::advise_with_context;
+pub use prompt::{preview, review_map_plan};
 
 pub struct Client {
     pub(super) network: reqwest::Client,

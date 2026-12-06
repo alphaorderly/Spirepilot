@@ -244,10 +244,18 @@ impl Desktop {
                             }
                         }
                         hud::HudAction::Request { focus, force } => {
-                            let retry = force
-                                || matches!(self.coach.live_state, crate::coach::LiveState::Failed(_));
-                            self.coach
-                                .request_combat_with_focus(focus.as_deref(), retry);
+                            let is_map = live
+                                .frame
+                                .as_deref()
+                                .is_some_and(|f| f["screen"] == "map");
+                            if is_map {
+                                self.coach.request_map_replan();
+                            } else {
+                                let retry = force
+                                    || matches!(self.coach.live_state, crate::coach::LiveState::Failed(_));
+                                self.coach
+                                    .request_combat_with_focus(focus.as_deref(), retry);
+                            }
                         }
                     }
                 }
@@ -609,7 +617,18 @@ impl Desktop {
                     }
                 }
                 LiveState::Waiting => {
-                    ui.label(tr(en, "AI 응답 대기 중…", "Waiting for AI…"));
+                    if screen == "map" {
+                        let msg = match self.coach.map_replan_reason() {
+                            Some(reason) => format!(
+                                "{} · {reason}",
+                                tr(en, "AI 경로 재계산 중…", "Re-planning route…")
+                            ),
+                            None => tr(en, "AI 경로 계산 중…", "Planning route…").to_owned(),
+                        };
+                        ui.label(msg);
+                    } else {
+                        ui.label(tr(en, "AI 응답 대기 중…", "Waiting for AI…"));
+                    }
                 }
                 LiveState::Failed(error) => {
                     ui.colored_label(
@@ -620,7 +639,45 @@ impl Desktop {
                         self.coach.retry_live();
                     }
                 }
-                LiveState::Idle => {}
+                LiveState::Idle => {
+                    let branching_map = screen == "map"
+                        && self.coach.settings.ai_enabled
+                        && !self.replay
+                        && state["options"]
+                            .as_array()
+                            .is_some_and(|opts| {
+                                opts.iter().filter(|o| o["enabled"] != false).count() >= 2
+                            });
+                    if branching_map {
+                        ui.horizontal_wrapped(|ui| {
+                            if let Some(tex) = icons::texture(ui.ctx(), icons::UiIcon::AutoSync) {
+                                if ui
+                                    .add(egui::Button::image_and_text(
+                                        (tex.id(), egui::vec2(14., 14.)),
+                                        tr(en, "경로 다시 계산", "Re-plan route"),
+                                    ))
+                                    .clicked()
+                                {
+                                    self.coach.request_map_replan();
+                                }
+                            } else if ui.button(tr(en, "경로 다시 계산", "Re-plan route")).clicked() {
+                                self.coach.request_map_replan();
+                            }
+                            if self.coach.map_review_pending() {
+                                ui.label(
+                                    RichText::new(tr(
+                                        en,
+                                        "기존 경로 유지 확인 중…",
+                                        "Verifying existing plan…",
+                                    ))
+                                    .size(12.5)
+                                    .color(MUTED),
+                                );
+                            }
+                        });
+                        ui.add_space(4.0);
+                    }
+                }
             }
         }
         if screen == "reward" {

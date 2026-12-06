@@ -146,8 +146,10 @@ pub(crate) fn generate(
 ) -> Result<Value, String> {
     p.validate()?;
     let user = input.to_string();
+    let cache_system = matches!(input["game"]["screen"].as_str(), Some("combat" | "map"))
+        || input["role"] == "map_review";
     let mut body = match p.provider.as_str() {
-        "anthropic" if input["game"]["screen"] == "combat" => {
+        "anthropic" if cache_system => {
             json!({
                 "model": p.model,
                 "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
@@ -180,8 +182,13 @@ pub(crate) fn generate(
         body["thinking"] = json!({"type":p.thinking});
     }
     let endpoint = endpoint(p, false)?;
-    let slow = input["game"]["screen"] == "map" || input["role"] == "strategy";
-    let timeout = Duration::from_secs(if slow { 60 } else { 30 });
+    let timeout = if input["role"] == "map_review" {
+        Duration::from_secs(12)
+    } else if input["game"]["screen"] == "map" || input["role"] == "strategy" {
+        Duration::from_secs(60)
+    } else {
+        Duration::from_secs(30)
+    };
     #[cfg(test)]
     let (endpoint, timeout) = http
         .mock_provider
@@ -275,6 +282,31 @@ pub(crate) fn generate_combat(
         }
         result => result,
     }
+}
+
+/// Minimum-latency [`generate`] for lightweight gatekeeper checks (e.g. map plan keep-vs-replan).
+/// Forces the fastest supported reasoning effort, disables Anthropic thinking, and caps output tokens.
+pub(crate) fn generate_fast(
+    http: &Client,
+    p: &Profile,
+    key: &str,
+    system: &str,
+    input: &Value,
+    schema: &Value,
+    active: &dyn Fn() -> bool,
+) -> Result<Value, String> {
+    let mut fast = p.clone();
+    fast.max_tokens = fast.max_tokens.min(160).max(64);
+    if fast.provider == "anthropic" {
+        fast.thinking = "disabled".into();
+    }
+    let supported = fast.efforts();
+    fast.effort = ["none", "minimal", "low"]
+        .iter()
+        .find(|&&e| supported.contains(&e))
+        .map(|&e| e.to_owned())
+        .unwrap_or_default();
+    generate(http, &fast, key, system, input, schema, active)
 }
 
 pub fn test(http: &Client, p: &Profile, key: &str) -> Result<(), String> {
