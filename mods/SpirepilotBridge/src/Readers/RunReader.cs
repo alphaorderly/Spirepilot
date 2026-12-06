@@ -70,8 +70,10 @@ internal static class RunReader {
         if (combat != null) {
             run["drawCount"] = combat.DrawPile.Cards.Count;
             run["drawPile"] = PileSummary(combat.DrawPile.Cards);
-            run["discardPile"] = combat.DiscardPile.Cards.Select(c => c.Id.Entry).ToArray();
-            run["exhaustPile"] = combat.ExhaustPile.Cards.Select(c => c.Id.Entry).ToArray();
+            run["discardPile"] = combat.DiscardPile.Cards.Select(c => Card(c, PileType.Discard)).ToArray();
+            run["exhaustPile"] = combat.ExhaustPile.Cards.Select(c => Card(c, PileType.Exhaust)).ToArray();
+            if (combat.PlayPile is { Cards.Count: > 0 } playPile)
+                run["playPile"] = playPile.Cards.Select(c => Card(c, PileType.Play)).ToArray();
         }
         return run;
     }

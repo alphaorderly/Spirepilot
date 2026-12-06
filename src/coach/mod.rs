@@ -306,6 +306,7 @@ impl Coach {
             || self.settings.active_tier_pack != proposed.active_tier_pack
             || self.settings.tier_display != proposed.tier_display;
         let rl_changed = self.settings.rl_enabled != proposed.rl_enabled
+            || self.settings.combat_rl_enabled != proposed.combat_rl_enabled
             || self.settings.rl_search_mode != proposed.rl_search_mode
             || self.settings.show_guide != proposed.show_guide
             || self.settings.language != proposed.language;
@@ -344,6 +345,25 @@ impl Coach {
         let bytes = serde_json::to_vec_pretty(&proposed).map_err(|e| e.to_string())?;
         settings::atomic_write(&self.dir.join(PREFS), &bytes)?;
         self.settings.rl_enabled = enabled;
+        self.refresh();
+        Ok(())
+    }
+
+    pub fn set_combat_rl_enabled(&mut self, enabled: bool) -> Result<(), String> {
+        if self.protected_storage {
+            return Err("Existing settings could not be read".into());
+        }
+        let next_rl = self.settings.rl_enabled || enabled;
+        if self.settings.combat_rl_enabled == enabled && self.settings.rl_enabled == next_rl {
+            return Ok(());
+        }
+        let mut proposed = self.settings.clone();
+        proposed.combat_rl_enabled = enabled;
+        proposed.rl_enabled = next_rl;
+        let bytes = serde_json::to_vec_pretty(&proposed).map_err(|e| e.to_string())?;
+        settings::atomic_write(&self.dir.join(PREFS), &bytes)?;
+        self.settings.combat_rl_enabled = enabled;
+        self.settings.rl_enabled = next_rl;
         self.refresh();
         Ok(())
     }
@@ -719,6 +739,9 @@ impl Coach {
                 | "rest"
                 | "upgrade"
                 | "selection"
+                | "relic"
+                | "treasure"
+                | "potion_swap"
         ) && !items(&current, "options").is_empty();
         let combat = screen == "combat";
         let turn = &current["combatTurn"];
@@ -743,7 +766,7 @@ impl Coach {
         }
 
         // 1. Always run local RL automatically (works 100% offline, zero API cost).
-        if self.settings.rl_enabled {
+        if self.settings.rl_active_for(combat) {
             if let Some(frame) = self.current.clone() {
                 if self
                     .rl_tx
@@ -805,6 +828,9 @@ impl Coach {
                 | "rest"
                 | "upgrade"
                 | "selection"
+                | "relic"
+                | "treasure"
+                | "potion_swap"
         ) && !items(&frame, "options").is_empty();
         if !is_decision {
             return;
@@ -1002,27 +1028,67 @@ impl Coach {
         }
 
         let combat_plan = if screen == "combat" {
-            let steps: Vec<combat::CombatStep> = rl
-                .pv
-                .iter()
-                .map(|st| {
-                    let label = if st.target.is_empty() {
-                        st.label.clone()
+            // Surface ONLY the single next recommended action rather than a multi-step rollout
+            // sequence, because RL re-evaluates immediately after every single card/potion play.
+            let single_step = rl
+                .choice
+                .as_deref()
+                .map(|choice_key| {
+                    let target = rl.target.clone().unwrap_or_default();
+                    let base_label = items(frame, "options")
+                        .iter()
+                        .find(|o| decision::key(o) == choice_key)
+                        .map(decision::name)
+                        .filter(|n| !n.is_empty())
+                        .map(str::to_owned)
+                        .or_else(|| {
+                            rl.pv
+                                .first()
+                                .filter(|s| s.key == choice_key && !s.label.is_empty())
+                                .map(|s| s.label.clone())
+                        })
+                        .or_else(|| {
+                            rl.candidates
+                                .iter()
+                                .find(|c| c.key == choice_key && !c.label.is_empty())
+                                .map(|c| c.label.clone())
+                        })
+                        .unwrap_or_else(|| choice_key.to_owned());
+                    let label = if target.is_empty() {
+                        base_label
                     } else {
                         format!(
-                            "{} → {}",
-                            st.label,
-                            combat::format_actor_label(frame, &st.target)
+                            "{base_label} → {}",
+                            combat::format_actor_label(frame, &target)
                         )
                     };
                     combat::CombatStep {
-                        key: st.key.clone(),
-                        target: st.target.clone(),
+                        key: choice_key.to_owned(),
+                        target,
                         label,
                         why: String::new(),
                     }
                 })
-                .collect();
+                .or_else(|| {
+                    rl.pv.first().map(|st| {
+                        let label = if st.target.is_empty() {
+                            st.label.clone()
+                        } else {
+                            format!(
+                                "{} → {}",
+                                st.label,
+                                combat::format_actor_label(frame, &st.target)
+                            )
+                        };
+                        combat::CombatStep {
+                            key: st.key.clone(),
+                            target: st.target.clone(),
+                            label,
+                            why: String::new(),
+                        }
+                    })
+                });
+            let steps: Vec<combat::CombatStep> = single_step.into_iter().collect();
             let alternative = rl
                 .candidates
                 .iter()
@@ -1102,10 +1168,10 @@ impl Coach {
             }
         }
 
-        let title = if rl.is_lethal {
-            tr(en, "이번 턴 처치 (RL)", "Lethal line (RL)").to_owned()
-        } else if let Some(first) = combat_plan.as_ref().and_then(|p| p.steps.first()) {
+        let title = if let Some(first) = combat_plan.as_ref().and_then(|p| p.steps.first()) {
             first.label.clone()
+        } else if rl.is_lethal {
+            tr(en, "이번 턴 처치 (RL)", "Lethal line (RL)").to_owned()
         } else {
             decision::screen_name(screen, en).to_owned()
         };

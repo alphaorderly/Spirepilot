@@ -23,8 +23,13 @@ internal sealed partial class RunHud {
         var data = advice?.Presentation;
         var status = advice?.Status;
         var tactics = advice?.CombatTactics;
-        rlEnabled = advice?.RlEnabled ?? prefs?.RlEnabled ?? rlEnabled;
-        bool recsOff = !rlEnabled || status == "off";
+        bool pendingRlToggle = requesting && requestAction is "setRlEnabled" or "setCombatRlEnabled";
+        if (!pendingRlToggle) {
+            rlEnabled = advice?.RlEnabled ?? prefs?.RlEnabled ?? rlEnabled;
+            combatRlEnabled = advice?.CombatRlEnabled ?? prefs?.CombatRlEnabled ?? combatRlEnabled;
+        }
+        bool combatRlActive = rlEnabled && combatRlEnabled;
+        bool recsOff = !combatRlActive || status == "off";
         var plan = recsOff ? null : data?.Plan;
         var briefing = plan?.Briefing;
         var explanation = recsOff ? null : data?.Explanation;
@@ -42,26 +47,24 @@ internal sealed partial class RunHud {
         explainWaiting = waiting;
 
         string hero = recsOff
-            ? L("AI 추천 꺼짐", "AI Recs Off")
+            ? (rlEnabled ? L("전투 AI 꺼짐", "Combat AI Off") : L("AI 추천 꺼짐", "AI Recs Off"))
             : showingAlt
                 ? $"{alt!.Label} · {alt.Steps[0].Label}"
                 : explanation != null && !string.IsNullOrWhiteSpace(explanation.Headline)
                     ? explanation.Headline
                     : briefing != null && !string.IsNullOrWhiteSpace(briefing.Headline)
                         ? briefing.Headline
-                        : isRlLethal
-                            ? L("이번 턴 처치 (RL)", "RL Lethal Line")
-                            : status switch {
-                                "waiting" => data?.Title is { Length: > 0 } wt ? wt : L("AI 설명 생성 중…", "Generating AI explanation…"),
-                                "advice" => data?.Title ?? L("RL 전투 추천", "RL Combat Plan"),
-                                "failed" => data?.Title is { Length: > 0 } ft ? ft : L("AI 설명 실패", "AI request failed"),
-                                _ => L("전투", "Combat")
-                            };
+                        : status switch {
+                            "waiting" => data?.Title is { Length: > 0 } wt ? wt : L("AI 설명 생성 중…", "Generating AI explanation…"),
+                            "advice" => data?.Title is { Length: > 0 } at ? at : (isRlLethal ? L("이번 턴 처치 (RL)", "RL Lethal") : L("RL 전투 추천", "RL Action")),
+                            "failed" => data?.Title is { Length: > 0 } ft ? ft : L("AI 설명 실패", "AI request failed"),
+                            _ => L("전투", "Combat")
+                        };
         string badgeText = recsOff ? ""
             : isRlLethal ? L("킬각", "LETHAL")
             : advice?.RlWinRate is double wr ? $"WR {wr:0}%"
             : briefing != null ? L("AI", "AI")
-            : activeSteps.Length > 0 ? $"{activeNext + 1}/{activeSteps.Length}" : "";
+            : activeSteps.Length > 1 ? $"{activeNext + 1}/{activeSteps.Length}" : "";
         string note = recsOff
             ? ""
             : showingAlt
@@ -109,7 +112,7 @@ internal sealed partial class RunHud {
         }
 
         bool connected = prefs?.Recent == true && !string.IsNullOrEmpty(currentClient);
-        dock.SyncRlToggle(rlEnabled, connected, ko);
+        dock.SyncRlToggle(combatRlActive, connected, ko);
         bool aiAvailable = connected && (advice?.AiAvailable ?? true);
         bool hasExp = advice?.HasExplanation == true || explanation != null;
         bool rlSupported = advice?.RlSupported == true;

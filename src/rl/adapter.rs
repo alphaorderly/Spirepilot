@@ -641,25 +641,55 @@ fn translate_enemies(raw_enemies: &[Value]) -> (Vec<Value>, Vec<String>) {
     (enemies, enemy_ids)
 }
 
-fn infer_selection_prompt_key(frame: &Value) -> Option<&'static str> {
+fn infer_selection_prompt_key(frame: &Value) -> Option<String> {
+    let direct = s(frame, "promptKey").trim();
+    if !direct.is_empty() {
+        return Some(direct.to_owned());
+    }
     let screen = s(frame, "screen");
     let sub = s(frame, "subscreen");
     if screen == "upgrade" || sub == "NDeckUpgradeSelectScreen" {
-        return Some("TO_UPGRADE");
+        return Some("TO_UPGRADE".into());
     }
     match sub {
-        "NDeckTransformSelectScreen" => Some("TO_TRANSFORM"),
-        "NDeckEnchantSelectScreen" => Some("TO_ENCHANT"),
+        "NDeckTransformSelectScreen" => Some("TO_TRANSFORM".into()),
+        "NDeckEnchantSelectScreen" => Some("TO_ENCHANT".into()),
         _ => {
             let prompt = s(frame, "prompt").to_ascii_lowercase();
-            if prompt.contains("remove") || prompt.contains("제거") {
-                Some("TO_REMOVE")
+            if prompt.contains("exhaust") || prompt.contains("소멸") {
+                Some("TO_EXHAUST".into())
+            } else if prompt.contains("discard") || prompt.contains("버릴") || prompt.contains("버리") {
+                Some("TO_DISCARD".into())
+            } else if prompt.contains("replace") || prompt.contains("교체") {
+                Some("GAMBLERS_BREW.selectionScreenPrompt".into())
+            } else if prompt.contains("retain") || prompt.contains("보류") {
+                Some("WELL_LAID_PLANS_POWER.selectionScreenPrompt".into())
+            } else if prompt.contains("remove") || prompt.contains("제거") {
+                Some("TO_REMOVE".into())
             } else if prompt.contains("upgrade") || prompt.contains("강화") {
-                Some("TO_UPGRADE")
-            } else if prompt.contains("transform") || prompt.contains("변화") {
-                Some("TO_TRANSFORM")
-            } else if prompt.contains("enchant") || prompt.contains("마법부여") {
-                Some("TO_ENCHANT")
+                Some("TO_UPGRADE".into())
+            } else if prompt.contains("transform") || prompt.contains("변환") || prompt.contains("변화") {
+                Some("TO_TRANSFORM".into())
+            } else if prompt.contains("enchant") || prompt.contains("마법부여") || prompt.contains("부여") {
+                Some("TO_ENCHANT".into())
+            } else if prompt.contains("copy") || prompt.contains("복사") {
+                Some("DOLLYS_MIRROR.selectionScreenPrompt".into())
+            } else if prompt.contains("obtain")
+                || prompt.contains("add to your deck")
+                || prompt.contains("획득")
+                || prompt.contains("덱에 추가")
+            {
+                Some("TO_OBTAIN".into())
+            } else if prompt.contains("put into your hand")
+                || prompt.contains("add into your hand")
+                || prompt.contains("손으로 가져")
+                || prompt.contains("손패로")
+            {
+                Some("HOLOGRAM.selectionScreenPrompt".into())
+            } else if prompt.contains("top of your draw")
+                || prompt.contains("뽑을 카드 더미 맨 위")
+            {
+                Some("HEADBUTT.selectionScreenPrompt".into())
             } else {
                 None
             }
@@ -695,43 +725,21 @@ pub fn translate_frame(frame: &Value, en: bool) -> Result<TranslatedRequest, Str
         "event" | "ancient" => translate_event(frame, run, options),
         "rest" => translate_rest(frame, run, options),
         "upgrade" | "selection" => translate_selection(frame, run, options, en),
+        "relic" => translate_relic_choice(frame, run, options, "boss_relic", "pick_relic"),
+        "treasure" => translate_relic_choice(frame, run, options, "treasure", "collect_treasure"),
+        "potion_swap" => translate_potion_swap(frame, run, options),
         other => Err(format!("Unsupported screen for RL: {other}")),
     }
 }
 
-fn translate_combat(
-    frame: &Value,
+fn attach_combat_fields(
+    env: &mut Map<String, Value>,
+    _frame: &Value,
     run: &Value,
-    options: &[Value],
-) -> Result<TranslatedRequest, String> {
-    let (enemies, enemy_ids) = translate_enemies(items(frame, "enemies"));
-    let mut hand = Vec::new();
-    let mut hand_keys = Vec::new();
-    let mut hand_labels = Vec::new();
-    let mut potion_opts = Vec::new();
-    let mut end_turn_key = "END_TURN".to_owned();
-
-    for opt in options {
-        match s(opt, "kind") {
-            "card" => {
-                hand_keys.push(s(opt, "key").to_owned());
-                hand_labels.push(s(opt, "name").to_owned());
-                hand.push(translate_card(opt, Some(&enemy_ids)));
-            }
-            "potion" => potion_opts.push(opt),
-            "endTurn" => {
-                let k = s(opt, "key");
-                if !k.is_empty() {
-                    end_turn_key = k.to_owned();
-                }
-            }
-            _ => {}
-        }
-    }
-
-    let (potions, potion_keys, potion_labels) = translate_potions(run, Some(&potion_opts));
-    let mut env = build_envelope(frame, "combat_action", potions.clone());
-
+    hand: Vec<Value>,
+    enemies: Vec<Value>,
+    potions: Vec<Value>,
+) {
     let character = clean_character(s(run, "character"));
     let mut player = json!({
         "hp": i64_or(run, "hp", 1),
@@ -743,6 +751,24 @@ fn translate_combat(
     });
     if character == "REGENT" || run.get("stars").and_then(Value::as_i64).is_some_and(|n| n > 0) {
         player["stars"] = json!(i64_or(run, "stars", 0));
+    }
+    if let Some(arr) = run.get("cardsPlayedThisTurn").filter(|v| v.is_array()) {
+        player["cards_played_this_turn"] = arr.clone();
+    }
+    for (src, dst) in [
+        ("cardsExhaustedThisCombat", "cards_exhausted_this_combat"),
+        ("cardsExhaustedThisTurn", "cards_exhausted_this_turn"),
+        ("discardsThisTurn", "discards_this_turn"),
+        ("cardsDrawnThisCombat", "cards_drawn_this_combat"),
+        ("cardsGeneratedThisCombat", "cards_generated_this_combat"),
+        ("unblockedHitsThisCombat", "unblocked_hits_this_combat"),
+        ("cardBlockGainsThisTurn", "card_block_gains_this_turn"),
+        ("cardPlaysFinishedThisCombat", "card_plays_finished_this_combat"),
+        ("extraTurnsTakenThisCombat", "extra_turns_taken_this_combat"),
+    ] {
+        if let Some(v) = run.get(src).and_then(Value::as_i64) {
+            player[dst] = json!(v);
+        }
     }
 
     let orbs: Vec<Value> = items(run, "orbs")
@@ -800,6 +826,7 @@ fn translate_combat(
     let draw_pile = expand_draw_pile(run);
     let discard_pile = expand_id_pile("Discard", items(run, "discardPile"));
     let exhaust_pile = expand_id_pile("Exhaust", items(run, "exhaustPile"));
+    let play_pile = expand_id_pile("Play", items(run, "playPile"));
 
     env.insert("player".into(), player);
     env.insert("hand".into(), Value::Array(hand));
@@ -809,6 +836,9 @@ fn translate_combat(
     env.insert("discard_pile_count".into(), discard_pile["count"].clone());
     env.insert("exhaust_pile".into(), exhaust_pile.clone());
     env.insert("exhaust_pile_count".into(), exhaust_pile["count"].clone());
+    if !items(run, "playPile").is_empty() {
+        env.insert("play_pile".into(), play_pile);
+    }
     env.insert("enemies".into(), Value::Array(enemies));
     env.insert("orbs".into(), Value::Array(orbs));
     env.insert("orb_capacity".into(), json!(i64_or(run, "orbCapacity", 0)));
@@ -836,6 +866,75 @@ fn translate_combat(
     if !enc.is_empty() {
         env.insert("encounter_id".into(), json!(enc));
     }
+}
+
+/// Build an embedded `combat` board for in-combat selection / choose-a-card screens.
+fn build_embedded_combat(frame: &Value, run: &Value) -> Value {
+    let (enemies, enemy_ids) = translate_enemies(items(frame, "enemies"));
+    let hand: Vec<Value> = items(run, "hand")
+        .iter()
+        .map(|c| translate_card(c, Some(&enemy_ids)))
+        .collect();
+    let (potions, _, _) = translate_potions(run, None);
+    let mut env = build_envelope(frame, "combat_action", potions.clone());
+    attach_combat_fields(&mut env, frame, run, hand, enemies, potions);
+    Value::Object(env)
+}
+
+fn attach_combat_select_source(env: &mut Map<String, Value>, frame: &Value) {
+    let src = s(frame, "selectionSource");
+    if !src.is_empty() {
+        env.insert("source".into(), json!(src));
+    }
+    let sm = s(frame, "sourceModel");
+    if !sm.is_empty() {
+        env.insert("source_model".into(), json!(sm));
+    }
+    let sk = s(frame, "sourceKind");
+    if !sk.is_empty() {
+        env.insert("source_kind".into(), json!(sk));
+    }
+    if let Some(ti) = frame.get("sourceTargetIndex").and_then(Value::as_i64) {
+        env.insert("source_target_index".into(), json!(ti));
+    }
+    if let Some(up) = frame.get("sourceUpgraded").and_then(Value::as_bool) {
+        env.insert("source_upgraded".into(), json!(up));
+    }
+}
+
+fn translate_combat(
+    frame: &Value,
+    run: &Value,
+    options: &[Value],
+) -> Result<TranslatedRequest, String> {
+    let (enemies, enemy_ids) = translate_enemies(items(frame, "enemies"));
+    let mut hand = Vec::new();
+    let mut hand_keys = Vec::new();
+    let mut hand_labels = Vec::new();
+    let mut potion_opts = Vec::new();
+    let mut end_turn_key = "END_TURN".to_owned();
+
+    for opt in options {
+        match s(opt, "kind") {
+            "card" => {
+                hand_keys.push(s(opt, "key").to_owned());
+                hand_labels.push(s(opt, "name").to_owned());
+                hand.push(translate_card(opt, Some(&enemy_ids)));
+            }
+            "potion" => potion_opts.push(opt),
+            "endTurn" => {
+                let k = s(opt, "key");
+                if !k.is_empty() {
+                    end_turn_key = k.to_owned();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let (potions, potion_keys, potion_labels) = translate_potions(run, Some(&potion_opts));
+    let mut env = build_envelope(frame, "combat_action", potions.clone());
+    attach_combat_fields(&mut env, frame, run, hand, enemies, potions);
 
     Ok(TranslatedRequest {
         advice_for: "combat_action",
@@ -928,6 +1027,22 @@ fn translate_reward(
     }
     if s(frame, "subscreen") == "NChooseACardSelectionScreen" {
         env.insert("surface".into(), json!("choose_a_card"));
+        if frame["inCombat"] == true {
+            env.insert("combat".into(), build_embedded_combat(frame, run));
+            env.insert(
+                "cancelable".into(),
+                json!(frame
+                    .get("cancelable")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(skip_key.is_some())),
+            );
+            if let Some(pk) = infer_selection_prompt_key(frame) {
+                env.insert("prompt_key".into(), json!(pk));
+            }
+            attach_combat_select_source(&mut env, frame);
+            env.entry("source".to_owned())
+                .or_insert_with(|| json!("FromChooseACardScreen"));
+        }
     }
 
     Ok(TranslatedRequest {
@@ -1167,20 +1282,17 @@ fn translate_selection(
     en: bool,
 ) -> Result<TranslatedRequest, String> {
     let tr = |ko: &'static str, eng: &'static str| if en { eng } else { ko };
-    if frame["inCombat"] == true || s(frame, "subscreen") == "NCombatPileCardSelectScreen" {
-        return Err(tr(
-            "전투 중 카드 선택 화면은 RL 미지원 — AI 설명 버튼으로 LLM 조언을 요청하세요.",
-            "In-combat card selection is not covered by RL — press AI Explain for LLM advice.",
-        )
-        .into());
-    }
-    let Some(prompt_key) = infer_selection_prompt_key(frame) else {
+    let sub = s(frame, "subscreen");
+    let in_combat = frame["inCombat"] == true
+        || matches!(sub, "NCombatPileCardSelectScreen" | "NPlayerHand");
+    let prompt_key = infer_selection_prompt_key(frame);
+    if !in_combat && prompt_key.is_none() {
         return Err(tr(
             "이 카드 선택 화면의 종류를 RL이 판별할 수 없습니다 — AI 설명 버튼을 사용하세요.",
             "RL cannot identify this card selection screen — press AI Explain for LLM advice.",
         )
         .into());
-    };
+    }
     let (potions, _, _) = translate_potions(run, None);
     let mut env = build_envelope(frame, "card_select", potions);
     let mut cards = Vec::new();
@@ -1199,11 +1311,45 @@ fn translate_selection(
         option_keys.push((s(o, "key").to_owned(), s(o, "name").to_owned()));
     }
 
+    let min_select = frame
+        .get("minSelect")
+        .and_then(Value::as_i64)
+        .unwrap_or(if skip_key.is_some() { 0 } else { 1 });
+    let max_select = frame
+        .get("maxSelect")
+        .and_then(Value::as_i64)
+        .unwrap_or(1)
+        .max(min_select);
+    let cancelable = frame
+        .get("cancelable")
+        .and_then(Value::as_bool)
+        .unwrap_or(skip_key.is_some() || min_select <= 0);
+
     env.insert("cards".into(), Value::Array(cards));
-    env.insert("prompt_key".into(), json!(prompt_key));
-    env.insert("min_select".into(), json!(1));
-    env.insert("max_select".into(), json!(1));
-    env.insert("cancelable".into(), json!(skip_key.is_some()));
+    if let Some(pk) = prompt_key {
+        env.insert("prompt_key".into(), json!(pk));
+    }
+    env.insert("min_select".into(), json!(min_select));
+    env.insert("max_select".into(), json!(max_select));
+    env.insert("min_count".into(), json!(min_select));
+    env.insert("max_count".into(), json!(max_select));
+    env.insert("cancelable".into(), json!(cancelable));
+    if !sub.is_empty() {
+        env.insert("screen".into(), json!(sub));
+    }
+    if let Some(sc) = frame.get("selectedCount").and_then(Value::as_i64) {
+        if sc > 0 {
+            env.insert("selected_count".into(), json!(sc));
+        }
+    }
+    let pend_ench = s(frame, "pendingEnchantment");
+    if !pend_ench.is_empty() {
+        env.insert("pending_enchantment".into(), json!(pend_ench));
+    }
+    if in_combat {
+        env.insert("combat".into(), build_embedded_combat(frame, run));
+        attach_combat_select_source(&mut env, frame);
+    }
 
     Ok(TranslatedRequest {
         advice_for: "card_select",
@@ -1211,6 +1357,104 @@ fn translate_selection(
         mapping: KeyMap {
             option_keys,
             skip_key,
+            ..Default::default()
+        },
+    })
+}
+
+fn translate_relic_choice(
+    frame: &Value,
+    run: &Value,
+    options: &[Value],
+    advice_for: &'static str,
+    action: &'static str,
+) -> Result<TranslatedRequest, String> {
+    let (potions, _, _) = translate_potions(run, None);
+    let mut env = build_envelope(frame, advice_for, potions);
+    let mut out = Vec::new();
+    let mut option_keys = Vec::new();
+
+    for (idx, o) in options.iter().enumerate() {
+        let id = {
+            let m = s(o, "modelId");
+            if m.is_empty() {
+                s(o, "id")
+            } else {
+                m
+            }
+        };
+        let name = s(o, "name");
+        out.push(json!({
+            "index": idx,
+            "id": action,
+            "action": action,
+            "label": name,
+            "description": s(o, "description"),
+            "enabled": o["enabled"].as_bool().unwrap_or(true),
+            "relic": {
+                "id": id,
+                "name": name,
+                "description": s(o, "description"),
+            },
+        }));
+        option_keys.push((s(o, "key").to_owned(), name.to_owned()));
+    }
+    if advice_for == "treasure" {
+        env.insert("surface".into(), json!("treasure"));
+    }
+    env.insert("options".into(), Value::Array(out));
+    Ok(TranslatedRequest {
+        advice_for,
+        state: Value::Object(env),
+        mapping: KeyMap {
+            option_keys,
+            ..Default::default()
+        },
+    })
+}
+
+fn translate_potion_swap(
+    frame: &Value,
+    run: &Value,
+    options: &[Value],
+) -> Result<TranslatedRequest, String> {
+    let (potions, _, _) = translate_potions(run, None);
+    let mut env = build_envelope(frame, "potion_swap", potions);
+    let reward_potion = frame
+        .get("rewardPotion")
+        .filter(|v| v.is_object())
+        .map(|p| translate_potion_entry(p, 0))
+        .unwrap_or(Value::Null);
+    let mut swap_opts = Vec::new();
+    let mut option_keys = Vec::new();
+
+    for (idx, o) in options.iter().enumerate() {
+        let kind = s(o, "kind");
+        let discard_slot = if kind == "skip" || s(o, "id").eq_ignore_ascii_case("DECLINE") {
+            Value::Null
+        } else {
+            o.get("slot").cloned().unwrap_or_else(|| json!(idx.saturating_sub(1)))
+        };
+        let label = s(o, "name");
+        swap_opts.push(json!({
+            "index": idx,
+            "id": s(o, "id"),
+            "action": "potion_swap",
+            "label": label,
+            "description": s(o, "description"),
+            "enabled": o["enabled"].as_bool().unwrap_or(true),
+            "reward": reward_potion,
+            "reward_button": 0,
+            "discard_slot": discard_slot,
+        }));
+        option_keys.push((s(o, "key").to_owned(), label.to_owned()));
+    }
+    env.insert("options".into(), Value::Array(swap_opts));
+    Ok(TranslatedRequest {
+        advice_for: "potion_swap",
+        state: Value::Object(env),
+        mapping: KeyMap {
+            option_keys,
             ..Default::default()
         },
     })
@@ -1278,7 +1522,7 @@ fn resolve_combat_move(
 
 fn resolve_screen_option(opt: &Value, map: &KeyMap) -> Option<(String, String)> {
     match s(opt, "action") {
-        "skip" | "leave" => map.skip_key.clone().or_else(|| {
+        "skip" | "leave" | "confirm" => map.skip_key.clone().or_else(|| {
             map.option_keys
                 .first()
                 .filter(|(k, _)| k.eq_ignore_ascii_case("LEAVE") || k.eq_ignore_ascii_case("SKIP"))
@@ -1301,7 +1545,13 @@ fn resolve_screen_option(opt: &Value, map: &KeyMap) -> Option<(String, String)> 
                     return Some((k.clone(), l.clone()));
                 }
             }
-            let idx = usize::try_from(opt.get("index")?.as_u64()?).ok()?;
+            let raw_idx = opt.get("index").and_then(Value::as_u64).or_else(|| {
+                opt.get("indices")
+                    .and_then(Value::as_array)
+                    .and_then(|a| a.first())
+                    .and_then(Value::as_u64)
+            })?;
+            let idx = usize::try_from(raw_idx).ok()?;
             map.option_keys.get(idx).cloned()
         }
     }

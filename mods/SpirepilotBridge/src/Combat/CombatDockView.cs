@@ -664,7 +664,10 @@ internal sealed partial class CombatDockView : IDisposable {
             }
         }
 
-        int rowCount = showGuides ? Math.Min(guides.Length, 5) : steps.Length;
+        bool hideRedundantSingleStep = !showGuides && steps.Length == 1
+            && string.Equals(hero, steps[0].Label, StringComparison.Ordinal)
+            && string.IsNullOrWhiteSpace(steps[0].Why);
+        int rowCount = showGuides ? Math.Min(guides.Length, 5) : (hideRedundantSingleStep ? 0 : steps.Length);
         planSteps.Visible = rowCount > 0;
         if (hoveredStepIndex is int hi && hi >= rowCount) {
             hoveredStepIndex = null;
@@ -707,13 +710,15 @@ internal sealed partial class CombatDockView : IDisposable {
                 var step = steps[i];
                 row.CardKey = step.Key;
                 row.TargetId = step.Target;
-                row.TipTitle = $"{i + 1}. {step.Label}";
+                bool singleAction = steps.Length == 1;
+                row.TipTitle = singleAction ? step.Label : $"{i + 1}. {step.Label}";
                 row.TipBody = step.Why ?? "";
                 row.Marker.Visible = i <= nextIdx;
                 if (i < nextIdx) HudIcons.SetTexture(row.Marker, HudIcons.CheckMark);
                 else if (i == nextIdx) HudIcons.SetTexture(row.Marker, HudIcons.ChevronRight);
                 string reason = !string.IsNullOrWhiteSpace(step.Why) ? $"  · {step.Why}" : "";
-                HudStyle.SetText(row.Text, $"{i + 1}. {step.Label}{reason}");
+                string prefix = singleAction ? "" : $"{i + 1}. ";
+                HudStyle.SetText(row.Text, $"{prefix}{step.Label}{reason}");
                 row.Text.AddThemeFontOverride("font", i == nextIdx ? HudStyle.Bold : HudStyle.Regular);
                 row.Text.AddThemeColorOverride("font_color", i < nextIdx ? HudStyle.Muted : i == nextIdx ? HudStyle.Gold : HudStyle.Ink);
             }
@@ -763,11 +768,11 @@ internal sealed partial class CombatDockView : IDisposable {
     public void SyncRlToggle(bool enabled, bool interactive, bool ko) {
         rlToggleBtn.Visible = interactive;
         if (!interactive) return;
-        string label = enabled ? (ko ? "AI 켬" : "AI On") : (ko ? "AI 끔" : "AI Off");
+        string label = enabled ? (ko ? "전투 AI 켬" : "Combat On") : (ko ? "전투 AI 끔" : "Combat Off");
         if (rlToggleBtn.Text != label) rlToggleBtn.Text = label;
         rlToggleBtn.TooltipText = ko
-            ? "클릭해서 AI 추천 켜기/끄기"
-            : "Click to toggle AI recommendations on/off";
+            ? "클릭해서 전투 AI 추천만 켜기/끄기 (보상·상점·지도 추천 유지)"
+            : "Click to toggle combat AI recommendations only (keeps non-combat recs on)";
         rlToggleBtn.AddThemeStyleboxOverride("normal", enabled ? FocusActive : FocusNormal);
         rlToggleBtn.AddThemeColorOverride("font_color", enabled ? HudStyle.Gold.Lightened(.15f) : HudStyle.Muted);
     }

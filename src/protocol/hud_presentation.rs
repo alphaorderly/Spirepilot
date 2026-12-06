@@ -146,7 +146,9 @@ fn evidence_notes(advice: &Advice, screen: &str, en: bool) -> Vec<String> {
         }
     }
     if let Some(plan) = &advice.combat_plan {
-        notes.extend(plan.lines());
+        if plan.steps.len() > 1 {
+            notes.extend(plan.lines());
+        }
         if let Some(alt) = &plan.alternative {
             let steps: Vec<_> = alt
                 .steps

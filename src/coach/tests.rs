@@ -403,3 +403,88 @@ fn coop_combat_reports_rl_unsupported_and_summarizes_incoming_damage() {
         "unsupported screen must still wait for manual AI button press"
     );
 }
+
+#[test]
+fn combat_rl_toggle_disables_combat_without_affecting_non_combat() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut coach = Coach::open(dir.path().to_owned());
+    coach.set_offline(true);
+
+    coach.set_combat_rl_enabled(false).unwrap();
+    assert!(coach.settings.rl_enabled);
+    assert!(!coach.settings.combat_rl_enabled);
+
+    // Combat screen should not dispatch RL when combat RL is off.
+    let combat = coop_combat_frame();
+    coach.update(&combat);
+    assert!(!coach.rl_pending);
+    assert!(coach.advice.is_none());
+
+    // Non-combat reward screen still dispatches RL.
+    let reward = reward_frame("0.114.0");
+    coach.update(&reward);
+    assert!(coach.rl_pending);
+
+    // Re-enabling combat RL when global RL was off re-enables both.
+    coach.set_rl_enabled(false).unwrap();
+    assert!(!coach.settings.rl_enabled);
+    coach.set_combat_rl_enabled(true).unwrap();
+    assert!(coach.settings.rl_enabled);
+    assert!(coach.settings.combat_rl_enabled);
+}
+
+#[test]
+fn rl_combat_plan_surfaces_only_single_next_action() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut coach = Coach::open(dir.path().to_owned());
+    coach.set_offline(true);
+    let combat = json!({
+        "connected": true,
+        "session": "single-action-test",
+        "screen": "combat",
+        "gameVersion": "v0.114.0",
+        "run": {"character": "IRONCLAD", "players": 1, "hp": 70, "maxHp": 80, "energy": 3, "seed": "SEED1"},
+        "enemies": [{"id": "NIBBIT:1", "name": "Nibbit", "hp": 20, "maxHp": 40}],
+        "options": [
+            {"key": "hand:1:BASH", "id": "BASH", "kind": "card", "name": "Bash", "playable": true, "enabled": true},
+            {"key": "hand:2:STRIKE_IRONCLAD", "id": "STRIKE_IRONCLAD", "kind": "card", "name": "Strike", "playable": true, "enabled": true},
+            {"key": "END_TURN", "id": "END_TURN", "kind": "endTurn", "name": "End Turn", "enabled": true}
+        ]
+    });
+    let sem = decision::semantic(&combat);
+    assert_eq!(sem["run"]["seed"], "SEED1");
+    coach.current = Some(sem);
+    coach.apply_rl(crate::rl::RlRecommendation {
+        brain: "instinct".into(),
+        coverage: crate::rl::RlCoverage::Exact,
+        choice: Some("hand:1:BASH".into()),
+        target: Some("NIBBIT:1".into()),
+        win_rate: Some(82.0),
+        pv: vec![
+            crate::rl::types::RlStep { key: "hand:1:BASH".into(), target: "NIBBIT:1".into(), label: "Bash".into() },
+            crate::rl::types::RlStep { key: "hand:2:STRIKE_IRONCLAD".into(), target: "NIBBIT:1".into(), label: "Strike".into() },
+            crate::rl::types::RlStep { key: "END_TURN".into(), target: String::new(), label: "End Turn".into() },
+        ],
+        is_lethal: true,
+        candidates: vec![crate::rl::types::RlCandidate {
+            key: "hand:1:BASH".into(),
+            label: "Bash".into(),
+            target: Some("NIBBIT:1".into()),
+            prob: 0.91,
+            win_rate: Some(82.0),
+            delta_wr: Some(0.0),
+            is_best: true,
+        }],
+        route_nodes: Vec::new(),
+        latency_ms: 9,
+        note: String::new(),
+        fingerprint: "fp-test".into(),
+    });
+    let advice = coach.advice.as_ref().unwrap();
+    let plan = advice.combat_plan.as_ref().unwrap();
+    assert_eq!(plan.steps.len(), 1, "combat plan must surface only the single next action");
+    assert_eq!(plan.steps[0].key, "hand:1:BASH");
+    assert_eq!(plan.steps[0].target, "NIBBIT:1");
+    assert!(advice.title.contains("Bash"));
+    assert!(plan.is_local_lethal);
+}

@@ -17,6 +17,7 @@ pub(crate) enum HudAction {
     Explain,
     Cancel,
     SetRlEnabled(bool),
+    SetCombatRlEnabled(bool),
 }
 
 impl Client {
@@ -34,7 +35,8 @@ impl Client {
         json!({"protocol":2,"client":self.id,"language":settings.language,
             "overlay":settings.show_overlay,"guide":settings.show_guide,
             "position":settings.normalized_position(),"fontSize":settings.font_size.round() as u32,
-            "rlEnabled":settings.rl_enabled,"aiEnabled":settings.ai_enabled})
+            "rlEnabled":settings.rl_enabled,"combatRlEnabled":settings.combat_rl_enabled,
+            "aiEnabled":settings.ai_enabled})
     }
 
     pub fn poll_request(&mut self, frame: &Value) -> Option<HudAction> {
@@ -60,6 +62,9 @@ impl Client {
         match request["action"].as_str() {
             Some("cancel") => Some(HudAction::Cancel),
             Some("setRlEnabled") => request["enabled"].as_bool().map(HudAction::SetRlEnabled),
+            Some("setCombatRlEnabled") => request["enabled"]
+                .as_bool()
+                .map(HudAction::SetCombatRlEnabled),
             Some("setAutoMode") => None,
             _ => Some(HudAction::Explain),
         }
@@ -99,7 +104,8 @@ impl Client {
                 || !a.options.is_empty()
                 || a.explanation.is_some()
         });
-        let status = if !settings.rl_enabled {
+        let rl_active = settings.rl_active_for(is_combat);
+        let status = if !rl_active {
             "off"
         } else {
             match live {
@@ -130,6 +136,7 @@ impl Client {
             "selectedRoute": (frame["screen"] == "map").then_some(selected_route).flatten(),
             "aiAvailable": ai_available,
             "rlEnabled": settings.rl_enabled,
+            "combatRlEnabled": settings.combat_rl_enabled,
             "rlSupported": rl_supported,
             "rlWinRate": rl_win_rate,
             "hasExplanation": has_explanation,
@@ -348,7 +355,45 @@ mod tests {
         assert_eq!(wire["status"], "waiting");
         assert_eq!(wire["aiAvailable"], true);
         assert_eq!(wire["rlEnabled"], true);
+        assert_eq!(wire["combatRlEnabled"], true);
         assert_eq!(wire["rlSupported"], false);
         assert_eq!(client.display_settings(&settings)["rlEnabled"], true);
+        assert_eq!(client.display_settings(&settings)["combatRlEnabled"], true);
+
+        let combat_toggle_frame = json!({
+            "screen":"combat","session":"s","hudOwner":"mod","hudProtocol":2,"hudRevision":5,
+            "hudRequest":{"client":client.id,"number":4,"revision":5,"action":"setCombatRlEnabled","enabled":false}
+        });
+        assert_eq!(
+            client.poll_request(&combat_toggle_frame),
+            Some(HudAction::SetCombatRlEnabled(false))
+        );
+        let mut combat_off = settings.clone();
+        combat_off.combat_rl_enabled = false;
+        let combat_off_wire = client.reply_with_context(
+            &combat_toggle_frame,
+            &combat_off,
+            &LiveState::Idle,
+            None,
+            false,
+            None,
+            true,
+        );
+        assert_eq!(combat_off_wire["status"], "off");
+        assert_eq!(combat_off_wire["rlEnabled"], true);
+        assert_eq!(combat_off_wire["combatRlEnabled"], false);
+        assert_eq!(client.display_settings(&combat_off)["combatRlEnabled"], false);
+        // Non-combat screens stay active when only combat RL is turned off.
+        let reward_still_on = client.reply_with_context(
+            &frame,
+            &combat_off,
+            &LiveState::Idle,
+            None,
+            false,
+            None,
+            true,
+        );
+        assert_eq!(reward_still_on["status"], "idle");
+        assert_eq!(reward_still_on["combatRlEnabled"], false);
     }
 }

@@ -60,17 +60,183 @@ fn coop_frames_return_unsupported_for_llm_fallback() {
 }
 
 #[test]
-fn in_combat_card_select_returns_unsupported() {
-    let frame = json!({
+fn in_combat_card_selections_translate_with_embedded_combat_and_rank_correctly() {
+    // 1. Hand exhaust (Burning Pact / True Grit): worst card (unupgraded Basic) chosen over Rare/upgraded
+    let exhaust_frame = json!({
+        "session": "s1",
+        "screen": "selection",
+        "subscreen": "NPlayerHand",
+        "inCombat": true,
+        "promptKey": "TO_EXHAUST",
+        "selectionSource": "FromHand",
+        "sourceModel": "BURNING_PACT",
+        "sourceKind": "card",
+        "minSelect": 1,
+        "maxSelect": 1,
+        "cancelable": false,
+        "gameVersion": "v0.114.0",
+        "run": {
+            "character": "IRONCLAD",
+            "players": 1,
+            "hp": 70,
+            "maxHp": 80,
+            "energy": 2,
+            "maxEnergy": 3,
+            "seed": "TESTSEED",
+            "deck": starter_deck(),
+            "hand": [
+                {"id": "STRIKE_IRONCLAD", "name": "Strike+", "cardType": "Attack", "rarity": "Basic", "cost": 1, "upgrade": 1},
+                {"id": "STRIKE_IRONCLAD", "name": "Strike", "cardType": "Attack", "rarity": "Basic", "cost": 1, "upgrade": 0},
+                {"id": "OFFERING", "name": "Offering", "cardType": "Skill", "rarity": "Rare", "cost": 0, "upgrade": 0}
+            ]
+        },
+        "enemies": [
+            {"id": "NIBBIT:1", "modelId": "NIBBIT", "name": "Nibbit", "hp": 30, "maxHp": 42, "block": 0, "hittable": true, "intents": [{"kind": "Attack", "damage": 12, "hits": 1}]}
+        ],
+        "options": [
+            {"key": "selection:0:STRIKE_IRONCLAD", "id": "STRIKE_IRONCLAD", "name": "Strike+", "kind": "card", "cardType": "Attack", "rarity": "Basic", "cost": 1, "upgrade": 1},
+            {"key": "selection:1:STRIKE_IRONCLAD", "id": "STRIKE_IRONCLAD", "name": "Strike", "kind": "card", "cardType": "Attack", "rarity": "Basic", "cost": 1, "upgrade": 0},
+            {"key": "selection:2:OFFERING", "id": "OFFERING", "name": "Offering", "kind": "card", "cardType": "Skill", "rarity": "Rare", "cost": 0, "upgrade": 0}
+        ]
+    });
+    let req = adapter::translate_frame(&exhaust_frame, false).unwrap();
+    assert_eq!(req.advice_for, "card_select");
+    assert!(req.state["combat"].is_object());
+    assert_eq!(req.state["prompt_key"], "TO_EXHAUST");
+    assert_eq!(req.state["source_model"], "BURNING_PACT");
+    assert_eq!(req.state["seed"], "TESTSEED");
+    let ranked = sts2_advisor::hand_select::rank(&req.state).unwrap();
+    let parsed = adapter::parse_advice(&ranked, req.advice_for, &req.mapping, 1, false).unwrap();
+    assert_eq!(parsed.choice.as_deref(), Some("selection:1:STRIKE_IRONCLAD"));
+
+    // 2. Discard pile retrieval (Hologram / Headbutt): best card (Rare) chosen over Basic
+    let discard_retrieve_frame = json!({
         "session": "s1",
         "screen": "selection",
         "subscreen": "NCombatPileCardSelectScreen",
         "inCombat": true,
+        "promptKey": "HOLOGRAM.selectionScreenPrompt",
+        "selectionSource": "FromCombatPile",
+        "sourceModel": "HOLOGRAM",
+        "sourceKind": "card",
+        "minSelect": 1,
+        "maxSelect": 1,
+        "cancelable": false,
+        "gameVersion": "v0.114.0",
+        "run": {"character": "DEFECT", "players": 1, "hp": 70, "maxHp": 75, "energy": 2, "maxEnergy": 3},
+        "enemies": [{"id": "NIBBIT:1", "modelId": "NIBBIT", "name": "Nibbit", "hp": 30, "maxHp": 42, "block": 0, "hittable": true, "intents": []}],
+        "options": [
+            {"key": "selection:0:STRIKE_DEFECT", "id": "STRIKE_DEFECT", "name": "Strike", "kind": "card", "cardType": "Attack", "rarity": "Basic", "cost": 1, "upgrade": 0},
+            {"key": "selection:1:SEEK", "id": "SEEK", "name": "Seek+", "kind": "card", "cardType": "Skill", "rarity": "Rare", "cost": 0, "upgrade": 1}
+        ]
+    });
+    let req2 = adapter::translate_frame(&discard_retrieve_frame, false).unwrap();
+    assert_eq!(req2.advice_for, "card_select");
+    assert!(req2.state["combat"].is_object());
+    let ranked2 = sts2_advisor::hand_select::rank(&req2.state).unwrap();
+    let parsed2 = adapter::parse_advice(&ranked2, req2.advice_for, &req2.mapping, 1, false).unwrap();
+    assert_eq!(parsed2.choice.as_deref(), Some("selection:1:SEEK"));
+
+    // 3. In-combat choose-a-card (Discovery / Skill Potion): attaches embedded combat + choose_a_card surface
+    let choose_frame = json!({
+        "session": "s1",
+        "screen": "reward",
+        "subscreen": "NChooseACardSelectionScreen",
+        "inCombat": true,
+        "selectionSource": "FromChooseACardScreen",
+        "sourceModel": "SKILL_POTION",
+        "sourceKind": "potion",
+        "gameVersion": "v0.114.0",
+        "run": {"character": "IRONCLAD", "players": 1, "hp": 70, "maxHp": 80, "energy": 3, "maxEnergy": 3},
+        "enemies": [{"id": "NIBBIT:1", "modelId": "NIBBIT", "name": "Nibbit", "hp": 30, "maxHp": 42, "block": 0, "hittable": true, "intents": []}],
+        "options": [
+            {"key": "reward:0:SHRUG_IT_OFF", "id": "SHRUG_IT_OFF", "name": "Shrug It Off", "kind": "card", "cardType": "Skill", "rarity": "Common", "cost": 1},
+            {"key": "reward:1:OFFERING", "id": "OFFERING", "name": "Offering", "kind": "card", "cardType": "Skill", "rarity": "Rare", "cost": 0}
+        ]
+    });
+    let req3 = adapter::translate_frame(&choose_frame, false).unwrap();
+    assert_eq!(req3.advice_for, "card_reward");
+    assert!(sts2_advisor::screen_advice::is_fight_offer(&req3.state));
+    assert_eq!(req3.state["source_model"], "SKILL_POTION");
+}
+
+#[test]
+fn enchant_transform_relic_treasure_and_potion_swap_translate_cleanly() {
+    // 1. Enchant carries pending_enchantment
+    let enchant_frame = json!({
+        "session": "s1",
+        "screen": "selection",
+        "subscreen": "NDeckEnchantSelectScreen",
+        "pendingEnchantment": "NIMBLE",
+        "promptKey": "TO_ENCHANT",
+        "minSelect": 1,
+        "maxSelect": 1,
+        "gameVersion": "v0.114.0",
+        "run": {"character": "IRONCLAD", "players": 1, "hp": 70, "maxHp": 80, "deck": starter_deck()},
+        "options": [{"key": "selection:0:DEFEND_IRONCLAD", "id": "DEFEND_IRONCLAD", "name": "Defend", "kind": "card"}]
+    });
+    let req = adapter::translate_frame(&enchant_frame, false).unwrap();
+    assert_eq!(req.state["pending_enchantment"], "NIMBLE");
+    assert_eq!(req.state["prompt_key"], "TO_ENCHANT");
+
+    // 2. Korean "변환" prompt maps to TO_TRANSFORM
+    let ko_transform = json!({
+        "session": "s1",
+        "screen": "selection",
+        "subscreen": "NSimpleCardSelectScreen",
+        "prompt": "변환할 카드를 선택하세요.",
         "gameVersion": "v0.114.0",
         "run": {"character": "IRONCLAD", "players": 1, "hp": 70, "maxHp": 80},
-        "options": [{"key": "selection:0:STRIKE_IRONCLAD", "id": "STRIKE_IRONCLAD", "kind": "card"}]
+        "options": [{"key": "selection:0:STRIKE_IRONCLAD", "id": "STRIKE_IRONCLAD", "name": "타격", "kind": "card"}]
     });
-    assert!(adapter::translate_frame(&frame, false).is_err());
+    let req_tr = adapter::translate_frame(&ko_transform, false).unwrap();
+    assert_eq!(req_tr.state["prompt_key"], "TO_TRANSFORM");
+
+    // 3. Boss relic choice
+    let relic_frame = json!({
+        "session": "s1",
+        "screen": "relic",
+        "subscreen": "NChooseARelicSelection",
+        "gameVersion": "v0.114.0",
+        "run": {"character": "IRONCLAD", "players": 1, "hp": 70, "maxHp": 80},
+        "options": [
+            {"key": "relic:0:COFFEE_DRIPPER", "id": "COFFEE_DRIPPER", "modelId": "COFFEE_DRIPPER", "name": "Coffee Dripper", "kind": "relic"},
+            {"key": "relic:1:SNECKO_EYE", "id": "SNECKO_EYE", "modelId": "SNECKO_EYE", "name": "Snecko Eye", "kind": "relic"}
+        ]
+    });
+    let req_relic = adapter::translate_frame(&relic_frame, false).unwrap();
+    assert_eq!(req_relic.advice_for, "boss_relic");
+    assert_eq!(req_relic.state["options"][0]["relic"]["id"], "COFFEE_DRIPPER");
+
+    // 4. Potion swap
+    let swap_frame = json!({
+        "session": "s1",
+        "screen": "potion_swap",
+        "subscreen": "NRewardsScreen",
+        "rewardPotion": {"id": "FIRE_POTION", "modelId": "FIRE_POTION", "name": "Fire Potion"},
+        "gameVersion": "v0.114.0",
+        "run": {
+            "character": "IRONCLAD",
+            "players": 1,
+            "hp": 70,
+            "maxHp": 80,
+            "potionCapacity": 2,
+            "potions": [
+                {"id": "BLOCK_POTION", "name": "Block Potion", "slot": 0},
+                {"id": "WEAK_POTION", "name": "Weak Potion", "slot": 1}
+            ]
+        },
+        "options": [
+            {"key": "potion_swap:decline", "id": "DECLINE", "kind": "skip", "name": "Leave Fire Potion"},
+            {"key": "potion_swap:discard:0", "id": "BLOCK_POTION", "kind": "potion_discard", "slot": 0, "name": "Discard Block Potion"},
+            {"key": "potion_swap:discard:1", "id": "WEAK_POTION", "kind": "potion_discard", "slot": 1, "name": "Discard Weak Potion"}
+        ]
+    });
+    let req_swap = adapter::translate_frame(&swap_frame, false).unwrap();
+    assert_eq!(req_swap.advice_for, "potion_swap");
+    assert!(req_swap.state["options"][0]["discard_slot"].is_null());
+    assert_eq!(req_swap.state["options"][1]["discard_slot"], 0);
+    assert_eq!(req_swap.state["options"][0]["reward"]["id"], "FIRE_POTION");
 }
 
 #[test]

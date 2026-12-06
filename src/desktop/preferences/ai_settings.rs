@@ -199,6 +199,17 @@ impl Preferences {
                         "Auto-run local RL recommendations (offline, zero API cost)",
                     ),
                 );
+                ui.add_enabled(
+                    self.draft.rl_enabled,
+                    egui::Checkbox::new(
+                        &mut self.draft.combat_rl_enabled,
+                        tr(
+                            en,
+                            "전투 중 RL 추천 사용 (끄면 보상·상점·지도 등 비전투만 추천)",
+                            "Enable RL recommendations in combat (keeps non-combat on when off)",
+                        ),
+                    ),
+                );
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(tr(en, "탐색 모드", "Search mode")).color(MUTED));
                     for (mode, ko, eng) in [

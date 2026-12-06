@@ -367,7 +367,226 @@ internal static class CombatReader {
             }).ToArray();
         var turn = new Fields { ["playerTurn"] = playerTurn, ["ready"] = localTurn };
         frame["combatTurn"] = turn;
-        guard("combatHistory", () => ReadTurnLog(turn, state, player));
+        guard("combatHistory", () => {
+            ReadTurnLog(turn, state, player);
+            ReadCombatCounters(run, state, pcs, dealer);
+        });
+    }
+
+    /// <summary>
+    /// Attaches the live combat board (enemies, hand, orbs, pets, potions, counters) onto an
+    /// in-combat card-selection or choose-a-card frame without overwriting screen/options.
+    /// </summary>
+    public static void ReadEmbedded(Fields frame, Fields run, SceneIndex scene, Player player) {
+        if (!CombatManager.Instance.IsInProgress) return;
+        var state = CombatManager.Instance.DebugOnlyGetState();
+        var pcs = player.PlayerCombatState;
+        var dealer = player.Creature;
+        if (state == null || pcs == null || dealer == null) return;
+        run["round"] = state.RoundNumber;
+        var threat = new List<Fields>();
+        var liveEnemies = state.Enemies.Where(m => m.IsAlive).ToArray();
+        foreach (var enemy in liveEnemies) {
+            var intents = new List<Fields>();
+            foreach (var intent in enemy.Monster?.NextMove?.Intents ?? Array.Empty<AbstractIntent>()) {
+                var entry = new Fields { ["kind"] = intent.IntentType.ToString() };
+                if (intent is AttackIntent attack) {
+                    entry["damage"] = attack.GetSingleDamage(state.PlayerCreatures, enemy);
+                    entry["hits"] = attack.Repeats;
+                }
+                intents.Add(entry);
+            }
+            var row = new Fields {
+                ["id"] = Key(enemy), ["modelId"] = enemy.ModelId.Entry,
+                ["name"] = enemy.Name, ["hp"] = enemy.CurrentHp, ["maxHp"] = enemy.MaxHp, ["block"] = enemy.Block,
+                ["powers"] = RunReader.Powers(enemy), ["hittable"] = enemy.IsHittable, ["intents"] = intents,
+                ["intent"] = string.Join(" + ", intents.Select(i => i["kind"]))
+            };
+            if (enemy.IsSecondaryEnemy) row["isSecondary"] = true;
+            if (enemy.IsStunned) row["stunned"] = true;
+            if (enemy.Monster?.NextMove?.Id is { Length: > 0 } moveId) row["moveId"] = moveId;
+            threat.Add(row);
+        }
+        var hand = new List<Fields>();
+        foreach (var card in pcs.Hand.Cards) {
+            var choice = RunReader.Card(card, PileType.Hand);
+            choice["key"] = CardKey(card);
+            var candidates = card.TargetType is TargetType.AnyAlly or TargetType.AnyPlayer
+                ? state.PlayerCreatures.AsEnumerable() : state.Enemies.AsEnumerable();
+            var targets = candidates.Where(e => e.IsAlive && e.IsHittable && card.IsValidTarget(e))
+                .Select(Key).ToArray();
+            choice["targets"] = targets;
+            choice["enabled"] = choice["playable"] = card.CanPlay() && (!SelectsTarget(card) || targets.Length > 0);
+            hand.Add(choice);
+        }
+        run["hand"] = hand;
+        try {
+            var queue = pcs.OrbQueue;
+            if (queue != null && (queue.Capacity > 0 || queue.Orbs.Count > 0)) {
+                run["orbCapacity"] = queue.Capacity;
+                run["orbs"] = queue.Orbs.Select(o => new Fields {
+                    ["id"] = o.Id.Entry,
+                    ["name"] = RunReader.Text(() => o.Title.GetFormattedText(), o.Id.Entry),
+                    ["passive"] = (int)o.PassiveVal,
+                    ["evoke"] = (int)o.EvokeVal
+                }).ToArray();
+            }
+        } catch (Exception) { }
+        try {
+            if (player.Osty is { } osty) {
+                run["osty"] = new Fields {
+                    ["id"] = Key(osty), ["name"] = osty.Name, ["alive"] = player.IsOstyAlive,
+                    ["hp"] = osty.CurrentHp, ["maxHp"] = osty.MaxHp, ["block"] = osty.Block,
+                    ["powers"] = RunReader.Powers(osty)
+                };
+            }
+            var otherPets = pcs.Pets.Where(p => p != null && p != player.Osty && p.IsAlive).Select(p => new Fields {
+                ["id"] = Key(p), ["name"] = p.Name, ["hp"] = p.CurrentHp, ["maxHp"] = p.MaxHp,
+                ["block"] = p.Block, ["powers"] = RunReader.Powers(p)
+            }).ToArray();
+            if (otherPets.Length > 0) run["pets"] = otherPets;
+        } catch (Exception) { }
+        try {
+            if (state.Dominion is { } dom) {
+                frame["dominion"] = new Fields {
+                    ["id"] = dom.Id.Entry,
+                    ["description"] = HudStyle.GameText(RunReader.Text(() => dom.Description.GetFormattedText(), dom.Id.Entry))
+                };
+            }
+        } catch (Exception) { }
+        frame["enemies"] = threat;
+        ReadCombatCounters(run, state, pcs, dealer);
+    }
+
+    /// <summary>
+    /// Best-effort attribution of which card, potion, power, or relic opened an in-combat selection,
+    /// using the in-flight PlayPile, combat History, and the selection's LocEntryKey stem.
+    /// </summary>
+    public static void ResolveCombatSelectSource(Fields frame, Player player, string? promptKey) {
+        try {
+            var state = CombatManager.Instance.DebugOnlyGetState();
+            var pcs = player.PlayerCombatState;
+            var dealer = player.Creature;
+            if (state == null || pcs == null || dealer == null) return;
+            var liveEnemies = state.Enemies.Where(m => m.IsAlive).ToList();
+            int? TargetIndexOf(Creature? target) {
+                if (target == null) return null;
+                int idx = liveEnemies.IndexOf(target);
+                return idx >= 0 ? idx : null;
+            }
+            // 1. Card currently executing in PlayPile (Burning Pact, Hologram, Headbutt, Discovery, Splash, etc.)
+            if (pcs.PlayPile is { Cards.Count: > 0 }) {
+                var playing = pcs.PlayPile.Cards[^1];
+                frame["sourceModel"] = playing.Id.Entry;
+                frame["sourceKind"] = "card";
+                frame["sourceUpgraded"] = playing.CurrentUpgradeLevel > 0;
+                foreach (var started in CombatManager.Instance.History.CardPlaysStarted.Reverse()) {
+                    if (!started.HappenedThisTurn(state)) break;
+                    if (started.CardPlay?.Card == playing) {
+                        if (TargetIndexOf(started.CardPlay.Target) is int ti)
+                            frame["sourceTargetIndex"] = ti;
+                        break;
+                    }
+                }
+                return;
+            }
+            // 2. Prompt key stem (e.g. GAMBLERS_BREW.selectionScreenPrompt, GAMBLING_CHIP.selectionScreenPrompt,
+            //    WELL_LAID_PLANS_POWER.selectionScreenPrompt, TYRANNY_POWER.selectionScreenPrompt)
+            string? stem = null;
+            if (!string.IsNullOrEmpty(promptKey)) {
+                int dot = promptKey.IndexOf('.');
+                if (dot > 0) stem = promptKey[..dot];
+            }
+            // 3. Check latest History entry on this turn for a PotionUsedEntry (Gambler's Brew, Liquid Memories, Skill Potion, etc.)
+            foreach (var entry in CombatManager.Instance.History.Entries.Reverse()) {
+                if (!entry.HappenedThisTurn(state)) break;
+                if (entry is CardPlayFinishedEntry or CardPlayStartedEntry) break;
+                if (entry is PotionUsedEntry used && used.Actor == dealer && used.Potion != null) {
+                    string pid = used.Potion.Id.Entry;
+                    if (stem == null || string.Equals(pid, stem, StringComparison.OrdinalIgnoreCase)) {
+                        frame["sourceModel"] = pid;
+                        frame["sourceKind"] = "potion";
+                        if (TargetIndexOf(used.Target) is int ti)
+                            frame["sourceTargetIndex"] = ti;
+                        return;
+                    }
+                }
+            }
+            if (!string.IsNullOrEmpty(stem)) {
+                frame["sourceModel"] = stem;
+                if (dealer.Powers.Any(p => string.Equals(p.Id.Entry, stem, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(p.Id.Entry + "_POWER", stem, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(p.GetType().Name, stem, StringComparison.OrdinalIgnoreCase))) {
+                    frame["sourceKind"] = "power";
+                } else if (player.Relics.Any(r => string.Equals(r.Id.Entry, stem, StringComparison.OrdinalIgnoreCase))) {
+                    frame["sourceKind"] = "relic";
+                }
+            }
+        } catch (Exception) { }
+    }
+
+    private static void ReadCombatCounters(Fields run, ICombatState state, PlayerCombatState pcs, Creature dealer) {
+        try {
+            var history = CombatManager.Instance.History;
+            var played = new int[5];
+            foreach (var entry in history.CardPlaysStarted) {
+                if (!entry.HappenedThisTurn(state) || entry.CardPlay?.Card?.Owner?.Creature != dealer) continue;
+                int idx = entry.CardPlay.Card.Type switch {
+                    CardType.Attack => 0,
+                    CardType.Skill => 1,
+                    CardType.Power => 2,
+                    CardType.Curse => 3,
+                    CardType.Status => 4,
+                    _ => -1
+                };
+                if (idx >= 0) played[idx]++;
+            }
+            run["cardsPlayedThisTurn"] = played;
+            int exhaustCombat = 0, exhaustTurn = 0, discardsTurn = 0, drawnCombat = 0, generatedCombat = 0, unblockedHits = 0;
+            var finishedSet = new HashSet<object>(ReferenceEqualityComparer.Instance);
+            int finishedCombat = 0;
+            foreach (var f in history.CardPlaysFinished) {
+                if (f.CardPlay != null) {
+                    finishedSet.Add(f.CardPlay);
+                    if (f.CardPlay.Card?.Owner?.Creature == dealer) finishedCombat++;
+                }
+            }
+            var blockPlays = new HashSet<object>(ReferenceEqualityComparer.Instance);
+            foreach (var e in history.Entries) {
+                switch (e) {
+                    case CardExhaustedEntry ex when ex.Actor == dealer:
+                        exhaustCombat++;
+                        if (ex.HappenedThisTurn(state)) exhaustTurn++;
+                        break;
+                    case CardDiscardedEntry d when d.Actor == dealer && d.HappenedThisTurn(state):
+                        discardsTurn++;
+                        break;
+                    case CardDrawnEntry dr when dr.Actor == dealer:
+                        drawnCombat++;
+                        break;
+                    case CardGeneratedEntry g when g.Creator?.Creature == dealer:
+                        generatedCombat++;
+                        break;
+                    case DamageReceivedEntry dm when dm.Receiver == dealer && dm.Result.UnblockedDamage > 0:
+                        unblockedHits++;
+                        break;
+                    case BlockGainedEntry bg when bg.HappenedThisTurn(state) && bg.CardPlay != null
+                        && finishedSet.Contains(bg.CardPlay) && bg.CardPlay.Card?.Owner?.Creature == dealer
+                        && bg.Props.IsCardOrMonsterMove():
+                        blockPlays.Add(bg.CardPlay);
+                        break;
+                }
+            }
+            run["cardsExhaustedThisCombat"] = exhaustCombat;
+            run["cardsExhaustedThisTurn"] = exhaustTurn;
+            run["discardsThisTurn"] = discardsTurn;
+            run["cardsDrawnThisCombat"] = drawnCombat;
+            run["cardsGeneratedThisCombat"] = generatedCombat;
+            run["unblockedHitsThisCombat"] = unblockedHits;
+            run["cardPlaysFinishedThisCombat"] = finishedCombat;
+            run["cardBlockGainsThisTurn"] = blockPlays.Count;
+            run["extraTurnsTakenThisCombat"] = Math.Max(0, pcs.TurnNumber - state.RoundNumber);
+        } catch (Exception) { }
     }
 
     private static void ReadTurnLog(Fields turn, ICombatState state, Player player) {

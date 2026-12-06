@@ -5,6 +5,7 @@ using Godot;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
+using MegaCrit.Sts2.Core.Nodes.Screens;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using MegaCrit.Sts2.Core.Nodes.Screens.Overlays;
 using MegaCrit.Sts2.Core.Nodes.Screens.Shops;
@@ -44,7 +45,7 @@ internal static class FeatureRouter {
                     run["encounterId"] = encounter.Id.Entry;
             }
         });
-        string[] screens = { "reward", "map", "shop", "event", "ancient", "rest", "combat", "selection", "upgrade" };
+        string[] screens = { "reward", "map", "shop", "event", "ancient", "rest", "combat", "selection", "upgrade", "relic", "treasure", "potion_swap" };
         capabilities.AddRange(screens);
         // Maintain precedence when multiple game controls coexist. A covered/unrecognized overlay suppresses
         // underlying decisions so an old hand cannot remain actionable on a deck-selection screen.
@@ -60,17 +61,26 @@ internal static class FeatureRouter {
         if (top != null) {
             var kind = top.GetType().Name switch {
                 "NCardRewardSelectionScreen" or "NChooseACardSelectionScreen" or "NChooseABundleSelectionScreen" or "NRewardsScreen" => "reward",
+                "NChooseARelicSelection" => "relic",
                 "NDeckUpgradeSelectScreen" => "upgrade",
                 "NDeckCardSelectScreen" or "NSimpleCardSelectScreen" or "NCombatPileCardSelectScreen"
                     or "NDeckTransformSelectScreen" or "NDeckEnchantSelectScreen" => "selection",
                 _ => null
             };
             if (kind != null && GodotObject.IsInstanceValid(top) && top.IsVisibleInTree()) {
-                if (!guard(kind, () => ChoiceReaders.Cards(frame, scene, top, kind))) capabilities.Remove(kind);
+                if (top is NChooseARelicSelection relicScreen) {
+                    if (!guard("relic", () => ChoiceReaders.Relics(frame, scene, relicScreen))) capabilities.Remove("relic");
+                } else {
+                    if (!guard(kind, () => ChoiceReaders.Cards(frame, run, scene, player, top, kind))) capabilities.Remove(kind);
+                }
                 AttachMapIfNeeded();
             }
             return;
         }
+        // In-place hand selection (Burning Pact, Gambler's Brew, Armaments, Well-Laid Plans, etc.)
+        // runs below the overlay stack and above regular combat card play.
+        if (!guard("handSelect", () => ChoiceReaders.HandSelect(frame, run, scene, player))) capabilities.Remove("selection");
+        if (!Equals(frame["screen"], "idle")) return;
         if (!guard("shop", () => {
             var open = scene.Visible<NMerchantInventory>("NMerchantInventory").FirstOrDefault(i => i.IsOpen);
             if (open != null) ShopReader.Read(frame, scene, player, open);
@@ -90,6 +100,12 @@ internal static class FeatureRouter {
             capabilities.Remove("event");
             capabilities.Remove("ancient");
         }
+        if (!Equals(frame["screen"], "idle")) { AttachMapIfNeeded(); return; }
+        if (!guard("treasure", () => {
+            var treasure = scene.Visible<NTreasureRoom>("NTreasureRoom").FirstOrDefault();
+            if (treasure != null && GodotObject.IsInstanceValid(treasure) && treasure.IsVisibleInTree())
+                ChoiceReaders.Treasure(frame, scene, treasure);
+        })) capabilities.Remove("treasure");
         AttachMapIfNeeded();
     }
 }

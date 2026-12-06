@@ -155,10 +155,56 @@ impl RlEngine {
             }
         }
 
+        // Confirm-only selection screen (all required cards already chosen; only Confirm remains).
+        if req.advice_for == "card_select"
+            && state
+                .get("cards")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+        {
+            if let Some((key, label)) = &req.mapping.skip_key {
+                let confirm_advice = serde_json::json!({
+                    "brain": "instinct",
+                    "note": if en { "Selection complete — confirm" } else { "선택 완료 — 확인을 누르세요" },
+                    "best": {"action": "confirm", "label": label},
+                    "options": [{"action": "confirm", "label": label, "prob": 1.0, "is_best": true}],
+                });
+                let ms = t0.elapsed().as_millis().min(u32::MAX as u128) as u32;
+                let _ = key;
+                if let Ok(rec) =
+                    adapter::parse_advice(&confirm_advice, req.advice_for, &req.mapping, ms, false)
+                {
+                    return rec;
+                }
+            }
+        }
+
+        // In-combat selections (e.g. Turn-1 Gambling Chip / Toolbox / Choices Paradox) can arrive
+        // before any `combat_action` frame has seeded `self.mirror`. Seed the mirror from the
+        // embedded combat board so `AdvisorMirror::answer_card_select` can stand on it immediately.
+        let is_in_combat_select = (req.advice_for == "card_select"
+            && state.get("combat").is_some_and(Value::is_object))
+            || (req.advice_for == "card_reward"
+                && sts2_advisor::screen_advice::is_fight_offer(&state));
+        if is_in_combat_select && self.mirror.live().is_none() {
+            if let Some(combat) = state.get("combat").filter(|v| v.is_object()) {
+                self.seed_mirror_from_combat(combat, &cfg);
+            }
+        }
+
         // In Balanced / Deep modes, run honest beliefdraw PIMC MCTS on combat actions
         // (falling back to Instinct if MCTS declines the encounter).
         if req.advice_for == "combat_action" && sims > 0 {
             if let Some(mcts) = self.try_combat_mcts(&state, &cfg) {
+                if let Some(advisor) = self.advisor.as_ref() {
+                    let room = match state["room_type"].as_str().unwrap_or("").to_ascii_lowercase().as_str() {
+                        "elite" => "elite",
+                        "boss" => "boss",
+                        _ => "monster",
+                    };
+                    advisor.set_last_room(Some(room.to_owned()));
+                    advisor.set_last_screen(Some("combat_action".to_owned()));
+                }
                 let ms = t0.elapsed().as_millis().min(u32::MAX as u128) as u32;
                 let lethal = detect_plan_lethal(&mcts);
                 if let Ok(rec) =
@@ -197,6 +243,38 @@ impl RlEngine {
                         }
                     }
                 }
+                // In-combat card_select / choose_a_card fallbacks when Instinct's mirror fork declines:
+                // 1) Pure MCTS search on the fight mirror, 2) confirm if already picked,
+                // 3) spire-mentor's direction-aware `hand_select::rank` (or deck-offer scoring for choose_a_card).
+                if is_in_combat_select {
+                    if let Some(fb) = self.try_in_combat_select_fallback(&state, req.advice_for, &cfg, sims) {
+                        let ms = t0.elapsed().as_millis().min(u32::MAX as u128) as u32;
+                        if let Ok(rec) =
+                            adapter::parse_advice(&fb, req.advice_for, &req.mapping, ms, false)
+                        {
+                            return rec;
+                        }
+                    }
+                }
+                // Multi-relic treasure chest: score with boss_relic head (same standin as screen_advice).
+                if req.advice_for == "treasure" {
+                    let advisor = self.advisor.as_ref().unwrap();
+                    let ctx = Context {
+                        names: &self.names,
+                        cfg: Some(&cfg),
+                        mirror: Some(&mut self.mirror),
+                        session: Some(&mut self.session),
+                        sims: (sims > 0).then_some(sims),
+                    };
+                    if let Ok(standin) = advisor.advise(&state, "boss_relic", ctx, &mut log) {
+                        let ms = t0.elapsed().as_millis().min(u32::MAX as u128) as u32;
+                        if let Ok(rec) =
+                            adapter::parse_advice(&standin, "boss_relic", &req.mapping, ms, false)
+                        {
+                            return rec;
+                        }
+                    }
+                }
                 return RlRecommendation::unsupported(err.to_string());
             }
         };
@@ -208,6 +286,80 @@ impl RlEngine {
             Ok(rec) => rec,
             Err(why) => RlRecommendation::unsupported(why),
         }
+    }
+
+    fn seed_mirror_from_combat(&mut self, combat: &Value, cfg: &RecommendConfig) {
+        let run_state = combat.get("run_state").unwrap_or(&Value::Null);
+        let character = sts2_advisor::headless::character_display_name(
+            run_state.get("character").unwrap_or(&Value::Null),
+        );
+        let asc = sts2_advisor::board::run_ascension(run_state, cfg.ascension);
+        if let Ok((wire, _)) =
+            sts2_advisor::board::combat_wire(combat, character, asc, cfg.combat_id, cfg.seed)
+        {
+            let _ = self.mirror.on_combat_board(&wire, combat);
+        }
+    }
+
+    fn try_in_combat_select_fallback(
+        &mut self,
+        state: &Value,
+        advice_for: &str,
+        cfg: &RecommendConfig,
+        sims: u32,
+    ) -> Option<Value> {
+        let select_state = if advice_for == "card_reward"
+            && sts2_advisor::screen_advice::is_fight_offer(state)
+        {
+            sts2_advisor::screen_advice::fight_offer_as_select(state)
+        } else {
+            state.clone()
+        };
+        let mut wire_of = sts2_advisor::board::wire_for;
+        if let Some(mut searched) = self.mirror.answer_card_select(
+            &select_state,
+            Some(cfg),
+            (sims > 0).then_some(sims),
+            None,
+            None,
+            &mut wire_of,
+        ) {
+            searched["brain"] = serde_json::json!("mcts");
+            return Some(searched);
+        }
+        if sts2_advisor::advisor_mirror::selected_count(&select_state) > 0 {
+            let mut confirmed =
+                sts2_advisor::advisor_mirror::confirm_selection_answer(&select_state);
+            confirmed["brain"] = serde_json::json!("instinct");
+            return Some(confirmed);
+        }
+        // For generated in-combat card offers (Discovery, Skill/Attack/Power/Colorless Potion, Toolbox),
+        // fall back to scoring the offered cards with Instinct's card_reward head if the fight mirror declined.
+        if advice_for == "card_reward" && sts2_advisor::screen_advice::is_fight_offer(state) {
+            if let Some(advisor) = self.advisor.as_ref() {
+                let mut deck_offer = state.clone();
+                if let Some(obj) = deck_offer.as_object_mut() {
+                    obj.remove("combat");
+                }
+                let mut log = Vec::new();
+                let ctx = Context {
+                    names: &self.names,
+                    cfg: Some(cfg),
+                    mirror: Some(&mut self.mirror),
+                    session: Some(&mut self.session),
+                    sims: (sims > 0).then_some(sims),
+                };
+                if let Ok(offer_adv) = advisor.advise(&deck_offer, "card_reward", ctx, &mut log) {
+                    return Some(offer_adv);
+                }
+            }
+        }
+        // Direction-aware heuristic (Exhaust/Discard/Replace -> worst card; Copy/Retain/Retrieve/Put-on-top -> best card).
+        if let Some(mut ranked) = sts2_advisor::hand_select::rank(&select_state) {
+            ranked["brain"] = serde_json::json!("heuristic");
+            return Some(ranked);
+        }
+        None
     }
 
     fn try_combat_mcts(&mut self, state: &Value, cfg: &RecommendConfig) -> Option<Value> {

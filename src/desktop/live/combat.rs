@@ -114,14 +114,18 @@ pub(super) fn show_combat(
     let target_id = advice.and_then(Advice::combat_target);
     if let Some(plan) = advice.and_then(|a| a.combat_plan.as_ref()) {
         if plan.is_local_lethal && !plan.steps.is_empty() {
-            let steps_str: Vec<_> = plan.steps.iter().map(|s| s.label.as_str()).collect();
+            let next_label = plan
+                .steps
+                .get(plan.next)
+                .or_else(|| plan.steps.first())
+                .map(|s| s.label.as_str())
+                .unwrap_or("");
             ui.horizontal_wrapped(|ui| {
                 icons::show(ui, UiIcon::LethalEmblem, 18.0);
                 ui.label(
                     RichText::new(format!(
-                        "{} · {}",
-                        tr(en, "RL 킬각 경로", "RL Lethal Line"),
-                        steps_str.join(" → ")
+                        "{} · {next_label}",
+                        tr(en, "RL 킬각", "RL Lethal"),
                     ))
                     .font(bold_font(13.5))
                     .color(GOLD),
@@ -217,8 +221,16 @@ pub(super) fn show_combat(
             );
             ui.add_space(6.0);
         } else {
-            for (i, line) in plan.lines().into_iter().enumerate() {
-                ui.label(RichText::new(line).color(if i == plan.next { GOLD } else { MUTED }));
+            if plan.steps.len() == 1 {
+                ui.label(
+                    RichText::new(format!("▶ {}", plan.steps[0].label))
+                        .font(bold_font(14.5))
+                        .color(GOLD),
+                );
+            } else {
+                for (i, line) in plan.lines().into_iter().enumerate() {
+                    ui.label(RichText::new(line).color(if i == plan.next { GOLD } else { MUTED }));
+                }
             }
             if let Some(a) = advice {
                 ui_bar_note(ui, GOLD_DIM, &a.detail, INK);

@@ -114,9 +114,9 @@ internal sealed class HudRevision {
             return;
         }
         var nonCombat = new HashCode();
-        foreach (var key in new[] { "screen", "screenId", "subscreen", "prompt", "description", "eventId", "inCombat", "run", "combatTurn", "options", "enemies", "allies", "map" })
+        foreach (var key in new[] { "screen", "screenId", "subscreen", "prompt", "promptKey", "description", "eventId", "inCombat", "selectedCount", "pendingEnchantment", "run", "combatTurn", "options", "enemies", "allies", "map" })
             Add(ref nonCombat, frame.GetValueOrDefault(key));
-        if (frame.GetValueOrDefault("screen") is "selection" or "upgrade" or "reward" or "shop")
+        if (frame.GetValueOrDefault("screen") is "selection" or "upgrade" or "reward" or "shop" or "relic" or "treasure" or "potion_swap")
             foreach (var option in RunHud.Rows(frame,"options")) {
                 var bound = HudBindings.Bound(option);
                 nonCombat.Add(bound != null && Godot.GodotObject.IsInstanceValid(bound) ? bound.GetInstanceId() : 0UL);

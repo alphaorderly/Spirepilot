@@ -300,6 +300,16 @@ impl Desktop {
                                 Err(e) => self.coach.status = e,
                             }
                         }
+                        hud::HudAction::SetCombatRlEnabled(enabled) => {
+                            match self.coach.set_combat_rl_enabled(enabled) {
+                                Ok(()) => {
+                                    self.prefs.draft.combat_rl_enabled =
+                                        self.coach.settings.combat_rl_enabled;
+                                    self.prefs.draft.rl_enabled = self.coach.settings.rl_enabled;
+                                }
+                                Err(e) => self.coach.status = e,
+                            }
+                        }
                     }
                 }
             }
@@ -553,47 +563,83 @@ impl Desktop {
                 | "rest"
                 | "upgrade"
                 | "selection"
+                | "relic"
+                | "treasure"
+                | "potion_swap"
         ) && state["options"]
             .as_array()
             .is_some_and(|o| !o.is_empty());
 
         if is_decision {
+            let is_combat = screen == "combat";
             let rl_enabled = self.coach.settings.rl_enabled;
+            let rl_active = self.coach.settings.rl_active_for(is_combat);
             let rl_summary = self.coach.advice.as_ref().and_then(|a| a.rl.as_ref()).map(|r| {
                 (r.coverage.is_supported(), r.win_rate, r.latency_ms)
             });
             let rl_supported = rl_summary.is_some_and(|(ok, _, _)| ok);
             ui.horizontal_wrapped(|ui| {
-                let toggle_label = if rl_enabled {
-                    tr(en, "AI 추천 켬", "AI Recs On")
+                if is_combat {
+                    let toggle_label = if rl_active {
+                        tr(en, "전투 AI 켬", "Combat AI On")
+                    } else {
+                        tr(en, "전투 AI 끔", "Combat AI Off")
+                    };
+                    if style_kit::ui_tab_button(ui, toggle_label, rl_active)
+                        .on_hover_text(tr(
+                            en,
+                            "클릭해서 전투 AI 추천만 켜기/끄기 (보상·상점·지도 추천 유지)",
+                            "Click to toggle combat AI recommendations only (keeps non-combat recs on)",
+                        ))
+                        .clicked()
+                    {
+                        let next = !rl_active;
+                        match self.coach.set_combat_rl_enabled(next) {
+                            Ok(()) => {
+                                self.prefs.draft.combat_rl_enabled =
+                                    self.coach.settings.combat_rl_enabled;
+                                self.prefs.draft.rl_enabled = self.coach.settings.rl_enabled;
+                            }
+                            Err(e) => self.coach.status = e,
+                        }
+                    }
                 } else {
-                    tr(en, "AI 추천 끔", "AI Recs Off")
-                };
-                if style_kit::ui_tab_button(ui, toggle_label, rl_enabled)
-                    .on_hover_text(tr(
-                        en,
-                        "클릭해서 로컬 RL 추천 켜기/끄기",
-                        "Click to toggle AI recommendations on/off",
-                    ))
-                    .clicked()
-                {
-                    let next = !rl_enabled;
-                    match self.coach.set_rl_enabled(next) {
-                        Ok(()) => self.prefs.draft.rl_enabled = next,
-                        Err(e) => self.coach.status = e,
+                    let toggle_label = if rl_enabled {
+                        tr(en, "AI 추천 켬", "AI Recs On")
+                    } else {
+                        tr(en, "AI 추천 끔", "AI Recs Off")
+                    };
+                    if style_kit::ui_tab_button(ui, toggle_label, rl_enabled)
+                        .on_hover_text(tr(
+                            en,
+                            "클릭해서 로컬 RL 추천 켜기/끄기",
+                            "Click to toggle AI recommendations on/off",
+                        ))
+                        .clicked()
+                    {
+                        let next = !rl_enabled;
+                        match self.coach.set_rl_enabled(next) {
+                            Ok(()) => self.prefs.draft.rl_enabled = next,
+                            Err(e) => self.coach.status = e,
+                        }
                     }
                 }
-                if !rl_enabled {
+                if !rl_active {
                     ui.label(RichText::new("|").color(DIM));
-                    ui.label(
-                        RichText::new(tr(
+                    let off_msg = if is_combat && rl_enabled {
+                        tr(
+                            en,
+                            "전투 AI 추천이 꺼져 있습니다 (비전투 추천은 유지).",
+                            "Combat AI recommendations are off (non-combat stays on).",
+                        )
+                    } else {
+                        tr(
                             en,
                             "AI 추천이 꺼져 있습니다.",
                             "AI recommendations are turned off.",
-                        ))
-                        .size(12.5)
-                        .color(MUTED),
-                    );
+                        )
+                    };
+                    ui.label(RichText::new(off_msg).size(12.5).color(MUTED));
                     return;
                 }
                 ui.label(RichText::new("|").color(DIM));

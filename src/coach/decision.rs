@@ -51,6 +51,9 @@ pub fn screen_name(key: &str, en: bool) -> &str {
         "ancient" => tr(en, "고대인", "Ancient"),
         "upgrade" => tr(en, "카드 강화", "Card upgrade"),
         "selection" => tr(en, "카드 선택", "Card selection"),
+        "relic" => tr(en, "유물 선택", "Relic choice"),
+        "treasure" => tr(en, "보물상자", "Treasure"),
+        "potion_swap" => tr(en, "포션 교체", "Potion swap"),
         "idle" | "" => tr(en, "대기", "Idle"),
         other => other,
     }
@@ -281,6 +284,7 @@ const ITEM_FIELDS: &[&str] = &[
     "isRemovable",
     "displayAmount",
     "slot",
+    "triggered",
 ];
 pub fn semantic(frame: &Value) -> Value {
     let mut out = only(
@@ -299,10 +303,24 @@ pub fn semantic(frame: &Value) -> Value {
             "screenId",
             "subscreen",
             "prompt",
+            "promptKey",
+            "minSelect",
+            "maxSelect",
+            "cancelable",
+            "selectedCount",
+            "pendingEnchantment",
+            "selectionSource",
+            "sourceModel",
+            "sourceKind",
+            "sourceTargetIndex",
+            "sourceUpgraded",
             "runStartTime",
             "playerId",
         ],
     );
+    if frame["rewardPotion"].is_object() {
+        out["rewardPotion"] = only(&frame["rewardPotion"], ITEM_FIELDS);
+    }
     if frame["hudProtocol"] == 2 {
         out["hudRevision"] = frame["hudRevision"].clone();
     }
@@ -323,8 +341,6 @@ pub fn semantic(frame: &Value) -> Value {
             "playerCount",
             "players",
             "drawCount",
-            "discardPile",
-            "exhaustPile",
             "stars",
             "endTurnBlock",
             "orbCapacity",
@@ -340,6 +356,7 @@ pub fn semantic(frame: &Value) -> Value {
             "enemyVulnerableMultiplier",
             "potionCapacity",
             "ascension",
+            "seed",
             "runStartTime",
             "startTime",
             "boss",
@@ -357,12 +374,34 @@ pub fn semantic(frame: &Value) -> Value {
             "encounterId",
             "maxEnergy",
             "playerId",
+            "cardsPlayedThisTurn",
+            "cardsExhaustedThisTurn",
+            "cardsExhaustedThisCombat",
+            "discardsThisTurn",
+            "cardsDrawnThisCombat",
+            "unblockedHitsThisCombat",
+            "cardBlockGainsThisTurn",
+            "cardsGeneratedThisCombat",
+            "cardPlaysFinishedThisCombat",
+            "extraTurnsTakenThisCombat",
         ],
     );
     if r["osty"].is_object() {
         run["osty"] = only(&r["osty"], ITEM_FIELDS);
     }
-    for f in ["deck", "relics", "potions", "hand", "powers", "drawPile", "orbs", "pets"] {
+    for f in [
+        "deck",
+        "relics",
+        "potions",
+        "hand",
+        "powers",
+        "drawPile",
+        "discardPile",
+        "exhaustPile",
+        "playPile",
+        "orbs",
+        "pets",
+    ] {
         if let Some(a) = r[f].as_array() {
             run[f] = a
                 .iter()
@@ -383,10 +422,10 @@ pub fn semantic(frame: &Value) -> Value {
             .map(|i| only(i, ITEM_FIELDS))
             .collect();
     }
+    if frame["dominion"].is_object() {
+        out["dominion"] = only(&frame["dominion"], &["id", "name", "description"]);
+    }
     if s(frame, "screen") == "combat" {
-        if frame["dominion"].is_object() {
-            out["dominion"] = only(&frame["dominion"], &["id", "name", "description"]);
-        }
         if let Some(mods) = frame["combatModifiers"].as_array() {
             if !mods.is_empty() {
                 out["combatModifiers"] = mods

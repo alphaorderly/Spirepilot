@@ -19,11 +19,12 @@ internal sealed partial class RunHud {
     private RunHudView? view;
     private CombatDockView? combatView;
     private HudReply? activeReply;
-    private string screen = "", session = "";
+    private string screen = "", subscreen = "", session = "";
     private string? opened, requestClient, routeKey, hoveredMapRouteKey, lastDesktopRoute;
     private long requestRevision, requestNumber;
     private string requestAction = "explain";
     private bool rlEnabled = true, requestRlEnabled = true;
+    private bool combatRlEnabled = true, requestCombatRlEnabled = true;
     private bool explainWaiting;
     private bool hidden, enabled, lastExternalHide, useAlternative, combatKo;
     private int previewPartyCount;
@@ -49,7 +50,7 @@ internal sealed partial class RunHud {
         if (owner != host || screen != next || !alive) {
             Close();
             owner = host; screen = next; session = gameSession;
-            if (nextCombat) combatView = new CombatDockView(host, OnExplainToggle, () => Toggle(Guide), () => opened = null, ToggleAlternative, OnRlToggle);
+            if (nextCombat) combatView = new CombatDockView(host, OnExplainToggle, () => Toggle(Guide), () => opened = null, ToggleAlternative, OnCombatRlToggle);
             else {
                 view = new RunHudView(host, OnRlToggle, OnExplainToggle, () => Toggle(Guide), () => opened = null, CycleRoute);
                 var created = view;
@@ -101,6 +102,7 @@ internal sealed partial class RunHud {
                 ["action"] = requestAction
             };
             if (requestAction == "setRlEnabled") req["enabled"] = requestRlEnabled;
+            else if (requestAction == "setCombatRlEnabled") req["enabled"] = requestCombatRlEnabled;
             frame["hudRequest"] = req;
         }
         bool fresh = reply?.Matches(session, revision.Value, screen, prefs, request) == true;
@@ -133,6 +135,7 @@ internal sealed partial class RunHud {
         }
         hider.Restore();
         var hud = view!;
+        subscreen = Str(frame, "subscreen");
         hud.Root.Visible = enabled && !hidden;
         if (!hud.Root.Visible) { hud.HoverPreview.Hide(); hud.InfoTooltip.Hide(); hud.DeckInspector.Close(); return true; }
         Render(frame, prefs, advice, request.HasValue && !fresh);
@@ -141,6 +144,7 @@ internal sealed partial class RunHud {
 
     private void Render(Fields frame, HudReply? prefs, HudReply? advice, bool requesting) {
         var hud = view!;
+        subscreen = Str(frame, "subscreen");
         bool ko = prefs?.Language is string lang ? lang == "ko" : Str(frame,"language") is "ko" or "kor";
         combatKo = ko;
         string L(string k,string e) => ko ? k : e;
@@ -165,16 +169,24 @@ internal sealed partial class RunHud {
             "event" => L("이벤트","Event"),
             "ancient" => L("고대인","Ancient"), "rest" => L("휴식","Rest site"),
             "upgrade" => L("카드 강화","Upgrade"),
+            "relic" => L("유물 선택","Relic choice"),
+            "treasure" => L("보물상자","Treasure"),
+            "potion_swap" => L("포션 교체","Potion swap"),
             _ => Str(frame, "subscreen") switch {
                 "NDeckTransformSelectScreen" => L("카드 변환", "Transform a card"),
                 "NDeckEnchantSelectScreen" => L("카드 부여", "Enchant a card"),
                 "NCombatPileCardSelectScreen" => L("전투 카드 선택", "Combat card selection"),
+                "NPlayerHand" => L("손패 카드 선택", "Hand card selection"),
                 _ => L("카드 선택", "Card selection")
             }
         };
         var data = advice?.Presentation;
         var status = advice?.Status;
-        rlEnabled = advice?.RlEnabled ?? prefs?.RlEnabled ?? rlEnabled;
+        bool pendingRlToggle = requesting && requestAction is "setRlEnabled" or "setCombatRlEnabled";
+        if (!pendingRlToggle) {
+            rlEnabled = advice?.RlEnabled ?? prefs?.RlEnabled ?? rlEnabled;
+            combatRlEnabled = advice?.CombatRlEnabled ?? prefs?.CombatRlEnabled ?? combatRlEnabled;
+        }
         bool recsOff = !rlEnabled || status == "off";
         var choice = recsOff ? null : advice?.Choice;
         var explanation = recsOff ? null : data?.Explanation;
@@ -438,18 +450,9 @@ internal sealed partial class RunHud {
                         detailRows.Add(name + "\n" + HudStyle.GameText(bText));
                     continue;
                 }
-                var steps = data?.Plan?.Steps;
-                int nextIdx = data?.Plan?.Next ?? 0;
-                if (useAlternative && data?.Plan?.Alternative is { Steps.Length: > 0 } alt) {
-                    steps = alt.Steps;
-                    nextIdx = 0;
-                }
                 if (picked && Available(option)) {
-                    string stepLabel = steps is { Length: > 1 } ? (nextIdx + 1).ToString() : "1";
-                    marks.Add(new(node, stepLabel, true, Note: markKind));
-                } else if (!isEndTurn && steps is { Length: > 1 }) {
-                    int upcoming = Array.FindIndex(steps, Math.Min(nextIdx + 1, steps.Length), s => s.Key == key);
-                    if (upcoming >= 0) marks.Add(new(node, (upcoming + 1).ToString(), false, Note: markKind));
+                    string actionLabel = isEndTurn ? "✓" : L("추천", "PLAY");
+                    marks.Add(new(node, actionLabel, true, Note: markKind));
                 }
                 if (opened == Guide && Str(option,"description") is { Length: > 0 } text)
                     detailRows.Add(name + "\n" + HudStyle.GameText(text));
@@ -458,10 +461,12 @@ internal sealed partial class RunHud {
             var ins = data?.Options.FirstOrDefault(i => i.Key == key);
             var caption = ins?.Badge ?? "";
             var condition = ins?.Condition;
-            bool skip = screen == "reward" && (Str(option,"kind") == "skip" || Str(option,"id").Equals("SKIP",StringComparison.OrdinalIgnoreCase));
+            bool skip = (screen is "reward" or "selection" or "upgrade" or "potion_swap")
+                && (Str(option,"kind") == "skip" || Str(option,"id").Equals("SKIP",StringComparison.OrdinalIgnoreCase));
             bool inBundle = screen == "shop" && data?.Purchases.Any(p => !p.Alternative && p.Keys.Contains(key)) == true;
-            // On large deck grids (upgrade/selection), only badge the picked card so 20+ cards do not flood the overlay.
-            bool deckGrid = screen is "upgrade" or "selection" && options.Length > 6;
+            // On large deck grids or in-place hand selection, only badge the picked card so cards stay uncluttered.
+            bool deckGrid = (screen is "upgrade" or "selection" && options.Length > 6)
+                || (screen == "selection" && subscreen == "NPlayerHand");
             bool mapHoverAnchor = screen == "map" && Available(option) && node != null;
             if (Available(option) && (!deckGrid || picked || !string.IsNullOrEmpty(condition))
                 && (picked || inBundle || caption.Length > 0 || mapHoverAnchor)) {
@@ -602,6 +607,9 @@ internal sealed partial class RunHud {
         var active = ActiveScreenContext.Instance.GetCurrentScreen();
         if (ReferenceEquals(active,owner)) return true;
         if (screen == "shop" && active is NMerchantRoom shop && GodotObject.IsInstanceValid(shop) && shop.IsAncestorOf(owner)) return true;
+        if (screen == "selection" && NCombatRoom.Instance is { } combatRoom && GodotObject.IsInstanceValid(combatRoom)
+            && ActiveScreenContext.Instance.IsCurrent(combatRoom)
+            && (ReferenceEquals(owner, combatRoom.Ui) || combatRoom.IsAncestorOf(owner))) return true;
         return active == null && ReferenceEquals(NOverlayStack.Instance?.Peek(),owner);
     }
     private void CycleRoute() {
@@ -690,8 +698,17 @@ internal sealed partial class RunHud {
         requestRlEnabled = next;
         SendHudAction("setRlEnabled");
     }
+    private void OnCombatRlToggle() {
+        bool active = rlEnabled && combatRlEnabled;
+        bool next = !active;
+        combatRlEnabled = next;
+        if (next) rlEnabled = true;
+        requestCombatRlEnabled = next;
+        SendHudAction("setCombatRlEnabled");
+    }
     private void OnExplainToggle() {
-        if (!rlEnabled) return;
+        bool active = screen == "combat" ? (rlEnabled && combatRlEnabled) : rlEnabled;
+        if (!active) return;
         if (explainWaiting) {
             SendHudAction("cancel");
             return;

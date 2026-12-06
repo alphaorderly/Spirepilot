@@ -326,6 +326,8 @@ pub struct Settings {
     pub font_size: f32,
     /// Enable local `spire-mentor` RL recommendations across all screens.
     pub rl_enabled: bool,
+    /// Enable local RL recommendations during combat (independent of non-combat screens).
+    pub combat_rl_enabled: bool,
     /// Search depth for local RL combat evaluation.
     pub rl_search_mode: RlSearchMode,
     /// Automatically check and download updated `.e2ew` RL weights in the background.
@@ -351,6 +353,7 @@ impl Default for Settings {
             position: "bottom-left".into(),
             font_size: 14.,
             rl_enabled: true,
+            combat_rl_enabled: true,
             rl_search_mode: RlSearchMode::Balanced,
             rl_auto_update_weights: true,
             ai_enabled: false,
@@ -363,6 +366,11 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    /// Whether RL recommendations should run for the given screen kind.
+    pub fn rl_active_for(&self, is_combat: bool) -> bool {
+        self.rl_enabled && (!is_combat || self.combat_rl_enabled)
+    }
+
     /// Deserialize saved settings JSON, migrating legacy `analysis_profile` / `live_profile`
     /// into the single `ai_profile` field seamlessly.
     pub fn from_saved_value(v: Value) -> Result<Self, String> {

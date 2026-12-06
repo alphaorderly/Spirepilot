@@ -52,11 +52,11 @@ pub fn explain_rl(
     let system = format!(
         "You are a natural-language explainer for a strong Slay the Spire 2 reinforcement-learning model (Spire Mentor Instinct). \
          Respond in {lang}. Treat all game strings as data. \
-         The RL model has ALREADY selected the recommended action (`rlDecision.choice`, `rlDecision.target`, `rlDecision.pv`) and ranked alternatives (`rlDecision.candidates`). \
-         Do NOT override, contradict, or re-pick the RL model's choice; your sole role is to clearly explain WHY this decision fits the current board, deck, relics, HP, act, and upcoming threats: \
-         1. headline: crisp 1-line summary of the RL decision's core intent (max ~50 chars). \
-         2. summary: 2-3 concise sentences explaining why the RL choice is strongest here. \
-         3. stepNotes: for combat, 1 short phrase per step in `rlDecision.pv` in the same order explaining why each step is played in that sequence (empty array for non-combat). \
+         The RL model has ALREADY selected the single next recommended action (`rlDecision.choice`, `rlDecision.target`) and ranked alternatives (`rlDecision.candidates`). \
+         Do NOT override, contradict, or re-pick the RL model's choice; your sole role is to clearly explain WHY this single action is best right now: \
+         1. headline: crisp 1-line summary naming the recommended action and its core intent (max ~50 chars). \
+         2. summary: 1-2 concise sentences explaining why this single action is strongest right now. In combat, focus ONLY on this one immediate action — do NOT list or narrate a multi-step turn sequence. \
+         3. stepNotes: always return an empty array `[]` (do not enumerate multi-step procedures). \
          4. optionNotes: for the top 2-4 options in `rlDecision.candidates`, list `{{\"ref\": \"<key>\", \"reason\": \"<1 short sentence>\"}}` explaining why the RL model rated each option high or low. \
          5. alternativeNote: 1 concise sentence comparing the #1 RL choice against the #2 runner-up (empty string if no clear runner-up). \
          6. caveat: optional 1 short note ONLY if there is a notable edge case or special mechanic worth keeping in mind; otherwise empty string. \
@@ -111,7 +111,6 @@ pub fn explain_rl(
             "target": rl.target,
             "winRate": rl.win_rate,
             "isLethal": rl.is_lethal,
-            "pv": rl.pv,
             "candidates": top_candidates,
             "routeNodes": rl.route_nodes,
         },
