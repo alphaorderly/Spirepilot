@@ -858,7 +858,7 @@ impl eframe::App for Desktop {
                         "bridge": self.live.status, "koreanFont": korean_font,
                         "screen": self.live.frame.as_ref().map(|v| &v["screen"]),
                         "renderedOptions": self.rendered_reward_options,
-                        "recommendation": self.coach.advice.as_ref().map(|a| &a.detail)});
+                        "recommendation": self.coach.advice.as_ref().and_then(|a| a.explanation.as_ref()).map(|e| &e.summary)});
                     if let Err(e) = std::fs::write(path, report.to_string()) {
                         eprintln!("Smoke report: {e}");
                     }
