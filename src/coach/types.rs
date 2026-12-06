@@ -1,6 +1,7 @@
 use super::card_tier;
 use super::combat;
 use super::decision::tr;
+use crate::rl::RlRecommendation;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -34,6 +35,7 @@ pub struct Route {
     #[serde(default)]
     pub stats: RouteStats,
 }
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OptionInsight {
     pub key: String,
@@ -41,6 +43,12 @@ pub struct OptionInsight {
     pub name: String,
     #[serde(default)]
     pub rank: Option<usize>,
+    /// RL model policy probability / visit share (0.0..=100.0%).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rl_prob: Option<f64>,
+    /// RL model win-rate delta vs best option (percentage points), when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rl_delta_wr: Option<f64>,
     #[serde(default)]
     pub win_rate: Option<f64>,
     #[serde(default)]
@@ -86,6 +94,7 @@ pub struct OptionInsight {
     #[serde(default)]
     pub target_id: Option<String>,
 }
+
 impl OptionInsight {
     pub fn tier_label(&self, en: bool) -> Option<String> {
         if self.card_tiers.is_empty() {
@@ -113,8 +122,6 @@ impl OptionInsight {
         )
     }
 
-    /// Short grade-only label for in-game badges (e.g. `D` instead of `티어 D`).
-    /// Keeps the first graded entry per card ID so in-game pill coloring stays unambiguous.
     pub fn badge_tier(&self) -> Option<String> {
         if self.card_tiers.is_empty() {
             return self.tier.clone();
@@ -137,6 +144,7 @@ impl OptionInsight {
         (!labels.is_empty()).then(|| labels.join(" / "))
     }
 }
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CodexMeta {
     pub source: String,
@@ -158,10 +166,10 @@ pub struct CodexMeta {
     pub deck_suggestions: Vec<String>,
     #[serde(default)]
     pub encounter_risks: Vec<String>,
-    /// Statistical notes for the screen as a whole, such as potion discard candidates.
     #[serde(default)]
     pub notes: Vec<String>,
 }
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Purchase {
     pub alternative: bool,
@@ -169,6 +177,26 @@ pub struct Purchase {
     pub cost: i64,
     pub remaining: i64,
 }
+
+/// Natural-language explanation generated on demand by the manually invoked AI model,
+/// strictly explaining the RL model's chosen decision without overriding it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiExplanation {
+    pub headline: String,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub step_notes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub option_notes: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub alternative_note: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub caveat: String,
+    pub model: String,
+    pub rl_fingerprint: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Advice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -186,24 +214,33 @@ pub struct Advice {
     pub insights: Vec<OptionInsight>,
     #[serde(default)]
     pub meta: Option<CodexMeta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rl: Option<RlRecommendation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explanation: Option<AiExplanation>,
 }
+
 impl Advice {
     pub fn recommended_route(&self) -> Option<&Route> {
         let choice = self.choice.as_deref()?;
         self.routes.iter().find(|route| route.option_key == choice)
     }
 
-    /// Where the recommended play is aimed. It always comes from the entry for the chosen card itself, so a
-    /// card that picks no creature (Defend, AoE, self buffs) has no target. The briefing's strategic focus
-    /// enemy is a separate value: see [`Advice::combat_focus`].
     pub fn combat_target(&self) -> Option<&str> {
+        if let Some(rl) = &self.rl {
+            if rl.choice.as_deref() == self.choice.as_deref() {
+                if let Some(t) = rl.target.as_deref().filter(|t| !t.is_empty()) {
+                    return Some(t);
+                }
+            }
+        }
         let choice = self.choice.as_deref()?;
         let non_empty = |t: &'_ str| !t.is_empty();
         if let Some(plan) = &self.combat_plan {
             if let Some(b) = &plan.briefing {
-                let opening = (!b.opening_stale)
-                    .then(|| b.opening_steps.get(b.opening_next))
-                    .flatten()
+                let opening = b
+                    .opening_steps
+                    .get(b.opening_next)
                     .filter(|step| step.key == choice);
                 return match opening {
                     Some(step) => Some(step.target.as_str()).filter(|t| non_empty(t)),
@@ -222,10 +259,13 @@ impl Advice {
                 .map(|step| step.target.as_str())
                 .filter(|t| non_empty(t));
         }
-        self.insights.iter().find(|i| i.key == choice)?.target_id.as_deref()
+        self.insights
+            .iter()
+            .find(|i| i.key == choice)?
+            .target_id
+            .as_deref()
     }
 
-    /// The enemy the briefing wants focused this turn, independent of which card is recommended.
     pub fn combat_focus(&self) -> Option<&str> {
         self.combat_plan
             .as_ref()?
@@ -234,6 +274,7 @@ impl Advice {
             .map(|b| b.priority_target.as_str())
             .filter(|t| !t.is_empty())
     }
+
     pub fn option_reason(&self, key: &str, name: &str) -> &str {
         let insight = self.insights.iter().find(|i| i.key == key);
         if !self.insights.is_empty() && insight.is_none() {
@@ -246,12 +287,14 @@ impl Advice {
         }
     }
 }
+
 #[derive(Debug, PartialEq)]
 pub enum LiveState {
+    /// Default idle state (RL advice shows automatically; AI explanation is manual on demand).
     Idle,
-    NeedsSetup,
-    CombatReady,
+    /// Manual AI explanation (or unsupported fallback) request is in flight.
     Waiting,
+    /// Manual AI explanation request failed (RL advice remains intact).
     Failed(String),
 }
 

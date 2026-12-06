@@ -14,6 +14,16 @@ internal sealed class HudChannel {
         private long length = -1;
         private HudReply? value;
         public HudReply? Value => Volatile.Read(ref value);
+        public void Accept(HudReply data) {
+            if (data.Protocol != 2) return;
+            data.Normalize();
+            data.Written = DateTime.UtcNow;
+            Volatile.Write(ref value, data);
+        }
+        public void Touch() {
+            if (Volatile.Read(ref value) is { } current)
+                current.Written = DateTime.UtcNow;
+        }
         public void Read(string path, long limit) {
             try {
                 var info = new FileInfo(path);
@@ -46,6 +56,19 @@ internal sealed class HudChannel {
     private readonly Slot settings = new(), reply = new();
     public HudReply? Settings => settings.Value;
     public HudReply? Reply => reply.Value;
+    public void AcceptPush(string kind, JsonElement data) {
+        if (kind == "ping") {
+            settings.Touch();
+            reply.Touch();
+            return;
+        }
+        try {
+            var parsed = data.Deserialize<HudReply>(json);
+            if (parsed == null) return;
+            if (kind == "settings") settings.Accept(parsed);
+            else if (kind == "hud") reply.Accept(parsed);
+        } catch (JsonException) { }
+    }
     public void Poll(string directory) {
         settings.Read(Path.Combine(directory, "hud-settings-v2.json"), 8192);
         reply.Read(Path.Combine(directory, "hud-v2.json"), 1024 * 1024);

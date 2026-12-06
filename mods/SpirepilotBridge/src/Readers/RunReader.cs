@@ -53,7 +53,11 @@ internal static class RunReader {
             ["potionCapacity"] = player.PotionSlots.Count, ["ascension"] = state.AscensionLevel,
             ["seed"] = state.Rng.StringSeed, ["powers"] = Powers(creature), ["turn"] = combat?.TurnNumber ?? 0,
             ["deck"] = player.Deck.Cards.Select(c => DeckCard(c, atRest)).ToArray(),
-            ["relics"] = player.Relics.Select(Relic).ToArray(), ["potions"] = player.Potions.Select(Potion).ToArray() };
+            ["relics"] = player.Relics.Select(Relic).ToArray(),
+            ["potions"] = player.PotionSlots
+                .Select((p, idx) => p == null ? null : Potion(p, idx))
+                .Where(p => p != null)
+                .ToArray() };
         if (StartTime?.GetValue(RunManager.Instance) is long started) run["startTime"] = started;
         var saves = SaveManager.Instance;
         if (saves != null && saves.IsProfileInitialized) {
@@ -107,6 +111,7 @@ internal static class RunReader {
                 ["amount"] = p is HardenedShellPower ? p.DisplayAmount : p.Amount
             };
             if (p is HardenedShellPower) row["cap"] = p.Amount;
+            if (p.DisplayAmount != p.Amount) row["displayAmount"] = p.DisplayAmount;
             if (p is SkittishPower sk && sk.HasGainedBlockThisTurn) row["triggered"] = true;
             string desc = PowerDescription(p);
             if (desc.Length > 0) row["description"] = desc;
@@ -189,6 +194,10 @@ internal static class RunReader {
             ["upgrade"] = card.CurrentUpgradeLevel, ["upgradeable"] = card.IsUpgradable, ["enabled"] = true,
             ["cost"] = pile == PileType.Hand ? card.EnergyCost.GetWithModifiers(CostModifiers.All) : card.EnergyCost.Canonical,
             ["costX"] = card.EnergyCost.CostsX };
+        if (pile == PileType.Hand) {
+            try { row["baseCost"] = card.EnergyCost.GetWithModifiers(CostModifiers.Local); } catch (Exception) { }
+        }
+        try { row["isRemovable"] = card.IsRemovable; } catch (Exception) { }
         int starCost = pile == PileType.Hand ? card.GetStarCostWithModifiers() : card.CanonicalStarCost;
         if (starCost > 0) row["starCost"] = starCost;
         if (card.HasStarCostX) row["starCostX"] = true;
@@ -326,14 +335,19 @@ internal static class RunReader {
         return row;
     }
 
-    public static Fields Potion(PotionModel p) => new() {
-        ["id"] = p.Id.Entry,
-        ["modelId"] = p.Id.Entry,
-        ["kind"] = "potion",
-        ["name"] = Text(p.Title.GetFormattedText, p.Id.Entry),
-        ["description"] = Text(() => p.DynamicDescription.GetFormattedText()),
-        ["usage"] = p.Usage.ToString(),
-        ["target"] = p.TargetType.ToString(),
-        ["enabled"] = true
-    };
+    public static Fields Potion(PotionModel p) => Potion(p, null);
+    public static Fields Potion(PotionModel p, int? slot) {
+        var row = new Fields {
+            ["id"] = p.Id.Entry,
+            ["modelId"] = p.Id.Entry,
+            ["kind"] = "potion",
+            ["name"] = Text(p.Title.GetFormattedText, p.Id.Entry),
+            ["description"] = Text(() => p.DynamicDescription.GetFormattedText()),
+            ["usage"] = p.Usage.ToString(),
+            ["target"] = p.TargetType.ToString(),
+            ["enabled"] = true
+        };
+        if (slot.HasValue) row["slot"] = slot.Value;
+        return row;
+    }
 }

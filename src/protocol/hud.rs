@@ -1,4 +1,4 @@
-use crate::coach::{Advice, AutoMode, LiveState, Settings};
+use crate::coach::{Advice, LiveState, Settings};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -14,9 +14,9 @@ pub(crate) struct Client {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum HudAction {
-    Request { focus: Option<String>, force: bool },
+    Explain,
     Cancel,
-    SetCombatAutoMode(AutoMode),
+    SetRlEnabled(bool),
 }
 
 impl Client {
@@ -34,7 +34,7 @@ impl Client {
         json!({"protocol":2,"client":self.id,"language":settings.language,
             "overlay":settings.show_overlay,"guide":settings.show_guide,
             "position":settings.normalized_position(),"fontSize":settings.font_size.round() as u32,
-            "combatAutoMode": settings.combat_auto_mode.as_str()})
+            "rlEnabled":settings.rl_enabled,"aiEnabled":settings.ai_enabled})
     }
 
     pub fn poll_request(&mut self, frame: &Value) -> Option<HudAction> {
@@ -57,27 +57,17 @@ impl Client {
             return None;
         }
         self.last_request = Some((session.to_owned(), number));
-        if request["action"].as_str() == Some("cancel") {
-            return Some(HudAction::Cancel);
+        match request["action"].as_str() {
+            Some("cancel") => Some(HudAction::Cancel),
+            Some("setRlEnabled") => request["enabled"].as_bool().map(HudAction::SetRlEnabled),
+            Some("setAutoMode") => None,
+            _ => Some(HudAction::Explain),
         }
-        if request["action"].as_str() == Some("setAutoMode") {
-            return request["mode"]
-                .as_str()
-                .and_then(AutoMode::parse)
-                .map(HudAction::SetCombatAutoMode);
-        }
-        let focus = request["focus"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        let force = request["force"].as_bool().unwrap_or(false)
-            || request["action"].as_str() == Some("reanalyze");
-        Some(HudAction::Request { focus, force })
     }
 
     #[cfg(test)]
     pub fn requested(&mut self, frame: &Value) -> bool {
-        matches!(self.poll_request(frame), Some(HudAction::Request { .. }))
+        matches!(self.poll_request(frame), Some(HudAction::Explain))
     }
 
     #[cfg(test)]
@@ -89,10 +79,10 @@ impl Client {
         advice: Option<&Advice>,
         hidden: bool,
     ) -> Value {
-        self.reply_with_combat(frame, settings, live, advice, hidden, None, "balanced", false)
+        self.reply_with_context(frame, settings, live, advice, hidden, None, true)
     }
 
-    pub fn reply_with_combat(
+    pub fn reply_with_context(
         &self,
         frame: &Value,
         settings: &Settings,
@@ -100,53 +90,37 @@ impl Client {
         advice: Option<&Advice>,
         hidden: bool,
         selected_route: Option<&str>,
-        combat_focus: &str,
-        strategy_pending: bool,
+        ai_available: bool,
     ) -> Value {
         let is_combat = frame["screen"] == "combat";
-        let status = if is_combat && settings.combat_auto_mode == AutoMode::Off {
+        let has_advice = advice.is_some_and(|a| {
+            a.choice.is_some()
+                || a.combat_plan.is_some()
+                || !a.options.is_empty()
+                || a.explanation.is_some()
+        });
+        let status = if !settings.rl_enabled {
             "off"
         } else {
             match live {
-                // A statistics preview has no model judgement, so the scene keeps its own title.
-                LiveState::Idle
-                    if advice.is_some_and(|a| {
-                        a.choice.is_some() || a.combat_plan.is_some() || !a.options.is_empty()
-                    }) =>
-                {
-                    "advice"
-                }
+                LiveState::Idle if has_advice => "advice",
                 LiveState::Idle => "idle",
-                LiveState::CombatReady => "ready",
                 LiveState::Waiting => "waiting",
-                LiveState::NeedsSetup => "setup",
                 LiveState::Failed(_) => "failed",
             }
         };
         let combat_active = is_combat && frame["combatTurn"]["playerTurn"] != false;
-        let tactics = combat_active
-            .then(|| crate::coach::analyze_combat(frame, settings.language == "en"));
-        let combat_guard = tactics
-            .as_ref()
-            .filter(|_| frame["combatTurn"]["ready"] != false)
-            .and_then(|t| t.safety_warning.clone());
-        let combat_tactics = tactics.as_ref().map(|t| t.to_hud_json());
-        // A verified local kill line outranks the model's pick, so card and target highlights agree with it.
-        let lethal_first = tactics
-            .as_ref()
-            .and_then(|t| t.lethal_plan.as_ref())
-            .and_then(|plan| plan.steps.first());
-        // The play target belongs to the highlighted card; the briefing's focus enemy travels separately.
+        let combat_tactics = combat_active.then(|| crate::coach::summarize_combat(frame).to_hud_json());
         let focus_target = advice.and_then(Advice::combat_focus);
-        let (choice, target) = match lethal_first {
-            Some(step) => (
-                Some(step.key.as_str()),
-                (!step.target.is_empty()).then_some(step.target.as_str()),
-            ),
-            None => (
-                advice.and_then(|a| a.choice.as_deref()),
-                advice.and_then(Advice::combat_target),
-            ),
+        let choice = advice.and_then(|a| a.choice.as_deref());
+        let target = advice.and_then(Advice::combat_target);
+        let rl = advice.and_then(|a| a.rl.as_ref());
+        let rl_supported = rl.is_some_and(|r| r.coverage.is_supported());
+        let rl_win_rate = rl.and_then(|r| r.win_rate);
+        let has_explanation = advice.is_some_and(|a| a.explanation.is_some());
+        let error_message = match live {
+            LiveState::Failed(msg) => Some(msg.as_str()),
+            _ => None,
         };
         json!({
             "protocol": 2, "client": self.id, "session": frame["session"],
@@ -154,10 +128,12 @@ impl Client {
             "status": status, "hidden": hidden,
             "choice": choice, "target": target, "focusTarget": focus_target,
             "selectedRoute": (frame["screen"] == "map").then_some(selected_route).flatten(),
-            "combatAutoMode": settings.combat_auto_mode.as_str(),
-            "combatFocus": is_combat.then_some(combat_focus),
-            "strategyPending": is_combat && strategy_pending,
-            "combatGuard": combat_guard,
+            "aiAvailable": ai_available,
+            "rlEnabled": settings.rl_enabled,
+            "rlSupported": rl_supported,
+            "rlWinRate": rl_win_rate,
+            "hasExplanation": has_explanation,
+            "error": error_message,
             "combatTactics": combat_tactics,
             "combatState": frame["combatState"],
             "presentation": advice.map(|a| super::hud_presentation::presentation(frame, a, settings.language == "en"))
@@ -325,32 +301,54 @@ mod tests {
     }
 
     #[test]
-    fn combat_off_status_focus_strategy_pending_and_auto_mode_action_sync() {
+    fn manual_explain_and_cancel_actions_and_rl_metadata_sync() {
         let mut client = Client::new();
-        let mut settings = Settings::default();
-        settings.combat_auto_mode = AutoMode::Off;
+        let settings = Settings::default();
         let frame = json!({
-            "screen":"combat","session":"s","hudOwner":"mod","hudProtocol":2,"hudRevision":5,
-            "hudRequest":{"client":client.id,"number":1,"revision":5,"action":"setAutoMode","mode":"manual"}
+            "screen":"reward","session":"s","hudOwner":"mod","hudProtocol":2,"hudRevision":5,
+            "hudRequest":{"client":client.id,"number":1,"revision":5,"action":"explain"}
+        });
+        assert_eq!(client.poll_request(&frame), Some(HudAction::Explain));
+        let cancel_frame = json!({
+            "screen":"reward","session":"s","hudOwner":"mod","hudProtocol":2,"hudRevision":5,
+            "hudRequest":{"client":client.id,"number":2,"revision":5,"action":"cancel"}
+        });
+        assert_eq!(client.poll_request(&cancel_frame), Some(HudAction::Cancel));
+        let toggle_frame = json!({
+            "screen":"reward","session":"s","hudOwner":"mod","hudProtocol":2,"hudRevision":5,
+            "hudRequest":{"client":client.id,"number":3,"revision":5,"action":"setRlEnabled","enabled":false}
         });
         assert_eq!(
-            client.poll_request(&frame),
-            Some(HudAction::SetCombatAutoMode(AutoMode::Manual))
+            client.poll_request(&toggle_frame),
+            Some(HudAction::SetRlEnabled(false))
         );
-        let wire = client.reply_with_combat(
-            &frame,
-            &settings,
+        let mut off_settings = settings.clone();
+        off_settings.rl_enabled = false;
+        let off_wire = client.reply_with_context(
+            &toggle_frame,
+            &off_settings,
             &LiveState::Idle,
             None,
             false,
             None,
-            "coop",
             true,
         );
-        assert_eq!(wire["status"], "off");
-        assert_eq!(wire["combatAutoMode"], "off");
-        assert_eq!(wire["combatFocus"], "coop");
-        assert_eq!(wire["strategyPending"], true);
-        assert_eq!(client.display_settings(&settings)["combatAutoMode"], "off");
+        assert_eq!(off_wire["status"], "off");
+        assert_eq!(off_wire["rlEnabled"], false);
+        assert_eq!(client.display_settings(&off_settings)["rlEnabled"], false);
+        let wire = client.reply_with_context(
+            &frame,
+            &settings,
+            &LiveState::Waiting,
+            None,
+            false,
+            None,
+            true,
+        );
+        assert_eq!(wire["status"], "waiting");
+        assert_eq!(wire["aiAvailable"], true);
+        assert_eq!(wire["rlEnabled"], true);
+        assert_eq!(wire["rlSupported"], false);
+        assert_eq!(client.display_settings(&settings)["rlEnabled"], true);
     }
 }

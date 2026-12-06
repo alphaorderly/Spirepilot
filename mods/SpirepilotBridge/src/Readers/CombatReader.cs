@@ -71,6 +71,7 @@ internal static class CombatReader {
         var pcs = player.PlayerCombatState;
         var dealer = player.Creature;
         if (state == null || pcs == null || dealer == null) return;
+        run["round"] = state.RoundNumber;
         var presented = scene.Visible<NCreature>("NCreature").Where(n => n.Entity != null)
             .GroupBy(n => n.Entity).ToDictionary(g => g.Key, g => g.First());
         MonsterPatternReader.BeginCombatSample();

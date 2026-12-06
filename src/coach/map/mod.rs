@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 #[cfg(test)]
 pub(crate) use analysis::analyze;
-pub(crate) use analysis::{analyze_with_context, reachable_subgraph};
+pub(crate) use analysis::{analyze_with_context, compute_route_stats, reachable_subgraph};
 #[cfg(test)]
 pub(crate) use route::route;
 pub(crate) use route::{local_routes, resolve_route, slice_tracked_route};

@@ -120,9 +120,6 @@ internal sealed partial class CombatDockView : IDisposable {
     private readonly HBoxContainer allyStatusRow = new() { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false };
     private readonly TextureRect allyStatusIcon = HudIcons.MakeIcon(HudIcons.CheckMark, 14);
     private readonly Label allyStatusLabel = HudStyle.OutlinedLabel(true, 2);
-    private readonly HBoxContainer lethalRow = new() { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false };
-    private readonly TextureRect lethalIcon = HudIcons.MakeIcon(HudIcons.LethalEmblem, 16);
-    private readonly Label lethalBanner = HudStyle.OutlinedLabel(true, 2);
     private readonly HBoxContainer targetRow = new() { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false };
     private readonly TextureRect targetIcon = HudIcons.MakeIcon(HudIcons.FocusTarget, 15);
     private readonly Label targetBanner = HudStyle.OutlinedLabel(true, 2);
@@ -136,10 +133,6 @@ internal sealed partial class CombatDockView : IDisposable {
     private static readonly StyleBoxFlat AdviceCardActive = HudStyle.StsCard(new Color("#1d2b2ae8"), HudStyle.Gold, 10, 6, 7, 2);
     private static readonly StyleBoxFlat AdviceCardIdle = HudStyle.StsCard(HudStyle.StsTeal, HudStyle.StsBorder, 10, 6, 7, 2);
     private int appliedAdviceCardStyle = -1;
-    private readonly HBoxContainer strategyRow = new() { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false };
-    private readonly TextureRect strategyIcon = HudIcons.MakeIcon(HudIcons.AiStrategist, 15);
-    private readonly Label strategyLabel = HudStyle.OutlinedLabel(false, 2);
-    private readonly Button autoModeBtn = new() { FocusMode = Control.FocusModeEnum.None, MouseDefaultCursorShape = Control.CursorShape.PointingHand, Visible = false };
     private readonly HBoxContainer coopRow = new() { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false };
     private readonly TextureRect coopIcon = HudIcons.MakeIcon(HudIcons.CoopCrest, 15);
     private readonly Label coopBanner = HudStyle.OutlinedLabel(false, 2);
@@ -154,15 +147,17 @@ internal sealed partial class CombatDockView : IDisposable {
     private readonly TextureRect hoverWhatIfIcon = HudIcons.MakeIcon(HudIcons.ChevronRight, 13);
     private readonly Label hoverWhatIfBanner = HudStyle.OutlinedLabel(false, 2);
     private readonly Button altToggle = new() { Visible = false };
-    // Secondary notes (co-op advice, cards the simulation skipped) fold into one line so the card keeps its height.
+    // Secondary notes (co-op advice, caveats) fold into one line so the card keeps its height.
     private static bool savedExtrasOpen;
     private readonly Button extrasToggle = new() { Flat = true, FocusMode = Control.FocusModeEnum.None, Visible = false,
         Alignment = HorizontalAlignment.Left, MouseDefaultCursorShape = Control.CursorShape.PointingHand };
     private readonly VBoxContainer extrasBox = new() { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false };
     private readonly Label excludedLabel = HudStyle.OutlinedLabel(false, 2);
-    private readonly HBoxContainer focusRow = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
-    private readonly (string Code, Button Btn)[] focusButtons;
     private readonly HBoxContainer actionRow = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
+    private readonly Button rlToggleBtn = new() {
+        FocusMode = Control.FocusModeEnum.None,
+        MouseDefaultCursorShape = Control.CursorShape.PointingHand
+    };
     public readonly Button Guide = new();
     public readonly Button DetailsBtn = new();
 
@@ -237,8 +232,7 @@ internal sealed partial class CombatDockView : IDisposable {
         Action detailsClick,
         Action closeClick,
         Action altClick,
-        Action<string> focusClick,
-        Action autoModeClick) {
+        Action rlToggleClick) {
         Root.Theme = theme;
         owner.AddChild(Root);
         Marks = new HudMarks(Root);
@@ -305,14 +299,6 @@ internal sealed partial class CombatDockView : IDisposable {
         adviceHeader.AddChild(stepBadge);
         adviceCol.AddChild(adviceHeader);
 
-        strategyRow.AddThemeConstantOverride("separation", 5);
-        strategyRow.AddChild(strategyIcon);
-        strategyLabel.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-        strategyLabel.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-        strategyLabel.AddThemeColorOverride("font_color", HudStyle.Muted);
-        strategyRow.AddChild(strategyLabel);
-        adviceCol.AddChild(strategyRow);
-
         // Compact 1-row icon telemetry bar (Official Attack Intent + Official Block Shield + Min Taken)
         vitalsRow.AddThemeConstantOverride("h_separation", 10);
         vitalsRow.AddThemeConstantOverride("v_separation", 2);
@@ -333,14 +319,6 @@ internal sealed partial class CombatDockView : IDisposable {
         allyStatusLabel.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         allyStatusRow.AddChild(allyStatusLabel);
         adviceCol.AddChild(allyStatusRow);
-
-        lethalRow.AddThemeConstantOverride("separation", 5);
-        lethalRow.AddChild(lethalIcon);
-        lethalBanner.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-        lethalBanner.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-        lethalBanner.AddThemeColorOverride("font_color", HudStyle.Gold.Lightened(.18f));
-        lethalRow.AddChild(lethalBanner);
-        adviceCol.AddChild(lethalRow);
 
         targetRow.AddThemeConstantOverride("separation", 5);
         targetRow.AddChild(targetIcon);
@@ -417,39 +395,19 @@ internal sealed partial class CombatDockView : IDisposable {
         altToggle.Pressed += altClick;
         adviceCol.AddChild(altToggle);
 
-        // Intent focus selector chips (Balanced / Defensive / Aggressive / Co-op)
-        focusRow.AddThemeConstantOverride("separation", 4);
-        var focusDefs = new[] { "balanced", "defensive", "aggressive", "coop" };
-        focusButtons = new (string, Button)[focusDefs.Length];
-        for (int i = 0; i < focusDefs.Length; i++) {
-            string code = focusDefs[i];
-            var btn = new Button {
-                FocusMode = Control.FocusModeEnum.None,
-                SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
-                MouseDefaultCursorShape = Control.CursorShape.PointingHand
-            };
-            btn.AddThemeStyleboxOverride("normal", FocusNormal);
-            btn.AddThemeStyleboxOverride("hover", FocusHover);
-            btn.AddThemeStyleboxOverride("pressed", FocusActive);
-            btn.Pressed += () => focusClick(code);
-            focusRow.AddChild(btn);
-            focusButtons[i] = (code, btn);
-        }
-        adviceCol.AddChild(focusRow);
-
-        // Decoupled bottom action bar: [Auto/Manual] + [AI Action (Briefing / Re-analyze / Cancel)] + [ⓘ Details]
+        // Decoupled bottom action bar: [AI On/Off] + [AI Explain / Cancel] + [ⓘ Details]
         actionRow.AddThemeConstantOverride("separation", 5);
-        autoModeBtn.AddThemeStyleboxOverride("normal", FocusNormal);
-        autoModeBtn.AddThemeStyleboxOverride("hover", FocusHover);
-        autoModeBtn.AddThemeStyleboxOverride("pressed", FocusActive);
-        autoModeBtn.Pressed += autoModeClick;
+        rlToggleBtn.AddThemeStyleboxOverride("normal", FocusNormal);
+        rlToggleBtn.AddThemeStyleboxOverride("hover", FocusHover);
+        rlToggleBtn.AddThemeStyleboxOverride("pressed", FocusActive);
+        rlToggleBtn.Pressed += rlToggleClick;
         Guide.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         Guide.FocusMode = Control.FocusModeEnum.None;
         Guide.Pressed += primaryClick;
         DetailsBtn.FocusMode = Control.FocusModeEnum.None;
         DetailsBtn.CustomMinimumSize = new Vector2(64, 0);
         DetailsBtn.Pressed += detailsClick;
-        actionRow.AddChild(autoModeBtn);
+        actionRow.AddChild(rlToggleBtn);
         actionRow.AddChild(Guide);
         actionRow.AddChild(DetailsBtn);
         adviceCol.AddChild(actionRow);
@@ -508,15 +466,12 @@ internal sealed partial class CombatDockView : IDisposable {
         foreach (var type in new[] { "Button", "Label" }) theme.SetFontSize("font_size", type, desired + 1);
         adviceTitle.AddThemeFontSizeOverride("font_size", desired + 1);
         stepBadge.AddThemeFontSizeOverride("font_size", Math.Max(11, desired - 1));
-        strategyLabel.AddThemeFontSizeOverride("font_size", Math.Max(10, desired - 2));
-        autoModeBtn.AddThemeFontSizeOverride("font_size", Math.Max(10, desired - 2));
         incomingLabel.AddThemeFontSizeOverride("font_size", desired);
         blockLabel.AddThemeFontSizeOverride("font_size", desired);
         int sub = Math.Max(11, desired - 1);
         int micro = Math.Max(10, desired - 2);
         minTakenLabel.AddThemeFontSizeOverride("font_size", sub);
         allyStatusLabel.AddThemeFontSizeOverride("font_size", sub);
-        lethalBanner.AddThemeFontSizeOverride("font_size", sub);
         targetBanner.AddThemeFontSizeOverride("font_size", sub);
         outcomeBlockLabel.AddThemeFontSizeOverride("font_size", sub);
         outcomeTakenLabel.AddThemeFontSizeOverride("font_size", sub);
@@ -530,7 +485,7 @@ internal sealed partial class CombatDockView : IDisposable {
         hoverWhatIfBanner.AddThemeFontSizeOverride("font_size", sub);
         altToggle.AddThemeFontSizeOverride("font_size", sub);
         DetailsBtn.AddThemeFontSizeOverride("font_size", sub);
-        foreach (var (_, btn) in focusButtons) btn.AddThemeFontSizeOverride("font_size", micro);
+        rlToggleBtn.AddThemeFontSizeOverride("font_size", micro);
         drawerHeading.AddThemeFontSizeOverride("font_size", desired + 3);
         drawTracker.SetFontSize(desired);
         discardTracker.SetFontSize(desired);
@@ -624,24 +579,21 @@ internal sealed partial class CombatDockView : IDisposable {
         string hero, string badgeText, string note,
         HudBriefing? briefing, HudLiveTactics? tactics,
         HudStep[] steps, int nextIdx, HudCombatOutcome? outcome,
-        bool isLocalLethal, string? altButtonText, string? safetyWarning,
-        long incoming, bool hasAttacks, long block, string? choice, bool strategyPending, bool ko) {
+        bool isRlLethal, string? altButtonText, string? safetyWarning,
+        long incoming, bool hasAttacks, long block, string? choice, bool ko) {
         bool hasBriefing = briefing != null;
-        bool hasLiveLethal = tactics?.LethalFound == true || isLocalLethal;
-        int nextCardStyle = hasLiveLethal ? 2 : (hasBriefing || choice != null) ? 1 : 0;
+        int nextCardStyle = isRlLethal ? 2 : (hasBriefing || choice != null) ? 1 : 0;
         if (appliedAdviceCardStyle != nextCardStyle) {
             appliedAdviceCardStyle = nextCardStyle;
             adviceCard.AddThemeStyleboxOverride("panel",
                 nextCardStyle == 2 ? AdviceCardLethal : nextCardStyle == 1 ? AdviceCardActive : AdviceCardIdle);
         }
 
-        adviceTitleIcon.Visible = hasLiveLethal;
+        adviceTitleIcon.Visible = isRlLethal;
         HudStyle.SetText(adviceTitle, hero);
-        adviceTitle.AddThemeColorOverride("font_color", hasLiveLethal ? HudStyle.Gold.Lightened(.2f) : hasBriefing ? HudStyle.Gold.Lightened(.12f) : HudStyle.Ink);
+        adviceTitle.AddThemeColorOverride("font_color", isRlLethal ? HudStyle.Gold.Lightened(.2f) : (hasBriefing || choice != null) ? HudStyle.Gold.Lightened(.12f) : HudStyle.Ink);
         stepBadge.Visible = badgeText.Length > 0;
         if (stepBadge.Visible) HudStyle.SetText(stepBadge, badgeText);
-        strategyRow.Visible = strategyPending;
-        if (strategyPending) HudStyle.SetText(strategyLabel, ko ? "전투 전략 수립 중…" : "Planning strategy…");
 
         incomingWrap.Visible = hasAttacks || briefing?.NeedsReassessment == true;
         if (incomingWrap.Visible) {
@@ -679,15 +631,7 @@ internal sealed partial class CombatDockView : IDisposable {
             }
         }
 
-        // Layer 1 0ms Lethal Banner (coexists with AI briefing without blocking it)
-        var lethalSteps = tactics?.LethalSteps ?? Array.Empty<HudStep>();
-        lethalRow.Visible = tactics?.LethalFound == true && lethalSteps.Length > 0 && !isLocalLethal;
-        if (lethalRow.Visible) {
-            string chain = string.Join(" → ", lethalSteps.Select(s => s.Label));
-            HudStyle.SetText(lethalBanner, (ko ? "킬각: " : "Lethal: ") + chain);
-        }
-
-        // Layer 2 Priority Target Banner
+        // Priority Target Banner (for RL-unsupported co-op fallback briefings)
         bool hasTarget = hasBriefing && !string.IsNullOrWhiteSpace(briefing!.PriorityTargetName);
         targetRow.Visible = hasTarget;
         if (hasTarget) {
@@ -768,8 +712,7 @@ internal sealed partial class CombatDockView : IDisposable {
                 row.Marker.Visible = i <= nextIdx;
                 if (i < nextIdx) HudIcons.SetTexture(row.Marker, HudIcons.CheckMark);
                 else if (i == nextIdx) HudIcons.SetTexture(row.Marker, HudIcons.ChevronRight);
-                // A verified kill line shows why each step is there (e.g. "applies Vulnerable", "12 to Jaw").
-                string reason = isLocalLethal && !string.IsNullOrWhiteSpace(step.Why) ? $"  · {step.Why}" : "";
+                string reason = !string.IsNullOrWhiteSpace(step.Why) ? $"  · {step.Why}" : "";
                 HudStyle.SetText(row.Text, $"{i + 1}. {step.Label}{reason}");
                 row.Text.AddThemeFontOverride("font", i == nextIdx ? HudStyle.Bold : HudStyle.Regular);
                 row.Text.AddThemeColorOverride("font_color", i < nextIdx ? HudStyle.Muted : i == nextIdx ? HudStyle.Gold : HudStyle.Ink);
@@ -789,8 +732,7 @@ internal sealed partial class CombatDockView : IDisposable {
         extrasBox.Visible = extrasCount > 0 && savedExtrasOpen;
         UpdateExtrasToggle(extrasCount, ko);
 
-        // Layer 1 Safety Warning (always visible when risky & no lethal!)
-        safetyRow.Visible = !string.IsNullOrWhiteSpace(safetyWarning) && !lethalRow.Visible;
+        safetyRow.Visible = !string.IsNullOrWhiteSpace(safetyWarning);
         if (safetyRow.Visible) HudStyle.SetText(safetyBanner, safetyWarning!);
 
         adviceSummary.Visible = note.Length > 0;
@@ -818,42 +760,16 @@ internal sealed partial class CombatDockView : IDisposable {
         if (show) HudStyle.SetText(hoverWhatIfBanner, text!);
     }
 
-    public void SyncFocusRow(string activeFocus, bool showCoop, bool enabled, bool ko) {
-        focusRow.Visible = enabled;
-        if (!enabled) return;
-        foreach (var (code, btn) in focusButtons) {
-            btn.Visible = code != "coop" || showCoop;
-            btn.Text = code switch {
-                "defensive" => ko ? "방어" : "Safe",
-                "aggressive" => ko ? "공세" : "Kill",
-                "coop" => ko ? "협동" : "Co-op",
-                _ => ko ? "균형" : "Bal"
-            };
-            bool active = string.Equals(activeFocus, code, StringComparison.OrdinalIgnoreCase);
-            btn.AddThemeStyleboxOverride("normal", active ? FocusActive : FocusNormal);
-            btn.AddThemeColorOverride("font_color", active ? HudStyle.Gold.Lightened(.15f) : HudStyle.Muted);
-        }
-    }
-
-    public void SyncAutoModeButton(string mode, bool visible, bool ko) {
-        autoModeBtn.Visible = visible;
-        if (!visible) return;
-        bool automatic = mode is "always" or "danger";
-        autoModeBtn.Text = mode switch {
-            "always" => ko ? "자동" : "Auto",
-            "danger" => ko ? "위험" : "Danger",
-            "off" => ko ? "AI 끔" : "AI off",
-            _ => ko ? "수동" : "Manual"
-        };
-        Texture2D? modeIcon = mode switch {
-            "always" or "danger" => HudIcons.AutoSync,
-            "off" => null,
-            _ => HudIcons.ManualHand
-        };
-        HudIcons.SetButtonIcon(autoModeBtn, modeIcon, 13);
-        autoModeBtn.TooltipText = ko ? "클릭해서 자동/수동 전환" : "Click to toggle auto/manual briefings";
-        autoModeBtn.AddThemeStyleboxOverride("normal", automatic ? FocusActive : FocusNormal);
-        autoModeBtn.AddThemeColorOverride("font_color", automatic ? HudStyle.Gold.Lightened(.15f) : HudStyle.Muted);
+    public void SyncRlToggle(bool enabled, bool interactive, bool ko) {
+        rlToggleBtn.Visible = interactive;
+        if (!interactive) return;
+        string label = enabled ? (ko ? "AI 켬" : "AI On") : (ko ? "AI 끔" : "AI Off");
+        if (rlToggleBtn.Text != label) rlToggleBtn.Text = label;
+        rlToggleBtn.TooltipText = ko
+            ? "클릭해서 AI 추천 켜기/끄기"
+            : "Click to toggle AI recommendations on/off";
+        rlToggleBtn.AddThemeStyleboxOverride("normal", enabled ? FocusActive : FocusNormal);
+        rlToggleBtn.AddThemeColorOverride("font_color", enabled ? HudStyle.Gold.Lightened(.15f) : HudStyle.Muted);
     }
 
     public void SyncDrawPile(CardPile pile, bool ko, string? characterId = null) => drawTracker.Sync(pile, ko, characterId);
@@ -861,14 +777,14 @@ internal sealed partial class CombatDockView : IDisposable {
     public void SyncDiscardPile(CardPile discardPile, CardPile? exhaustPile, bool ko, string? characterId = null) =>
         discardTracker.Sync(discardPile, exhaustPile, ko, characterId);
 
-    public void SyncShortcutTooltip(bool ko, bool waiting, bool hasBriefing, bool hasAlt, string model) {
+    public void SyncShortcutTooltip(bool ko, bool waiting, bool hasExplanation, bool hasAlt, string model) {
         string mods = OperatingSystem.IsMacOS() ? "⌥⇧ " : "Alt+Shift ";
         string primary = waiting
             ? (ko ? "R 취소" : "R Cancel")
-            : hasBriefing ? (ko ? "R 재분석" : "R Re-analyze")
-            : (ko ? "R 브리핑" : "R Briefing");
+            : hasExplanation ? (ko ? "R AI 재설명" : "R Re-explain")
+            : (ko ? "R AI 설명" : "R AI Explain");
         string alt = hasAlt ? (ko ? " · T 대안" : " · T Alt") : "";
-        string keys = mods + primary + alt + (ko ? " · 1-4 성향 · V 덱 · G 숨김" : " · 1-4 Focus · V Deck · G Hide");
+        string keys = mods + primary + alt + (ko ? " · V 덱 · G 숨김" : " · V Deck · G Hide");
         Guide.TooltipText = model.Length > 0 ? model + "\n" + keys : keys;
         DetailsBtn.TooltipText = mods + (ko ? "D 상세 근거 열기/닫기" : "D Toggle details");
     }

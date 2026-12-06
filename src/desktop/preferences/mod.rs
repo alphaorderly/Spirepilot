@@ -54,7 +54,7 @@ impl Preferences {
         Self {
             draft,
             tab: SettingsTab::General,
-            selected: current.live_profile.clone(),
+            selected: current.ai_profile.clone(),
             key: String::new(),
             confirm_delete_key: false,
             codex_key: String::new(),
@@ -264,8 +264,7 @@ impl Preferences {
                     "Alt + Shift +"
                 };
                 for (key, ko, eng) in [
-                    ("R", "전투 브리핑 요청 · 재분석 · 취소", "Request / re-analyze / cancel combat briefing"),
-                    ("1–4", "전투 성향 전환 (균형·방어·공세·협동)", "Switch combat focus (Balanced / Safe / Kill / Co-op)"),
+                    ("R", "AI 설명 요청 · 취소 (전투/비전투 공용)", "Request / cancel AI explanation (all screens)"),
                     ("T", "전투 대안 플랜 / 지도 대안 경로 전환", "Toggle alternative combat plan / map route"),
                     ("D", "다음 페이지 / 상세 근거 전환", "Next page / toggle details"),
                     ("V", "통합 덱 인스펙터 열기/닫기 (내 덱 · 아군 덱)", "Toggle unified deck inspector (my deck & allies)"),

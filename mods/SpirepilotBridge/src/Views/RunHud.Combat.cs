@@ -23,89 +23,68 @@ internal sealed partial class RunHud {
         var data = advice?.Presentation;
         var status = advice?.Status;
         var tactics = advice?.CombatTactics;
-        string mode = advice?.CombatAutoMode ?? prefs?.CombatAutoMode ?? combatAutoMode;
-        combatAutoMode = mode;
-        bool aiOff = status == "off" || mode == "off";
-        if (!requesting && !string.IsNullOrEmpty(advice?.CombatFocus) && advice!.CombatFocus != lastSyncedFocus) {
-            combatFocus = advice.CombatFocus!;
-            lastSyncedFocus = combatFocus;
-        }
-        var plan = data?.Plan;
+        rlEnabled = advice?.RlEnabled ?? prefs?.RlEnabled ?? rlEnabled;
+        bool recsOff = !rlEnabled || status == "off";
+        var plan = recsOff ? null : data?.Plan;
         var briefing = plan?.Briefing;
+        var explanation = recsOff ? null : data?.Explanation;
         var alt = plan?.Alternative is { Steps.Length: > 0 } a ? a : null;
         if (alt == null) useAlternative = false;
         bool showingAlt = briefing == null && useAlternative && alt != null;
         var activeSteps = showingAlt ? alt!.Steps : (plan?.Steps ?? Array.Empty<HudStep>());
         int activeNext = showingAlt ? 0 : (plan?.Next ?? 0);
         var activeOutcome = showingAlt ? alt!.Outcome : plan?.Outcome;
-        var lethalSteps = tactics is { LethalFound: true, LethalSteps.Length: > 0 } ? tactics.LethalSteps : null;
-        // A verified kill line takes over the dock: its steps replace the briefing's guide list.
-        bool lethalActive = !showingAlt && lethalSteps != null;
-        if (lethalActive) {
-            activeSteps = lethalSteps!;
-            activeNext = 0;
-            activeOutcome = tactics?.LethalOutcome;
-        }
-        var activeChoice = showingAlt
-            ? alt!.Steps[0].Key
-            : lethalActive ? lethalSteps![0].Key
-            : advice?.Choice;
-        var activeTarget = showingAlt
-            ? alt!.Steps[0].Target
-            : lethalActive ? (string.IsNullOrEmpty(lethalSteps![0].Target) ? null : lethalSteps[0].Target)
-            : advice?.Target;
-        // The focus enemy is drawn as its own hint; it is never borrowed as the target of an untargeted card.
-        var focusTarget = lethalActive || showingAlt ? null : advice?.FocusTarget;
-        bool isLocalLethal = !showingAlt && (plan?.IsLocalLethal == true || lethalActive);
-        var dockBriefing = lethalActive ? null : briefing;
-        bool waiting = !aiOff && ((requesting && requestAction is not ("cancel" or "setAutoMode")) || status == "waiting");
-        bool strategyPending = !aiOff && advice?.StrategyPending == true;
-        combatWaiting = waiting;
+        var activeChoice = recsOff ? null : (showingAlt ? alt!.Steps[0].Key : advice?.Choice);
+        var activeTarget = recsOff ? null : (showingAlt ? alt!.Steps[0].Target : advice?.Target);
+        var focusTarget = recsOff || showingAlt ? null : advice?.FocusTarget;
+        bool isRlLethal = !recsOff && !showingAlt && plan?.IsLocalLethal == true;
+        bool waiting = !recsOff && ((requesting && requestAction == "explain") || status == "waiting");
+        explainWaiting = waiting;
 
-        string hero = showingAlt
-            ? $"{alt!.Label} · {alt.Steps[0].Label}"
-            : waiting
-                ? L("AI 브리핑 분석 중…", "Analyzing turn…")
-                : lethalActive
-                    ? L("확정 킬각", "Guaranteed Lethal")
-                : briefing != null
-                    ? briefing.Headline
-                    : status switch {
-                        "off" => L("전투 전술", "Combat tactics"),
-                        "advice" => isLocalLethal ? L("확정 킬각", "Guaranteed Lethal") : (data?.Title ?? L("턴 전략 브리핑", "Turn briefing")),
-                        "setup" => L("앱에서 AI 연결 필요", "Connect AI in the app"),
-                        "failed" => L("브리핑 요청 실패", "Briefing failed"),
-                        "ready" => L("전투 전술", "Combat tactics"),
-                        _ => L("전투", "Combat")
-                    };
-        string badgeText = lethalActive ? L("킬각", "LETHAL")
-            : briefing != null
-            ? (briefing.PlanStyle switch {
-                "defensive" => L("방어", "DEFEND"),
-                "aggressive" => L("공세", "OFFENSE"),
-                "setup" => L("세팅", "SETUP"),
-                "coop" => L("협동", "CO-OP"),
-                _ => L("브리핑", "BRIEF")
-            })
-            : isLocalLethal ? L("킬각", "LETHAL")
+        string hero = recsOff
+            ? L("AI 추천 꺼짐", "AI Recs Off")
+            : showingAlt
+                ? $"{alt!.Label} · {alt.Steps[0].Label}"
+                : explanation != null && !string.IsNullOrWhiteSpace(explanation.Headline)
+                    ? explanation.Headline
+                    : briefing != null && !string.IsNullOrWhiteSpace(briefing.Headline)
+                        ? briefing.Headline
+                        : isRlLethal
+                            ? L("이번 턴 처치 (RL)", "RL Lethal Line")
+                            : status switch {
+                                "waiting" => data?.Title is { Length: > 0 } wt ? wt : L("AI 설명 생성 중…", "Generating AI explanation…"),
+                                "advice" => data?.Title ?? L("RL 전투 추천", "RL Combat Plan"),
+                                "failed" => data?.Title is { Length: > 0 } ft ? ft : L("AI 설명 실패", "AI request failed"),
+                                _ => L("전투", "Combat")
+                            };
+        string badgeText = recsOff ? ""
+            : isRlLethal ? L("킬각", "LETHAL")
+            : advice?.RlWinRate is double wr ? $"WR {wr:0}%"
+            : briefing != null ? L("AI", "AI")
             : activeSteps.Length > 0 ? $"{activeNext + 1}/{activeSteps.Length}" : "";
-        string note = showingAlt
-            ? alt!.Reason
-            : lethalActive
-                ? (briefing != null ? L("AI 브리핑보다 우선: ", "Overrides AI briefing: ") + briefing.Headline : "")
-            : briefing != null
-                ? (briefing.Contingencies.Length > 0 ? "• " + briefing.Contingencies[0] : briefing.Summary)
-                : (status == "advice" ? "" : data?.Summary ?? "");
+        string note = recsOff
+            ? ""
+            : showingAlt
+                ? alt!.Reason
+                : waiting
+                    ? L("AI 설명 생성 중…", "Generating AI explanation…")
+                    : status == "failed" && !string.IsNullOrWhiteSpace(advice?.Error)
+                        ? advice!.Error!
+                        : explanation != null && !string.IsNullOrWhiteSpace(explanation.Summary)
+                            ? explanation.Summary
+                            : briefing != null
+                                ? (briefing.Contingencies.Length > 0 ? "• " + briefing.Contingencies[0] : briefing.Summary)
+                                : (data?.Summary ?? "");
         string? altBtnText = alt == null ? null : showingAlt
             ? L("기본 플랜 보기", "Main plan")
             : (ko ? $"대안: {alt.Label}" : $"Alt: {alt.Label}");
-        string? safetyWarning = advice?.CombatGuard ?? tactics?.SafetyWarning ?? plan?.SafetyWarning;
+        string? safetyWarning = explanation?.Caveat is { Length: > 0 } cav ? cav : plan?.SafetyWarning;
 
         var run = (Fields)frame["run"]!;
         long block = Convert.ToInt64(run.GetValueOrDefault("block"));
         var attacks = Rows(frame, "enemies").Where(e => e.ContainsKey("damage")).ToArray();
         long incoming = attacks.Sum(e => Math.Max(0, Convert.ToInt64(e["damage"])) * Math.Max(1, Convert.ToInt64(e.GetValueOrDefault("hits"))));
-        dock.SyncAdvice(hero, badgeText, note, dockBriefing, tactics, activeSteps, activeNext, activeOutcome, isLocalLethal, altBtnText, safetyWarning, incoming, attacks.Length > 0, block, activeChoice, strategyPending, ko);
+        dock.SyncAdvice(hero, badgeText, note, briefing, tactics, activeSteps, activeNext, activeOutcome, isRlLethal, altBtnText, safetyWarning, incoming, attacks.Length > 0, block, activeChoice, ko);
 
         var others = Array.Empty<Player>();
         if (RunReader.Current(out var state, out var me) && me.PlayerCombatState is { } pcs) {
@@ -129,31 +108,30 @@ internal sealed partial class RunHud {
             dock.PartyBar.Sync(Array.Empty<InspectorPlayerSnapshot>(), ko);
         }
 
-        hasMultiplayerAllies = others.Length > 0 || (tactics?.AlliesTotal ?? 0) > 0;
-        if (!hasMultiplayerAllies && combatFocus == "coop") combatFocus = "balanced";
         bool connected = prefs?.Recent == true && !string.IsNullOrEmpty(currentClient);
-        bool aiAvailable = !aiOff && status != "setup" && connected;
-        dock.SyncFocusRow(combatFocus, hasMultiplayerAllies, aiAvailable, ko);
-        dock.SyncAutoModeButton(mode, connected && status != "setup", ko);
+        dock.SyncRlToggle(rlEnabled, connected, ko);
+        bool aiAvailable = connected && (advice?.AiAvailable ?? true);
+        bool hasExp = advice?.HasExplanation == true || explanation != null;
+        bool rlSupported = advice?.RlSupported == true;
 
-        dock.Guide.Visible = !aiOff;
-        dock.Guide.Disabled = !waiting && (!aiAvailable || status == "setup");
+        dock.Guide.Visible = !recsOff;
+        dock.Guide.Disabled = !waiting && !aiAvailable;
         dock.Guide.Text = waiting
             ? L("취소", "Cancel")
-            : status switch {
-                "failed" => L("다시 요청", "Retry"),
-                "setup" => L("AI 연결 필요", "Setup AI"),
-                _ when briefing != null || status == "advice" => L("재분석", "Re-analyze"),
-                _ => L("전략 브리핑", "Turn briefing")
-            };
+            : status == "failed"
+                ? L("다시 요청", "Retry")
+                : !aiAvailable
+                    ? L("AI 미설정", "AI off")
+                    : !rlSupported
+                        ? L("AI 직접 추천", "Ask AI")
+                        : hasExp ? L("AI 재설명", "Re-explain") : L("AI 설명", "AI Explain");
         HudIcons.SetButtonIcon(dock.Guide,
             waiting ? HudIcons.CloseX
-            : status == "setup" ? null
-            : (briefing != null || status == "advice" || status == "failed") ? HudIcons.AutoSync
+            : !aiAvailable ? null
             : HudIcons.AiStrategist, 14);
         dock.DetailsBtn.Text = opened == Guide ? L("닫기", "Close") : L("상세", "Info");
         HudIcons.SetButtonIcon(dock.DetailsBtn, opened == Guide ? HudIcons.CloseX : HudIcons.InfoBadge, 14);
-        dock.SyncShortcutTooltip(ko, waiting, briefing != null, alt != null, data?.Model ?? "");
+        dock.SyncShortcutTooltip(ko, waiting, hasExp, alt != null, data?.Model ?? "");
 
         var options = Rows(frame, "options").ToArray();
         liveHandCards.Clear();
@@ -168,7 +146,7 @@ internal sealed partial class RunHud {
         var detailRows = new List<string>();
         var evidence = new List<HudStat>();
         var emptyNodes = new Dictionary<(int, int), Control>();
-        BuildChoices(options, data, emptyNodes, activeChoice, ko, marks, obstacles, detailRows, evidence);
+        BuildChoices(options, recsOff ? null : data, emptyNodes, activeChoice, ko, marks, obstacles, detailRows, evidence);
         var actors = Rows(frame, "enemies").Concat(Rows(frame, "allies")).ToArray();
         if (activeTarget is { Length: > 0 } target &&
             actors.FirstOrDefault(a => Str(a, "id") == target) is { } actor)

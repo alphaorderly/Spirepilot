@@ -26,10 +26,23 @@ def publish(artifact, out):
         pending.unlink(missing_ok=True)
 
 
+def bundle_local_weights(models_dir: Path):
+    dev_dir = ROOT / "ext/spire-mentor/sts2-pycli/data/e2e"
+    if not dev_dir.is_dir():
+        return
+    files = sorted(dev_dir.glob("*.e2ew"))
+    if not files:
+        return
+    models_dir.mkdir(parents=True, exist_ok=True)
+    for weight in files:
+        shutil.copy2(weight, models_dir / weight.name)
+
+
 def windows(work, out, binary, version):
     app = work / "Spirepilot"
     app.mkdir()
     shutil.copy2(binary, app / "Spirepilot.exe")
+    bundle_local_weights(app / "models")
     nsis = os.environ.get("MAKENSIS") or shutil.which("makensis") or Path(os.environ["ProgramFiles(x86)"]) / "NSIS/makensis.exe"
     setup = work / "Spirepilot-Windows-x64-Setup.exe"
     subprocess.run([str(nsis), "/V2", f"/DVERSION={version}", f"/DSOURCE={app}",
@@ -44,6 +57,7 @@ def macos(work, out, binary, version):
     (contents / "Resources").mkdir()
     shutil.copy2(binary, contents / "MacOS/Spirepilot")
     shutil.copy2(ROOT / "packaging/macos/spirepilot.icns", contents / "Resources/Spirepilot.icns")
+    bundle_local_weights(contents / "Resources/models")
     with (contents / "Info.plist").open("wb") as file:
         plistlib.dump({
             "CFBundlePackageType": "APPL", "CFBundleExecutable": "Spirepilot",

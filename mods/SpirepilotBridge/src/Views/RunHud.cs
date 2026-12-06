@@ -22,9 +22,9 @@ internal sealed partial class RunHud {
     private string screen = "", session = "";
     private string? opened, requestClient, routeKey, hoveredMapRouteKey, lastDesktopRoute;
     private long requestRevision, requestNumber;
-    private string combatFocus = "balanced", lastSyncedFocus = "", combatAutoMode = "danger";
-    private string requestAction = "request", requestFocus = "balanced", requestMode = "";
-    private bool requestForce, hasMultiplayerAllies, combatWaiting;
+    private string requestAction = "explain";
+    private bool rlEnabled = true, requestRlEnabled = true;
+    private bool explainWaiting;
     private bool hidden, enabled, lastExternalHide, useAlternative, combatKo;
     private int previewPartyCount;
     private string? currentClient;
@@ -49,13 +49,12 @@ internal sealed partial class RunHud {
         if (owner != host || screen != next || !alive) {
             Close();
             owner = host; screen = next; session = gameSession;
-            if (nextCombat) combatView = new CombatDockView(host, OnCombatPrimary, () => Toggle(Guide), () => opened = null, ToggleAlternative, OnCombatFocus, OnCombatAutoModeToggle);
+            if (nextCombat) combatView = new CombatDockView(host, OnExplainToggle, () => Toggle(Guide), () => opened = null, ToggleAlternative, OnRlToggle);
             else {
-                view = new RunHudView(host, OnGuide, () => opened = null, CycleRoute);
+                view = new RunHudView(host, OnRlToggle, OnExplainToggle, () => Toggle(Guide), () => opened = null, CycleRoute);
                 var created = view;
                 created.DrawRoute.Pressed += () => MapRouteDrawer.Draw(created.Marks.RouteNodes());
                 created.ClearDrawing.Pressed += MapRouteDrawer.Clear;
-                created.ReplanRoute.Pressed += OnMapReplan;
             }
             window = host.GetWindow();
             if (window != null && GodotObject.IsInstanceValid(window))
@@ -99,11 +98,9 @@ internal sealed partial class RunHud {
                 ["client"] = requestClient,
                 ["number"] = requestNumber,
                 ["revision"] = requestRevision,
-                ["action"] = requestAction,
-                ["focus"] = requestFocus,
-                ["force"] = requestForce
+                ["action"] = requestAction
             };
-            if (!string.IsNullOrEmpty(requestMode)) req["mode"] = requestMode;
+            if (requestAction == "setRlEnabled") req["enabled"] = requestRlEnabled;
             frame["hudRequest"] = req;
         }
         bool fresh = reply?.Matches(session, revision.Value, screen, prefs, request) == true;
@@ -177,14 +174,22 @@ internal sealed partial class RunHud {
         };
         var data = advice?.Presentation;
         var status = advice?.Status;
-        var choice = advice?.Choice;
-        string hero = status switch {
-            "advice" => data?.Title ?? sceneTitle,
-            "waiting" => L("AI 계산 중…","Waiting for AI…"),
-            "setup" => L("앱에서 AI 연결 필요","Connect AI in the app"),
-            "failed" => L("추천 요청 실패","Recommendation failed"),
-            _ => sceneTitle
-        };
+        rlEnabled = advice?.RlEnabled ?? prefs?.RlEnabled ?? rlEnabled;
+        bool recsOff = !rlEnabled || status == "off";
+        var choice = recsOff ? null : advice?.Choice;
+        var explanation = recsOff ? null : data?.Explanation;
+        bool waiting = !recsOff && ((requesting && requestAction == "explain") || status == "waiting");
+        explainWaiting = waiting;
+        string hero = recsOff
+            ? sceneTitle
+            : explanation != null && !string.IsNullOrWhiteSpace(explanation.Headline)
+                ? explanation.Headline
+                : status switch {
+                    "advice" => data?.Title ?? sceneTitle,
+                    "waiting" => data?.Title is { Length: > 0 } wt ? wt : L("AI 설명 생성 중…", "Generating AI explanation…"),
+                    "failed" => data?.Title is { Length: > 0 } ft ? ft : L("AI 설명 실패", "AI request failed"),
+                    _ => sceneTitle
+                };
         string ribbon = data?.Tab ?? "";
         var options = Rows(frame,"options").ToArray();
         var graph = frame.GetValueOrDefault("map") as Fields ?? new Fields();
@@ -229,12 +234,19 @@ internal sealed partial class RunHud {
         // Events name their speaker above the pick; the model moves to the footer.
         string eventLine = string.Join(" · ", new[]{Str(frame,"eventName"), Str(frame,"eventEpithet")}.Where(s => s.Length > 0));
         string origin = eventLine.Length > 0 ? eventLine : sceneTitle == hero ? "" : sceneTitle;
-        // Map shows the AI's actual reason in the main panel (falling back to path sequence before AI answers).
-        string note = screen == "map"
-            ? (preview
-                ? (!string.IsNullOrWhiteSpace(path?.Reason) ? path!.Reason! : path?.Name ?? "")
-                : (!string.IsNullOrWhiteSpace(data?.Summary) ? data!.Summary : path?.Name ?? ""))
-            : (string.IsNullOrEmpty(data?.Summary) ? prompt : data!.Summary);
+        string note = recsOff
+            ? L("AI 추천이 꺼져 있습니다.", "AI recommendations are off.")
+            : waiting
+                ? L("AI 설명 생성 중…", "Generating AI explanation…")
+                : status == "failed" && !string.IsNullOrWhiteSpace(advice?.Error)
+                    ? advice!.Error!
+                    : explanation != null && !string.IsNullOrWhiteSpace(explanation.Summary)
+                        ? explanation.Summary
+                        : screen == "map"
+                            ? (preview
+                                ? (!string.IsNullOrWhiteSpace(path?.Reason) ? path!.Reason! : path?.Name ?? "")
+                                : (!string.IsNullOrWhiteSpace(data?.Summary) ? data!.Summary : path?.Name ?? ""))
+                            : (string.IsNullOrEmpty(data?.Summary) ? prompt : data!.Summary);
         hud.Header(origin, ribbon, hero, note, choice != null && !preview);
         var picked = choice == null ? null : options.FirstOrDefault(o => Str(o, "key") == choice);
         var energyCost = "";
@@ -246,16 +258,30 @@ internal sealed partial class RunHud {
         UpdateMetrics(hud,frame,run,options,data,choice,path,ko);
         int routeIndex = path != null ? Math.Max(0, Array.FindIndex(routes, r => r.Key == path.Key)) : 0;
         hud.SetRouteSwitcher(screen == "map" && routes.Length > 1, routeIndex, routes.Length, ko);
-        bool canReplanMap = screen == "map" && options.Count(Available) >= 2 && status is "advice" or "failed" && !requesting;
-        hud.SetMapDrawing(screen == "map", path != null && path.Nodes.Length > 0, canReplanMap, ko);
-        hud.Guide.Disabled = requesting;
-        hud.Guide.Text = requesting ? L("요청 중…","Requesting…") : status switch {
-            "ready" => L("연계 요청","Request combat plan"),
-            "failed" => L("다시 요청","Retry"),
-            _ when opened == Guide => L("상세 닫기","Close details"),
-            _ => L("선택지 상세","Choice details")
-        };
-        hud.Shortcuts(ko, false, status == "failed", data?.Model ?? "", screen == "map" && routes.Length > 1);
+        hud.SetMapDrawing(screen == "map", path != null && path.Nodes.Length > 0, ko);
+
+        bool connected = prefs?.Recent == true && !string.IsNullOrEmpty(currentClient);
+        hud.SyncRlToggle(rlEnabled, connected, ko);
+        bool aiAvailable = connected && (advice?.AiAvailable ?? true);
+        bool hasExp = advice?.HasExplanation == true || explanation != null;
+        bool rlSupported = advice?.RlSupported == true;
+        hud.ExplainBtn.Visible = !recsOff && options.Length > 0;
+        hud.ExplainBtn.Disabled = !waiting && !aiAvailable;
+        hud.ExplainBtn.Text = waiting
+            ? L("취소", "Cancel")
+            : status == "failed"
+                ? L("다시 요청", "Retry")
+                : !aiAvailable
+                    ? L("AI 미설정", "AI off")
+                    : !rlSupported
+                        ? L("AI 직접 추천", "Ask AI")
+                        : hasExp ? L("AI 재설명", "Re-explain") : L("AI 설명", "AI Explain");
+        HudIcons.SetButtonIcon(hud.ExplainBtn,
+            waiting ? HudIcons.CloseX : !aiAvailable ? null : HudIcons.AiStrategist, 14);
+
+        hud.Guide.Disabled = false;
+        hud.Guide.Text = opened == Guide ? L("상세 닫기", "Close details") : L("상세", "Details");
+        hud.Shortcuts(ko, waiting, status == "failed", data?.Model ?? "", screen == "map" && routes.Length > 1);
         string drawerTitle = sceneTitle, body = "";
         var detailRows = new List<string>();
         var evidence = new List<HudStat>();
@@ -394,11 +420,7 @@ internal sealed partial class RunHud {
                 bool isPotion = Str(option, "kind") == "potion";
                 string? markKind = isEndTurn ? "END_TURN" : isPotion ? "POTION" : null;
                 var briefing = data?.Plan?.Briefing;
-                var lethalSteps = activeReply?.CombatTactics is { LethalFound: true, LethalSteps.Length: > 0 } lt
-                    ? lt.LethalSteps : null;
-                // A verified kill line numbers the hand instead of the briefing's role badges.
-                bool lethalMarks = lethalSteps != null && !useAlternative;
-                if (!lethalMarks && briefing is { CardGuides.Length: > 0 } && (!picked || briefing.CardGuides.Any(g => g.Key == key))) {
+                if (briefing is { CardGuides.Length: > 0 } && (!picked || briefing.CardGuides.Any(g => g.Key == key))) {
                     var guide = briefing.CardGuides.FirstOrDefault(g => g.Key == key);
                     if (guide != null) {
                         string roleLabel = HudStyle.RoleTag(guide.Role, ko);
@@ -416,8 +438,8 @@ internal sealed partial class RunHud {
                         detailRows.Add(name + "\n" + HudStyle.GameText(bText));
                     continue;
                 }
-                var steps = lethalMarks ? lethalSteps : data?.Plan?.Steps is { Length: > 0 } ps ? ps : lethalSteps;
-                int nextIdx = !lethalMarks && data?.Plan?.Steps is { Length: > 0 } ? (data?.Plan?.Next ?? 0) : 0;
+                var steps = data?.Plan?.Steps;
+                int nextIdx = data?.Plan?.Next ?? 0;
                 if (useAlternative && data?.Plan?.Alternative is { Steps.Length: > 0 } alt) {
                     steps = alt.Steps;
                     nextIdx = 0;
@@ -624,13 +646,7 @@ internal sealed partial class RunHud {
                 if (opened == null) opened = Guide;
                 else if ((combatView?.NextPage() ?? view?.NextPage()) != true) opened = null;
                 break;
-            case Key.R when !hidden && screen == "combat": OnCombatPrimary(); break;
-            case Key.R when !hidden && screen == "map": OnMapReplan(); break;
-            case Key.R when !hidden && CanRequest(): OnGuide(); break;
-            case Key.Key1 when !hidden && screen == "combat": OnCombatFocus("balanced"); break;
-            case Key.Key2 when !hidden && screen == "combat": OnCombatFocus("defensive"); break;
-            case Key.Key3 when !hidden && screen == "combat": OnCombatFocus("aggressive"); break;
-            case Key.Key4 when !hidden && screen == "combat" && hasMultiplayerAllies: OnCombatFocus("coop"); break;
+            case Key.R when !hidden: OnExplainToggle(); break;
             case Key.T when !hidden && screen == "combat": ToggleAlternative(); break;
             case Key.T when !hidden && screen == "map": CycleRoute(); break;
             case Key.M when screen == "combat":
@@ -660,63 +676,28 @@ internal sealed partial class RunHud {
         }
     }
     private void Toggle(string id) => opened = opened == id ? null : id;
-    private bool CanRequest() => activeReply is { Client: not null } a
-        && (a.Status is "ready" or "failed" || a.Presentation?.Plan?.IsLocalLethal == true)
-        && a.Client == currentClient && a.Fresh(session, revision.Value);
-    private void SendCombatRequest(string action, string focus, bool force, string mode = "") {
+    private void SendHudAction(string action) {
         var client = activeReply?.Client ?? currentClient;
         if (string.IsNullOrEmpty(client)) return;
         requestClient = client;
         requestRevision = revision.Value;
         requestAction = action;
-        requestFocus = focus;
-        requestMode = mode;
-        requestForce = force;
         requestNumber++;
     }
-    private void OnCombatPrimary() {
-        if (combatAutoMode == "off" || activeReply?.Status == "off") return;
-        if (combatWaiting) {
-            SendCombatRequest("cancel", combatFocus, false);
+    private void OnRlToggle() {
+        bool next = !rlEnabled;
+        rlEnabled = next;
+        requestRlEnabled = next;
+        SendHudAction("setRlEnabled");
+    }
+    private void OnExplainToggle() {
+        if (!rlEnabled) return;
+        if (explainWaiting) {
+            SendHudAction("cancel");
             return;
         }
-        if (activeReply?.Status == "setup") return;
-        bool hasBriefing = activeReply?.Presentation?.Plan != null || activeReply?.Status == "advice";
-        SendCombatRequest(hasBriefing ? "reanalyze" : "request", combatFocus, hasBriefing || activeReply?.Status == "failed");
-    }
-    private void OnCombatFocus(string focus) {
-        if (combatAutoMode == "off" || activeReply?.Status == "off") return;
-        if (focus == "coop" && !hasMultiplayerAllies) return;
-        bool changed = !string.Equals(combatFocus, focus, StringComparison.OrdinalIgnoreCase);
-        combatFocus = focus;
-        lastSyncedFocus = focus;
-        if (activeReply?.Status == "setup") return;
-        bool hasBriefing = activeReply?.Presentation?.Plan != null || activeReply?.Status == "advice";
-        if (changed && (hasBriefing || combatWaiting))
-            SendCombatRequest("reanalyze", combatFocus, true);
-    }
-    private void OnCombatAutoModeToggle() {
-        string next = combatAutoMode is "always" or "danger" ? "manual" : "always";
-        combatAutoMode = next;
-        SendCombatRequest("setAutoMode", combatFocus, false, next);
-    }
-    private void OnMapReplan() {
-        if (screen != "map") return;
-        if (activeReply?.Status is not ("advice" or "failed")) return;
-        SendCombatRequest("reanalyze", "", true);
-        activeReply = null;
-        if (view != null) view.ReplanRoute.Disabled = true;
-    }
-    private void OnGuide() {
-        if (!CanRequest()) { Toggle(Guide); return; }
-        requestClient = activeReply!.Client;
-        requestRevision = revision.Value;
-        requestAction = "request";
-        requestFocus = combatFocus;
-        requestForce = false;
-        requestNumber++;
-        activeReply = null;
-        if (view != null) view.Guide.Disabled = true;
+        if (activeReply != null && !activeReply.AiAvailable) return;
+        SendHudAction("explain");
     }
     public void Close() {
         var oldWindow = window;
@@ -725,7 +706,7 @@ internal sealed partial class RunHud {
         window = null; view = null; combatView = null;
         owner = null; activeReply = null;
         opened = null; hidden = false; enabled = false; lastExternalHide = false; useAlternative = false; previewPartyCount = 0;
-        combatWaiting = false; hasMultiplayerAllies = false; lastSyncedFocus = ""; requestMode = "";
+        explainWaiting = false;
         liveHandCards.Clear();
         requestClient = null; currentClient = null; routeKey = null; hoveredMapRouteKey = null; lastDesktopRoute = null; revision.Leave();
         try { hider.Restore(); } catch (Exception) { }

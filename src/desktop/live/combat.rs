@@ -110,35 +110,25 @@ pub(super) fn show_combat(
 ) {
     let run = &state["run"];
     let block = run["block"].as_i64().unwrap_or(0);
-    let tactics = crate::coach::analyze_combat(state, en);
-    let first = tactics.lethal_plan.as_ref().and_then(|p| p.steps.first());
-    let (choice, target_id) = match first {
-        Some(step) => (Some(step.key.as_str()), (!step.target.is_empty()).then_some(step.target.as_str())),
-        None => (advice.and_then(|a| a.choice.as_deref()), advice.and_then(Advice::combat_target)),
-    };
-    if let Some(lethal) = &tactics.lethal_plan {
-        let steps_str: Vec<_> = lethal.steps.iter().map(|s| s.label.as_str()).collect();
-        ui.horizontal_wrapped(|ui| {
-            icons::show(ui, UiIcon::LethalEmblem, 18.0);
-            ui.label(
-                RichText::new(format!(
-                    "{} · {} {} · {}",
-                    tr(en, "확정 킬각", "Guaranteed lethal"),
-                    tr(en, "HP 손실", "HP loss"),
-                    lethal.outcome.as_ref().map_or(0, |o| o.expected_damage_taken),
-                    steps_str.join(" → ")
-                ))
-                .font(bold_font(13.5))
-                .color(GOLD),
-            );
-        });
-        ui.add_space(4.0);
-    } else if let Some(warn) = &tactics.safety_warning {
-        ui.horizontal_wrapped(|ui| {
-            icons::show(ui, UiIcon::SafetyWarning, 17.0);
-            ui.label(RichText::new(warn).size(13.0).color(CAUTION));
-        });
-        ui.add_space(4.0);
+    let choice = advice.and_then(|a| a.choice.as_deref());
+    let target_id = advice.and_then(Advice::combat_target);
+    if let Some(plan) = advice.and_then(|a| a.combat_plan.as_ref()) {
+        if plan.is_local_lethal && !plan.steps.is_empty() {
+            let steps_str: Vec<_> = plan.steps.iter().map(|s| s.label.as_str()).collect();
+            ui.horizontal_wrapped(|ui| {
+                icons::show(ui, UiIcon::LethalEmblem, 18.0);
+                ui.label(
+                    RichText::new(format!(
+                        "{} · {}",
+                        tr(en, "RL 킬각 경로", "RL Lethal Line"),
+                        steps_str.join(" → ")
+                    ))
+                    .font(bold_font(13.5))
+                    .color(GOLD),
+                );
+            });
+            ui.add_space(4.0);
+        }
     }
     if let Some(plan) = advice.and_then(|a| a.combat_plan.as_ref()) {
         if let Some(b) = &plan.briefing {

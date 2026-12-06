@@ -41,19 +41,30 @@ internal sealed class RunHudView : IDisposable {
     private readonly ScrollContainer comparison = new() { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
     private readonly Label comparisonText = HudStyle.Label();
 
+    private static readonly StyleBoxFlat ToggleOffStyle = HudStyle.Chip(HudStyle.StsTealDeep, HudStyle.StsBorder, 6, 2, 5, 1);
+    private static readonly StyleBoxFlat ToggleHoverStyle = HudStyle.Chip(new Color("#213844ee"), HudStyle.Gold.Darkened(.15f), 6, 2, 5, 1);
+    private static readonly StyleBoxFlat ToggleOnStyle = HudStyle.Chip(HudStyle.Warm, HudStyle.Gold, 6, 2, 5, 1);
+
     public readonly Button RouteCycle = new();
     private readonly HBoxContainer actionRow = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
+    public readonly Button RlToggleBtn = new() {
+        FocusMode = Control.FocusModeEnum.None,
+        MouseDefaultCursorShape = Control.CursorShape.PointingHand
+    };
+    public readonly Button ExplainBtn = new() {
+        FocusMode = Control.FocusModeEnum.None,
+        MouseDefaultCursorShape = Control.CursorShape.PointingHand
+    };
     public readonly Button Guide = new();
     public readonly Button DeckBtn = new() {
         FocusMode = Control.FocusModeEnum.None,
         Visible = false,
         MouseDefaultCursorShape = Control.CursorShape.PointingHand
     };
-    // Map only: draw the shown route with the game's pen, erase lines, or request a full AI re-plan.
+    // Map only: draw the shown route with the game's pen or erase lines.
     private readonly HBoxContainer drawRow = new() { Visible = false };
     public readonly Button DrawRoute = new() { FocusMode = Control.FocusModeEnum.None, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
     public readonly Button ClearDrawing = new() { FocusMode = Control.FocusModeEnum.None };
-    public readonly Button ReplanRoute = new() { FocusMode = Control.FocusModeEnum.None, Visible = false };
 
     // Right-side details drawer
     private readonly PanelContainer drawer = new();
@@ -79,7 +90,7 @@ internal sealed class RunHudView : IDisposable {
     public DeckInspectorModal DeckInspector { get; }
     public bool Alive => GodotObject.IsInstanceValid(Root) && Root.IsInsideTree() && !Root.IsQueuedForDeletion();
 
-    public RunHudView(Control owner, Action guideClick, Action closeClick, Action routeClick) {
+    public RunHudView(Control owner, Action rlToggleClick, Action explainClick, Action guideClick, Action closeClick, Action routeClick) {
         Root.Theme = theme;
         owner.AddChild(Root);
         Marks = new HudMarks(Root);
@@ -159,10 +170,19 @@ internal sealed class RunHudView : IDisposable {
         drawRow.AddThemeConstantOverride("separation", 5);
         drawRow.AddChild(DrawRoute);
         drawRow.AddChild(ClearDrawing);
-        drawRow.AddChild(ReplanRoute);
         dock.AddChild(drawRow);
 
         actionRow.AddThemeConstantOverride("separation", 5);
+        RlToggleBtn.AddThemeStyleboxOverride("normal", ToggleOnStyle);
+        RlToggleBtn.AddThemeStyleboxOverride("hover", ToggleHoverStyle);
+        RlToggleBtn.AddThemeStyleboxOverride("pressed", ToggleOnStyle);
+        RlToggleBtn.Pressed += rlToggleClick;
+        actionRow.AddChild(RlToggleBtn);
+
+        ExplainBtn.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        ExplainBtn.Pressed += explainClick;
+        actionRow.AddChild(ExplainBtn);
+
         Guide.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         Guide.FocusMode = Control.FocusModeEnum.None;
         Guide.Pressed += guideClick;
@@ -226,12 +246,26 @@ internal sealed class RunHudView : IDisposable {
         summary.AddThemeFontSizeOverride("font_size", desired);
         foreach (var cell in cells) StyleMetric(cell.Name, cell.Value);
         DeckBtn.AddThemeFontSizeOverride("font_size", Math.Max(11, desired - 1));
+        ExplainBtn.AddThemeFontSizeOverride("font_size", Math.Max(11, desired - 1));
+        RlToggleBtn.AddThemeFontSizeOverride("font_size", Math.Max(10, desired - 2));
         HoverPreview.SetFontSize(desired);
         InfoTooltip.SetFontSize(desired);
         DeckInspector.SetFontSize(desired);
     }
 
     public void SetPanelVisible(bool visible) => panel.Visible = visible;
+
+    public void SyncRlToggle(bool enabled, bool interactive, bool ko) {
+        RlToggleBtn.Visible = interactive;
+        if (!interactive) return;
+        string label = enabled ? (ko ? "AI 켬" : "AI On") : (ko ? "AI 끔" : "AI Off");
+        if (RlToggleBtn.Text != label) RlToggleBtn.Text = label;
+        RlToggleBtn.TooltipText = ko
+            ? "클릭해서 AI 추천 켜기/끄기"
+            : "Click to toggle AI recommendations on/off";
+        RlToggleBtn.AddThemeStyleboxOverride("normal", enabled ? ToggleOnStyle : ToggleOffStyle);
+        RlToggleBtn.AddThemeColorOverride("font_color", enabled ? HudStyle.Gold.Lightened(.15f) : HudStyle.Muted);
+    }
 
     public void SyncDeckButton(int cardCount, bool ko) {
         DeckBtn.Visible = cardCount > 0;
@@ -244,33 +278,24 @@ internal sealed class RunHudView : IDisposable {
             : $"Inspect my deck & relics ({mods})";
     }
 
-    public void Shortcuts(bool ko, bool ready, bool retry, string model, bool hasRoutes = false) {
+    public void Shortcuts(bool ko, bool waiting, bool retry, string model, bool hasRoutes = false) {
         string mods = OperatingSystem.IsMacOS() ? "⌥⇧ " : "Alt+Shift ";
-        string action = ready ? (ko ? "R 요청 · " : "R Plan · ") : retry ? (ko ? "R 재시도 · " : "R Retry · ") : "";
+        string action = waiting ? (ko ? "R 취소 · " : "R Cancel · ") : retry ? (ko ? "R 재시도 · " : "R Retry · ") : (ko ? "R AI 설명 · " : "R AI Explain · ");
         string routeKey = hasRoutes ? (ko ? "T 경로 전환 · " : "T Next route · ") : "";
         string keys = mods + action + routeKey + (ko ? "V 덱 · D 상세 · G 숨김" : "V Deck · D Details · G Hide");
         Guide.TooltipText = model.Length > 0 ? model + "\n" + keys : keys;
+        ExplainBtn.TooltipText = keys;
     }
 
-    public void SetMapDrawing(bool visible, bool canDraw, bool canReplan, bool ko) {
+    public void SetMapDrawing(bool visible, bool canDraw, bool ko) {
         drawRow.Visible = visible;
         if (!visible) return;
         DrawRoute.Disabled = !canDraw;
         HudIcons.SetButtonIcon(DrawRoute, HudIcons.Quill, 15);
         string draw = ko ? "경로 그리기" : "Draw route";
         string clear = ko ? "지우기" : "Clear";
-        string replan = ko ? "재계산" : "Re-plan";
         if (DrawRoute.Text != draw) DrawRoute.Text = draw;
         if (ClearDrawing.Text != clear) ClearDrawing.Text = clear;
-        ReplanRoute.Visible = canReplan;
-        ReplanRoute.Disabled = !canReplan;
-        if (canReplan) {
-            if (ReplanRoute.Text != replan) ReplanRoute.Text = replan;
-            string mods = OperatingSystem.IsMacOS() ? "⌥⇧R" : "Alt+Shift+R";
-            ReplanRoute.TooltipText = ko
-                ? $"분석 AI로 지도 경로를 처음부터 다시 계산합니다 ({mods})"
-                : $"Re-plan the map route with the analysis AI ({mods})";
-        }
         DrawRoute.TooltipText = ko ? "표시된 경로를 지도에 펜으로 그립니다" : "Draw the shown route on the map with the pen";
         ClearDrawing.TooltipText = ko ? "지도에 그린 내 선을 모두 지웁니다" : "Erase all of your lines on the map";
     }

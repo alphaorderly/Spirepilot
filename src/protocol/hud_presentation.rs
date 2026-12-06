@@ -8,7 +8,14 @@ use crate::coach::{
 use serde_json::{json, Value};
 
 fn choice_metrics(ins: &OptionInsight, screen: &str, en: bool) -> String {
-    let mut metrics: Vec<_> = ins.tier_label(en).into_iter().collect();
+    let mut metrics: Vec<String> = Vec::new();
+    if let Some(prob) = ins.rl_prob {
+        metrics.push(format!("RL {prob:.0}%"));
+    }
+    if let Some(delta) = ins.rl_delta_wr {
+        metrics.push(format!("RL ΔWR {}", win_delta(delta, en)));
+    }
+    metrics.extend(ins.tier_label(en));
     if let Some(rate) = ins.pick_or_buy_rate {
         let mut pick = format!(
             "{} {}",
@@ -68,8 +75,9 @@ fn compact_delta(value: f64) -> String {
 fn compact_badge(ins: &OptionInsight, screen: &str, en: bool) -> String {
     let enough = |n: Option<i64>| n.is_none_or(|n| n >= MIN_BADGE_SAMPLE);
     let tier = ins.badge_tier();
+    let rl_tag = ins.rl_prob.map(|p| format!("RL {p:.0}%"));
     if screen == "shop" {
-        let mut parts: Vec<String> = tier.into_iter().collect();
+        let mut parts: Vec<String> = rl_tag.into_iter().chain(tier).collect();
         if let Some(rate) = ins.pick_or_buy_rate.filter(|_| enough(ins.sample)) {
             parts.push(format!("{} {}", tr(en, "구매", "Buy"), format_pct(rate)));
         }
@@ -100,10 +108,12 @@ fn compact_badge(ins: &OptionInsight, screen: &str, en: bool) -> String {
         || ins.win_rate.is_some()
         || ins.lift.is_some()
         || ins.fatal_rate.is_some();
-    if has_rates && rates.is_empty() && tier.is_none() {
+    if has_rates && rates.is_empty() && tier.is_none() && rl_tag.is_none() {
         rates.push(tr(en, "표본↓", "Low n").to_owned());
     }
-    tier.into_iter()
+    rl_tag
+        .into_iter()
+        .chain(tier)
         .chain(rates)
         .chain(ins.hint.clone())
         .collect::<Vec<_>>()
@@ -112,6 +122,29 @@ fn compact_badge(ins: &OptionInsight, screen: &str, en: bool) -> String {
 
 fn evidence_notes(advice: &Advice, screen: &str, en: bool) -> Vec<String> {
     let mut notes = Vec::new();
+    if let Some(exp) = &advice.explanation {
+        if !exp.summary.is_empty() && exp.summary != advice.detail {
+            notes.push(format!(
+                "{}: {}",
+                tr(en, "AI 설명", "AI Explanation"),
+                exp.summary
+            ));
+        }
+        if !exp.alternative_note.is_empty() {
+            notes.push(format!(
+                "{}: {}",
+                tr(en, "차선책 비교", "Alternative"),
+                exp.alternative_note
+            ));
+        }
+        if !exp.caveat.is_empty() {
+            notes.push(format!(
+                "{}: {}",
+                tr(en, "주의", "Caveat"),
+                exp.caveat
+            ));
+        }
+    }
     if let Some(plan) = &advice.combat_plan {
         notes.extend(plan.lines());
         if let Some(alt) = &plan.alternative {
@@ -526,7 +559,14 @@ pub(crate) fn presentation(state: &Value, advice: &Advice, en: bool) -> Value {
     let mut presentation = json!({"title":hero_title, "tab":corner_tab, "summary":summary,
         "notes":evidence_notes(advice, screen, en), "ledger":ledger, "options":options, "routes":routes,
         "plan":advice.combat_plan, "purchases":advice.purchases, "source":header,
-        "model":advice.source});
+        "model":advice.source,
+        "explanation": advice.explanation.as_ref().map(|e| json!({
+            "headline": e.headline,
+            "summary": e.summary,
+            "alternativeNote": e.alternative_note,
+            "caveat": e.caveat,
+            "modelLabel": e.model,
+        }))});
     if screen == "reward" {
         presentation["sources"] = json!(sources
             .iter()

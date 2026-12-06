@@ -277,6 +277,10 @@ const ITEM_FIELDS: &[&str] = &[
     "orbs",
     "osty",
     "availableArrows",
+    "baseCost",
+    "isRemovable",
+    "displayAmount",
+    "slot",
 ];
 pub fn semantic(frame: &Value) -> Value {
     let mut out = only(
@@ -315,6 +319,7 @@ pub fn semantic(frame: &Value) -> Value {
             "energy",
             "block",
             "turn",
+            "round",
             "playerCount",
             "players",
             "drawCount",
@@ -344,6 +349,8 @@ pub fn semantic(frame: &Value) -> Value {
             "nextRooms",
             "bossId",
             "secondBossId",
+            "isLastAct",
+            "awaitingSecondBoss",
             "actId",
             "actFloor",
             "gameMode",
@@ -397,14 +404,28 @@ pub fn semantic(frame: &Value) -> Value {
             }
         }
     }
-    if s(frame, "screen") == "map" || s(frame, "screen") == "ancient" {
+    if s(frame, "screen") != "combat"
+        && (s(frame, "screen") == "map"
+            || s(frame, "screen") == "ancient"
+            || !items(&frame["map"], "nodes").is_empty())
+    {
         out["map"] = only(
             &frame["map"],
-            &["current", "boots", "act", "col", "row", "visited", "unknownOdds"],
+            &[
+                "current",
+                "boss",
+                "secondBoss",
+                "boots",
+                "act",
+                "col",
+                "row",
+                "visited",
+                "unknownOdds",
+            ],
         );
         out["map"]["nodes"] = items(&frame["map"], "nodes")
             .iter()
-            .map(|n| only(n, &["col", "row", "kind", "available", "children", "quests"]))
+            .map(|n| only(n, &["col", "row", "kind", "available", "visited", "children", "quests"]))
             .collect();
         if s(frame, "screen") == "map" && !items(frame, "allies").is_empty() {
             out["allies"] = items(frame, "allies")

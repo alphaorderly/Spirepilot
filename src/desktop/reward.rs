@@ -102,6 +102,20 @@ impl Offer<'_> {
         ui.horizontal(|ui| {
             let mut items: Vec<(String, String, Color32)> = Vec::new();
             if let Some(ins) = self.insight.filter(|i| i.better_when.is_none()) {
+                if let Some(prob) = ins.rl_prob {
+                    items.push((
+                        "RL".to_owned(),
+                        format!("{prob:.0}%"),
+                        if self.recommended { GOLD } else { INK },
+                    ));
+                }
+                if let Some(delta) = ins.rl_delta_wr {
+                    items.push((
+                        "RL ΔWR".to_owned(),
+                        super::style_kit::win_delta(delta, en),
+                        if delta >= 0.0 { POSITIVE } else { DANGER },
+                    ));
+                }
                 if let Some(wr) = ins.win_rate {
                     items.push((
                         tr(en, "관측 승률", "PICK WR").to_owned(),
@@ -543,6 +557,7 @@ mod tests {
                 ("맹독".into(), "세 번째 카드의 근거".into()),
                 ("전략가".into(), "첫 번째 카드의 근거".into()),
             ],
+            ..Default::default()
         }
     }
 

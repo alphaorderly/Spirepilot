@@ -420,7 +420,9 @@ pub(super) fn show_option_cards(
 
                             // Metrics + Details toggle strip
                             let has_metrics = insight.is_some_and(|i| {
-                                i.win_rate.is_some()
+                                i.rl_prob.is_some()
+                                    || i.rl_delta_wr.is_some()
+                                    || i.win_rate.is_some()
                                     || i.pick_or_buy_rate.is_some()
                                     || i.lift.is_some()
                             });
@@ -436,8 +438,36 @@ pub(super) fn show_option_cards(
                                 ui.horizontal(|ui| {
                                     if let Some(ins) = insight {
                                         let mut first = true;
+                                        if let Some(prob) = ins.rl_prob {
+                                            ui.label(RichText::new("RL").size(12.0).color(MUTED));
+                                            ui.label(
+                                                RichText::new(format!("{prob:.0}%"))
+                                                    .font(bold_font(13.0))
+                                                    .color(if is_recommended { GOLD } else { INK }),
+                                            );
+                                            first = false;
+                                        }
+                                        if let Some(delta) = ins.rl_delta_wr {
+                                            if !first {
+                                                ui.label(RichText::new("|").color(DIM));
+                                            }
+                                            ui.label(RichText::new("ΔWR").size(12.0).color(MUTED));
+                                            ui.label(
+                                                RichText::new(super::style_kit::win_delta(delta, en))
+                                                    .font(bold_font(13.0))
+                                                    .color(if delta >= 0.0 {
+                                                        POSITIVE
+                                                    } else {
+                                                        DANGER
+                                                    }),
+                                            );
+                                            first = false;
+                                        }
                                         if screen != "shop" {
                                             if let Some(wr) = ins.win_rate {
+                                                if !first {
+                                                    ui.label(RichText::new("|").color(DIM));
+                                                }
                                                 ui.label(
                                                     RichText::new(observed_win_label(ins, en))
                                                         .size(12.0)

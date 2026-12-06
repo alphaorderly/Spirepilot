@@ -29,7 +29,10 @@ internal static class FeatureRouter {
                 run["actId"] = act.Id.Entry;
                 if (act.BossEncounter is { } boss) run["bossId"] = boss.Id.Entry;
                 if (act.HasSecondBoss && act.SecondBossEncounter is { } boss2) run["secondBossId"] = boss2.Id.Entry;
+                run["awaitingSecondBoss"] = act.HasSecondBoss && state.CurrentRoom is CombatRoom;
             }
+            if (state.Acts is { Count: > 0 } acts)
+                run["isLastAct"] = state.CurrentActIndex + 1 >= acts.Count;
         });
         guard("room", () => {
             run["actFloor"] = state.ActFloor;
@@ -49,6 +52,11 @@ internal static class FeatureRouter {
         if (!Equals(frame["screen"], "idle")) return;
         Control? top = null;
         guard("overlayStack", () => top = NOverlayStack.Instance?.Peek() as Control);
+        void AttachMapIfNeeded() {
+            if (!Equals(frame["screen"], "idle") && !Equals(frame["screen"], "combat") && !Equals(frame["screen"], "map")) {
+                guard("mapGraph", () => MapReader.AttachGraph(frame, state, player));
+            }
+        }
         if (top != null) {
             var kind = top.GetType().Name switch {
                 "NCardRewardSelectionScreen" or "NChooseACardSelectionScreen" or "NChooseABundleSelectionScreen" or "NRewardsScreen" => "reward",
@@ -59,6 +67,7 @@ internal static class FeatureRouter {
             };
             if (kind != null && GodotObject.IsInstanceValid(top) && top.IsVisibleInTree()) {
                 if (!guard(kind, () => ChoiceReaders.Cards(frame, scene, top, kind))) capabilities.Remove(kind);
+                AttachMapIfNeeded();
             }
             return;
         }
@@ -66,7 +75,7 @@ internal static class FeatureRouter {
             var open = scene.Visible<NMerchantInventory>("NMerchantInventory").FirstOrDefault(i => i.IsOpen);
             if (open != null) ShopReader.Read(frame, scene, player, open);
         })) capabilities.Remove("shop");
-        if (!Equals(frame["screen"], "idle")) return;
+        if (!Equals(frame["screen"], "idle")) { AttachMapIfNeeded(); return; }
         if (!guard("combat", () => {
             if (CombatManager.Instance.IsInProgress) CombatReader.Read(frame, run, scene, player, guard);
         })) capabilities.Remove("combat");
@@ -74,15 +83,13 @@ internal static class FeatureRouter {
         if (!guard("rest", () => {
             if (NRestSiteRoom.Instance is { } rest && GodotObject.IsInstanceValid(rest) && rest.IsVisibleInTree()) ChoiceReaders.Rest(frame, scene, player, rest);
         })) capabilities.Remove("rest");
-        if (!Equals(frame["screen"], "idle")) return;
+        if (!Equals(frame["screen"], "idle")) { AttachMapIfNeeded(); return; }
         if (!guard("event", () => {
             if (NEventRoom.Instance is { } room && GodotObject.IsInstanceValid(room) && room.IsVisibleInTree()) ChoiceReaders.Event(frame, scene, room);
         })) {
             capabilities.Remove("event");
             capabilities.Remove("ancient");
         }
-        if (Equals(frame["screen"], "ancient")) {
-            guard("ancientMap", () => MapReader.AttachGraph(frame, state, player));
-        }
+        AttachMapIfNeeded();
     }
 }

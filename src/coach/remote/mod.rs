@@ -8,11 +8,7 @@ use std::time::Duration;
 pub(crate) use codex::{fetch_shared_tierlist_at, test_codex_at};
 pub use codex::{custom_only_stats, fetch_shared_tierlist, test_codex, Codex, TierQuery};
 pub use llm::{models, test};
-pub(crate) use llm::generate_combat;
-#[cfg(test)]
-pub use prompt::advise;
-pub(crate) use prompt::advise_with_context;
-pub use prompt::{preview, review_map_plan};
+pub use prompt::{advise_fallback, explain_rl, preview};
 
 pub struct Client {
     pub(super) network: reqwest::Client,

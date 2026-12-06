@@ -6,7 +6,8 @@ use super::super::{
     theme::{tr, CAUTION, DIM, MUTED, POSITIVE},
 };
 use super::Preferences;
-use crate::coach::{AutoMode, Coach, Profile, ProfileConnection, PROVIDERS};
+use crate::coach::{Coach, Profile, ProfileConnection, PROVIDERS};
+use crate::rl::{RlSearchMode, WeightStatus};
 use eframe::egui::{self, ComboBox, RichText, TextEdit};
 
 /// What the AI tab shows beside its sidebar. The selected profile lives in `Preferences::selected`.
@@ -65,7 +66,7 @@ impl Preferences {
         if ui
             .selectable_label(
                 self.ai_page == AiPage::Roles,
-                tr(en, "역할 · 자동 실행", "Roles & automation"),
+                tr(en, "RL 엔진 · AI 설명", "RL Engine & AI"),
             )
             .clicked()
         {
@@ -105,8 +106,7 @@ impl Preferences {
         });
         let mut action = None;
         for p in &self.draft.profiles {
-            let is_live = p.id == self.draft.live_profile;
-            let is_analysis = p.id == self.draft.analysis_profile;
+            let is_active = p.id == self.draft.ai_profile;
             let mut label = p.name.clone();
             if coach.settings.profile(&p.id).ok() != Some(p) {
                 label.push_str("  •");
@@ -116,13 +116,9 @@ impl Preferences {
                 let r = ui
                     .selectable_label(selected, label)
                     .on_hover_text(format!("{} · {}", provider_name(&p.provider), p.model));
-                if is_live {
-                    icons::show(ui, UiIcon::AiRealtime, 14.0)
-                        .on_hover_text(tr(en, "실시간 프로필", "Realtime profile"));
-                }
-                if is_analysis {
+                if is_active {
                     icons::show(ui, UiIcon::AiStrategist, 14.0)
-                        .on_hover_text(tr(en, "분석 프로필", "Analysis profile"));
+                        .on_hover_text(tr(en, "AI 설명 프로필", "AI explanation profile"));
                 }
                 r
             }).inner;
@@ -168,13 +164,8 @@ impl Preferences {
         }
     }
 
-    fn profile_combo(&mut self, ui: &mut egui::Ui, salt: &str, optional: bool, en: bool) {
-        let analysis = salt == "analysis";
-        let current = if analysis {
-            self.draft.analysis_profile.clone()
-        } else {
-            self.draft.live_profile.clone()
-        };
+    fn profile_combo(&mut self, ui: &mut egui::Ui, salt: &str, en: bool) {
+        let current = self.draft.ai_profile.clone();
         let none = tr(en, "사용 안 함", "None");
         let shown = self
             .draft
@@ -184,130 +175,216 @@ impl Preferences {
             .map_or(none.to_owned(), |p| format!("{} · {}", p.name, p.model));
         let mut chosen = current.clone();
         ComboBox::from_id_salt(salt).selected_text(shown).show_ui(ui, |ui| {
-            if optional {
-                ui.selectable_value(&mut chosen, String::new(), none);
-            }
             for p in &self.draft.profiles {
                 ui.selectable_value(&mut chosen, p.id.clone(), format!("{} · {}", p.name, p.model));
             }
         });
         if chosen != current {
-            if analysis {
-                self.draft.analysis_profile = chosen;
-            } else {
-                self.draft.live_profile = chosen;
-            }
+            self.draft.ai_profile = chosen;
         }
     }
 
     fn roles_page(&mut self, ui: &mut egui::Ui, coach: &mut Coach, en: bool) {
-        section_box(ui, tr(en, "AI 역할", "AI roles"), FrameTone::Iron, |ui| {
-            ui.spacing_mut().item_spacing.y = 8.0;
-            ui.checkbox(&mut self.draft.ai_enabled, tr(en, "AI 추천 사용", "Enable AI recommendations"));
-            egui::Grid::new("ai_roles").num_columns(2).spacing([14., 8.]).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    icons::show(ui, UiIcon::AiRealtime, 16.0);
-                    ui.label(tr(en, "실시간", "Realtime"));
-                });
-                self.profile_combo(ui, "realtime", false, en);
-                ui.end_row();
-                ui.horizontal(|ui| {
-                    icons::show(ui, UiIcon::AiStrategist, 16.0);
-                    ui.label(tr(en, "분석", "Analysis"));
-                });
-                self.profile_combo(ui, "analysis", true, en);
-                ui.end_row();
-            });
-            ui.label(
-                RichText::new(tr(
-                    en,
-                    "실시간 프로필은 매 턴 브리핑을, 분석 프로필은 전투 전체 전략을 맡습니다. 실시간에는 빠른 모델, 분석에는 똑똑한 모델을 고르세요.",
-                    "Realtime briefs each turn; analysis plans the whole combat. Pick a fast model for realtime and a strong one for analysis.",
-                ))
-                .size(12.5)
-                .color(MUTED),
-            );
-            let has_analysis = !self.draft.analysis_profile.is_empty();
-            ui.add_enabled(
-                has_analysis,
-                egui::Checkbox::new(
-                    &mut self.draft.decisions_use_analysis,
+        section_box(
+            ui,
+            tr(en, "로컬 RL 엔진 (Spire Mentor)", "Local RL Engine (Spire Mentor)"),
+            FrameTone::Iron,
+            |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                ui.checkbox(
+                    &mut self.draft.rl_enabled,
                     tr(
                         en,
-                        "지도·보상·상점·이벤트 결정도 분석 프로필로",
-                        "Also use analysis for map, reward, shop and event decisions",
+                        "로컬 RL 추천 자동 실행 (오프라인 · API 비용 0원)",
+                        "Auto-run local RL recommendations (offline, zero API cost)",
                     ),
-                ),
-            );
-            let live_ready = self
-                .draft
-                .profile(&self.draft.live_profile)
-                .is_ok_and(|p| coach.profile_has_key(p));
-            if self.draft.ai_enabled && !live_ready {
-                ui_bar_note(
-                    ui,
-                    CAUTION,
-                    tr(
-                        en,
-                        "실시간 프로필에 쓸 API 키가 없습니다. 왼쪽 API 키에서 저장하세요.",
-                        "The realtime profile has no API key. Save one under API keys.",
-                    ),
-                    CAUTION,
                 );
-            }
-        });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(tr(en, "탐색 모드", "Search mode")).color(MUTED));
+                    for (mode, ko, eng) in [
+                        (RlSearchMode::Fast, "즉시 (~10ms)", "Fast (~10ms)"),
+                        (RlSearchMode::Balanced, "표준 (MCTS)", "Balanced (MCTS)"),
+                        (RlSearchMode::Deep, "정밀 (깊은 탐색)", "Deep (Heavy MCTS)"),
+                    ] {
+                        if ui_tab_button(ui, tr(en, ko, eng), self.draft.rl_search_mode == mode)
+                            .clicked()
+                        {
+                            self.draft.rl_search_mode = mode;
+                        }
+                    }
+                });
+                let mode_desc = match self.draft.rl_search_mode {
+                    RlSearchMode::Fast => tr(
+                        en,
+                        "신경망 정책/가치 헤드(Instinct)로 ~10ms 만에 즉시 추천합니다.",
+                        "Instant ~10ms neural policy/value inference (Instinct).",
+                    ),
+                    RlSearchMode::Balanced => tr(
+                        en,
+                        "전투에서는 80회 PIMC 시뮬레이션, 비전투에서는 즉시 추천을 사용합니다.",
+                        "Uses 80 PIMC simulations in combat and instant inference out of combat.",
+                    ),
+                    RlSearchMode::Deep => tr(
+                        en,
+                        "전투에서 240회 PIMC 시뮬레이션으로 더 정밀한 턴 플랜을 탐색합니다.",
+                        "Uses 240 PIMC simulations in combat for deeper turn planning.",
+                    ),
+                };
+                ui.label(RichText::new(mode_desc).size(12.5).color(MUTED));
+
+                ui.checkbox(
+                    &mut self.draft.rl_auto_update_weights,
+                    tr(
+                        en,
+                        "앱 시작 시 최신 RL 모델 가중치 자동 확인 및 업데이트",
+                        "Automatically check and update RL model weights on startup",
+                    ),
+                );
+
+                // Live weight status & manual update button
+                let status_line = match &coach.weight_status {
+                    WeightStatus::Idle => (
+                        MUTED,
+                        tr(
+                            en,
+                            "설치된 로컬 가중치 없음 (자동 다운로드 또는 아래 버튼으로 받기)",
+                            "No local weights installed (auto-download or click below)",
+                        )
+                        .to_owned(),
+                    ),
+                    WeightStatus::Checking => (
+                        MUTED,
+                        tr(en, "최신 가중치 매니페스트 확인 중…", "Checking weight manifest…")
+                            .to_owned(),
+                    ),
+                    WeightStatus::Downloading {
+                        net_id,
+                        progress_pct,
+                    } => (
+                        POSITIVE,
+                        if en {
+                            format!("Downloading {net_id}… {progress_pct}%")
+                        } else {
+                            format!("{net_id} 가중치 다운로드 중… {progress_pct}%")
+                        },
+                    ),
+                    WeightStatus::Ready {
+                        installed_nets,
+                        manifest_tag,
+                    } => {
+                        let tag = if manifest_tag.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({manifest_tag})")
+                        };
+                        let list = if installed_nets.is_empty() {
+                            "—".to_owned()
+                        } else {
+                            installed_nets.join(", ")
+                        };
+                        (
+                            POSITIVE,
+                            if en {
+                                format!("Weights ready: {list}{tag}")
+                            } else {
+                                format!("가중치 준비됨: {list}{tag}")
+                            },
+                        )
+                    }
+                    WeightStatus::Failed(err) => (
+                        CAUTION,
+                        if en {
+                            format!("Weight update failed: {err}")
+                        } else {
+                            format!("가중치 업데이트 실패: {err}")
+                        },
+                    ),
+                };
+                ui.horizontal_wrapped(|ui| {
+                    if matches!(
+                        coach.weight_status,
+                        WeightStatus::Checking | WeightStatus::Downloading { .. }
+                    ) {
+                        ui.spinner();
+                    }
+                    ui.colored_label(status_line.0, status_line.1);
+                });
+                let checking = matches!(
+                    coach.weight_status,
+                    WeightStatus::Checking | WeightStatus::Downloading { .. }
+                );
+                if ui_button(
+                    ui,
+                    tr(en, "지금 가중치 업데이트 확인", "Check weight updates now"),
+                    FrameTone::Iron,
+                    !checking,
+                )
+                .clicked()
+                {
+                    coach.check_weight_updates();
+                }
+            },
+        );
 
         ui.add_space(10.0);
-        section_box(ui, tr(en, "전투 자동 실행", "Combat automation"), FrameTone::Iron, |ui| {
-            ui.spacing_mut().item_spacing.y = 8.0;
-            ui.horizontal_wrapped(|ui| {
-                for (mode, ko, eng) in [
-                    (AutoMode::Always, "자동", "Automatic"),
-                    (AutoMode::Danger, "위험할 때만", "On danger"),
-                    (AutoMode::Manual, "수동", "Manual"),
-                    (AutoMode::Off, "끔", "Off"),
-                ] {
-                    if ui_tab_button(ui, tr(en, ko, eng), self.draft.combat_auto_mode == mode).clicked() {
-                        self.draft.combat_auto_mode = mode;
-                    }
-                }
-            });
-            let explain = match self.draft.combat_auto_mode {
-                AutoMode::Always => tr(en, "매 턴 시작에 브리핑하고, 계획이 깨지면 알아서 다시 분석합니다.", "Briefs every turn and re-briefs when the plan breaks."),
-                AutoMode::Danger => tr(en, "위험한 턴에만 자동으로 브리핑합니다. 나머지는 버튼으로 요청합니다.", "Briefs automatically only on dangerous turns; otherwise use the button."),
-                AutoMode::Manual => tr(en, "버튼을 눌렀을 때만 AI를 부릅니다.", "Calls the AI only when you press the button."),
-                AutoMode::Off => tr(en, "전투 중 AI를 부르지 않습니다. 로컬 계산과 통계만 표시합니다.", "No AI calls in combat. Local analysis and statistics only."),
-            };
-            ui.label(RichText::new(explain).size(12.5).color(MUTED));
-            let off = self.draft.combat_auto_mode == AutoMode::Off;
-            egui::CollapsingHeader::new(tr(en, "세부 설정", "Details"))
-                .id_salt("auto_details")
-                .show(ui, |ui| {
-                    ui.add_enabled_ui(!off, |ui| {
-                        ui.checkbox(
-                            &mut self.draft.auto_strategy,
-                            tr(en, "전투 시작·적 합류 시 분석 프로필로 전투 전략 수립", "Plan the combat with the analysis profile at start and when enemies join"),
-                        );
-                        ui.checkbox(
-                            &mut self.draft.combat_auto_continue,
-                            tr(en, "드로우로 새 카드를 뽑으면 다시 분석", "Re-brief after drawing new cards"),
-                        );
-                        ui.checkbox(
-                            &mut self.draft.auto_reanalyze_allies,
-                            tr(en, "멀티플레이: 아군 행동으로 계획이 깨지면 다시 분석", "Multiplayer: re-brief when ally actions break the plan"),
-                        );
+        section_box(
+            ui,
+            tr(en, "AI 설명 (수동 호출 전용)", "AI Explanation (Manual Only)"),
+            FrameTone::Iron,
+            |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                ui.checkbox(
+                    &mut self.draft.ai_enabled,
+                    tr(en, "수동 AI 설명 사용", "Enable manual AI explanation"),
+                );
+                egui::Grid::new("ai_roles")
+                    .num_columns(2)
+                    .spacing([14., 8.])
+                    .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(tr(en, "턴당 자동 호출", "Automatic calls per turn"));
-                            ui.add(egui::DragValue::new(&mut self.draft.auto_turn_budget).range(0..=10));
-                            ui.label(tr(en, "전투당 전략 호출", "Strategy calls per combat"));
-                            ui.add(egui::DragValue::new(&mut self.draft.auto_combat_budget).range(0..=10));
+                            icons::show(ui, UiIcon::AiStrategist, 16.0);
+                            ui.label(tr(en, "AI 프로필", "AI Profile"));
                         });
+                        self.profile_combo(ui, "ai_profile", en);
+                        ui.end_row();
                     });
-                });
-        });
+                ui.label(
+                    RichText::new(tr(
+                        en,
+                        "AI는 자동으로 호출되지 않습니다. 버튼 또는 단축키(Opt/Alt+Shift+R)를 누를 때만 RL 모델의 선택을 자연어로 설명합니다. RL이 미지원인 화면(예: 멀티플레이 협동)에서는 AI가 직접 추천합니다.",
+                        "AI is never called automatically. It only runs when you press the button or shortcut (Alt/Opt+Shift+R) to explain the RL choice in natural language, or provide direct advice on RL-unsupported screens (such as co-op).",
+                    ))
+                    .size(12.5)
+                    .color(MUTED),
+                );
+                let ready = self
+                    .draft
+                    .profile(&self.draft.ai_profile)
+                    .is_ok_and(|p| coach.profile_has_key(p));
+                if self.draft.ai_enabled && !ready {
+                    ui_bar_note(
+                        ui,
+                        CAUTION,
+                        tr(
+                            en,
+                            "AI 프로필에 쓸 API 키가 없습니다. 왼쪽 API 키에서 저장하세요.",
+                            "The AI profile has no API key. Save one under API keys.",
+                        ),
+                        CAUTION,
+                    );
+                }
+            },
+        );
 
         ui.add_space(8.0);
-        if ui_button(ui, tr(en, "설정 저장", "Save settings"), FrameTone::Gold, true).clicked() {
+        if ui_button(
+            ui,
+            tr(en, "설정 저장", "Save settings"),
+            FrameTone::Gold,
+            true,
+        )
+        .clicked()
+        {
             self.key.clear();
             self.save(coach, en);
         }
@@ -571,11 +648,8 @@ impl Preferences {
             let id = self.selected.clone();
             self.draft.profiles.retain(|p| p.id != id);
             let first = self.draft.profiles[0].id.clone();
-            if self.draft.live_profile == id {
-                self.draft.live_profile = first.clone();
-            }
-            if self.draft.analysis_profile == id {
-                self.draft.analysis_profile.clear();
+            if self.draft.ai_profile == id {
+                self.draft.ai_profile = first.clone();
             }
             self.notice = tr(
                 en,

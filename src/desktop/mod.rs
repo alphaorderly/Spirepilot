@@ -9,8 +9,8 @@ mod style_kit;
 mod theme;
 
 use crate::{
-    coach::{AutoMode, Coach},
-    platform::bridge::{live_snapshot_path, BridgeFeed},
+    coach::Coach,
+    platform::bridge::{live_snapshot_path, BridgeFeed, IpcServer},
     protocol::hud,
 };
 use art_cache::ArtCache;
@@ -23,7 +23,7 @@ use serde_json::Value;
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
     },
     thread,
     time::{Duration, Instant},
@@ -69,6 +69,8 @@ struct Watch {
     hud: Arc<Mutex<Option<Arc<Value>>>>,
     display: Arc<Mutex<Option<Value>>>,
     latest: Arc<Mutex<Option<Live>>>,
+    ipc: Option<Arc<IpcServer>>,
+    wake: Arc<(Mutex<bool>, Condvar)>,
     stop: Arc<AtomicBool>,
 }
 impl Watch {
@@ -80,14 +82,30 @@ impl Watch {
     ) -> Self {
         let latest = Arc::new(Mutex::new(None));
         let stop = Arc::new(AtomicBool::new(false));
+        let wake = Arc::new((Mutex::new(false), Condvar::new()));
         let inbox = Arc::clone(&latest);
         let stopped = Arc::clone(&stop);
         let hud = Arc::new(Mutex::new(None::<Arc<Value>>));
         let outbox = Arc::clone(&hud);
         let display = Arc::new(Mutex::new(None::<Value>));
         let prefs = Arc::clone(&display);
+
+        let path = live_snapshot_path();
+        let ipc = if !replay && !smoke {
+            let wake_cb = Arc::clone(&wake);
+            IpcServer::start(&path, move || {
+                let (lock, cvar) = &*wake_cb;
+                *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+                cvar.notify_one();
+            })
+            .map(Arc::new)
+        } else {
+            None
+        };
+        let ipc_bg = ipc.clone();
+        let wake_bg = Arc::clone(&wake);
+
         thread::spawn(move || {
-            let path = live_snapshot_path();
             let mut writer = hud::Writer::new(path.with_file_name("hud-v2.json"));
             let mut settings_writer = hud::Writer::new(path.with_file_name("hud-settings-v2.json"));
             let mut hud_error = None;
@@ -95,7 +113,15 @@ impl Watch {
             let mut frame = None;
             let mut first = true;
             while !stopped.load(Ordering::Relaxed) {
-                let changed = feed.poll();
+                let mut changed = false;
+                if let Some(ref server) = ipc_bg {
+                    if let Some(pushed) = server.take_frame() {
+                        changed |= feed.accept_push(pushed);
+                    }
+                }
+                if !changed {
+                    changed = feed.poll();
+                }
                 if changed || first {
                     frame = feed.snapshot().cloned().map(Arc::new);
                 }
@@ -112,6 +138,15 @@ impl Watch {
                         })
                     });
                     let settings = prefs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    if let Some(ref server) = ipc_bg {
+                        if let Some(ref s) = settings {
+                            server.send_settings(s);
+                        }
+                        if let Some(c) = current {
+                            server.send_hud(c);
+                        }
+                        server.heartbeat();
+                    }
                     match settings_writer.poll(settings.as_ref()).and_then(|_| writer.poll(current)) {
                         Ok(true) => hud_error = None,
                         Ok(false) if current.is_none() => hud_error = None,
@@ -130,19 +165,39 @@ impl Watch {
                     first = false;
                     ctx.request_repaint_of(ViewportId::ROOT);
                 }
-                thread::sleep(Duration::from_millis(if frame.is_some() {
-                    70
-                } else {
-                    360
-                }));
+                let wait = Duration::from_millis(if frame.is_some() { 20 } else { 250 });
+                let (lock, cvar) = &*wake_bg;
+                let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                if !*guard {
+                    let (g, _) = cvar.wait_timeout(guard, wait).unwrap_or_else(|e| e.into_inner());
+                    guard = g;
+                }
+                *guard = false;
             }
         });
-        Self { latest, stop, hud, display }
+        Self { latest, stop, hud, display, ipc, wake }
+    }
+
+    fn push_outgoing(&self, settings: Value, reply: Option<Value>) {
+        if let Some(ref server) = self.ipc {
+            server.send_settings(&settings);
+            if let Some(ref r) = reply {
+                server.send_hud(r);
+            }
+        }
+        *self.display.lock().unwrap_or_else(|e| e.into_inner()) = Some(settings);
+        *self.hud.lock().unwrap_or_else(|e| e.into_inner()) = reply.map(Arc::new);
+        let (lock, cvar) = &*self.wake;
+        *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        cvar.notify_one();
     }
 }
 impl Drop for Watch {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        let (lock, cvar) = &*self.wake;
+        *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        cvar.notify_all();
     }
 }
 
@@ -187,6 +242,7 @@ impl Desktop {
             .unwrap_or_else(crate::platform::game::data_dir);
         let mut coach = Coach::open(dir);
         coach.set_offline(replay || smoke);
+        coach.start_auto_weight_update();
         let prefs = Preferences::new(&coach.settings);
         let controls = Controls::new(ctx, coach.settings.language == "en", smoke);
         Self {
@@ -236,25 +292,12 @@ impl Desktop {
                     .and_then(|f| self.hud_client.poll_request(f))
                 {
                     match action {
-                        hud::HudAction::Cancel => self.coach.cancel_combat(),
-                        hud::HudAction::SetCombatAutoMode(mode) => {
-                            match self.coach.set_combat_auto_mode(mode) {
-                                Ok(()) => self.prefs.draft.combat_auto_mode = mode,
+                        hud::HudAction::Cancel => self.coach.cancel_explain(),
+                        hud::HudAction::Explain => self.coach.request_explain(),
+                        hud::HudAction::SetRlEnabled(enabled) => {
+                            match self.coach.set_rl_enabled(enabled) {
+                                Ok(()) => self.prefs.draft.rl_enabled = enabled,
                                 Err(e) => self.coach.status = e,
-                            }
-                        }
-                        hud::HudAction::Request { focus, force } => {
-                            let is_map = live
-                                .frame
-                                .as_deref()
-                                .is_some_and(|f| f["screen"] == "map");
-                            if is_map {
-                                self.coach.request_map_replan();
-                            } else {
-                                let retry = force
-                                    || matches!(self.coach.live_state, crate::coach::LiveState::Failed(_));
-                                self.coach
-                                    .request_combat_with_focus(focus.as_deref(), retry);
                             }
                         }
                     }
@@ -274,8 +317,10 @@ impl Desktop {
                 Command::Quit => ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close),
             }
         }
-        if self.coach.busy() {
-            ctx.request_repaint_after(Duration::from_millis(120));
+        if self.coach.rl_pending() {
+            ctx.request_repaint_after(Duration::from_millis(8));
+        } else if self.coach.busy() {
+            ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
     fn sidebar(&mut self, ctx: &egui::Context, en: bool) {
@@ -400,8 +445,10 @@ impl Desktop {
 
                     let (mode_text, mode_color) = if self.replay {
                         ("Offline · Replay", CAUTION)
-                    } else if advice.is_some() {
-                        ("Live · AI", GOLD)
+                    } else if advice.is_some_and(|a| a.explanation.is_some()) {
+                        ("Live · RL + AI", GOLD)
+                    } else if advice.is_some_and(|a| a.rl.as_ref().is_some_and(|r| r.coverage.is_supported())) {
+                        ("Live · RL", POSITIVE)
                     } else {
                         ("Live", MUTED)
                     };
@@ -495,189 +542,216 @@ impl Desktop {
         ui_divider(ui, FrameTone::Iron);
         ui.add_space(6.0);
         use crate::coach::LiveState;
-        let is_combat = screen == "combat";
-        let has_teammates = state["allies"]
+        let is_decision = matches!(
+            screen,
+            "combat"
+                | "reward"
+                | "shop"
+                | "map"
+                | "event"
+                | "ancient"
+                | "rest"
+                | "upgrade"
+                | "selection"
+        ) && state["options"]
             .as_array()
-            .is_some_and(|a| a.iter().filter(|x| x["isSelf"] != true).count() > 0 && a.len() > 1);
-        if is_combat && self.coach.settings.ai_enabled && !matches!(self.coach.live_state, LiveState::NeedsSetup) {
+            .is_some_and(|o| !o.is_empty());
+
+        if is_decision {
+            let rl_enabled = self.coach.settings.rl_enabled;
+            let rl_summary = self.coach.advice.as_ref().and_then(|a| a.rl.as_ref()).map(|r| {
+                (r.coverage.is_supported(), r.win_rate, r.latency_ms)
+            });
+            let rl_supported = rl_summary.is_some_and(|(ok, _, _)| ok);
             ui.horizontal_wrapped(|ui| {
-                let mut focuses: Vec<(&str, &str, &str)> = vec![
-                    ("balanced", "균형", "Balanced"),
-                    ("defensive", "방어", "Safe"),
-                    ("aggressive", "공세", "Kill"),
-                ];
-                if has_teammates {
-                    focuses.push(("coop", "협동", "Co-op"));
-                }
-                for (code, ko, eng) in focuses {
-                    let active = self.coach.combat_focus == code;
-                    if style_kit::ui_tab_button(ui, tr(en, ko, eng), active).clicked() {
-                        let had_briefing = self
-                            .coach
-                            .advice
-                            .as_ref()
-                            .and_then(|a| a.combat_plan.as_ref())
-                            .is_some();
-                        self.coach.combat_focus = code.to_owned();
-                        if had_briefing || self.coach.live_state == LiveState::Waiting {
-                            self.coach.request_combat_with_focus(Some(code), true);
-                        }
-                    }
-                }
-                ui.add_space(6.0);
-                // Quick switch between automatic and manual briefings without opening settings.
-                let mode = self.coach.settings.combat_auto_mode;
-                let (mode_icon, label) = match mode {
-                    AutoMode::Always => (Some(icons::UiIcon::AutoSync), tr(en, "자동", "Auto")),
-                    AutoMode::Danger => (Some(icons::UiIcon::AutoSync), tr(en, "위험 시 자동", "Auto on danger")),
-                    AutoMode::Manual => (Some(icons::UiIcon::ManualHand), tr(en, "수동", "Manual")),
-                    AutoMode::Off => (None, tr(en, "AI 끔", "AI off")),
+                let toggle_label = if rl_enabled {
+                    tr(en, "AI 추천 켬", "AI Recs On")
+                } else {
+                    tr(en, "AI 추천 끔", "AI Recs Off")
                 };
-                let next = match mode {
-                    AutoMode::Always | AutoMode::Danger => AutoMode::Manual,
-                    AutoMode::Manual | AutoMode::Off => AutoMode::Always,
-                };
-                if let Some(ic) = mode_icon {
-                    icons::show(ui, ic, 15.0);
-                }
-                if style_kit::ui_tab_button(ui, label, mode.automatic())
-                    .on_hover_text(tr(en, "클릭해서 자동/수동 전환", "Click to switch automatic/manual"))
+                if style_kit::ui_tab_button(ui, toggle_label, rl_enabled)
+                    .on_hover_text(tr(
+                        en,
+                        "클릭해서 로컬 RL 추천 켜기/끄기",
+                        "Click to toggle AI recommendations on/off",
+                    ))
                     .clicked()
                 {
-                    match self.coach.set_combat_auto_mode(next) {
-                        Ok(()) => self.prefs.draft.combat_auto_mode = next,
+                    let next = !rl_enabled;
+                    match self.coach.set_rl_enabled(next) {
+                        Ok(()) => self.prefs.draft.rl_enabled = next,
                         Err(e) => self.coach.status = e,
                     }
                 }
-                if self.coach.strategy_pending() {
-                    icons::show(ui, icons::UiIcon::AiStrategist, 16.0);
-                    ui.label(RichText::new(tr(en, "전투 전략 수립 중…", "Planning the combat…")).color(MUTED));
+                if !rl_enabled {
+                    ui.label(RichText::new("|").color(DIM));
+                    ui.label(
+                        RichText::new(tr(
+                            en,
+                            "AI 추천이 꺼져 있습니다.",
+                            "AI recommendations are turned off.",
+                        ))
+                        .size(12.5)
+                        .color(MUTED),
+                    );
+                    return;
                 }
+                ui.label(RichText::new("|").color(DIM));
+                // RL engine status chip
+                if let Some((supported, win_rate, latency_ms)) = rl_summary {
+                    if supported {
+                        let wr_part = win_rate
+                            .map(|w| format!(" · WR {w:.1}%"))
+                            .unwrap_or_default();
+                        let label = format!("RL {latency_ms}ms{wr_part}");
+                        ui.label(RichText::new(label).font(bold_font(12.5)).color(POSITIVE));
+                    } else {
+                        ui.label(
+                            RichText::new(tr(en, "RL 미지원", "RL unsupported"))
+                                .font(bold_font(12.5))
+                                .color(CAUTION),
+                        );
+                    }
+                    ui.label(RichText::new("|").color(DIM));
+                }
+
+                // Unified manual AI explanation / fallback button
                 match &self.coach.live_state {
-                    LiveState::Idle if mode == AutoMode::Off => {}
                     LiveState::Waiting => {
-                        ui.label(tr(en, "AI 브리핑 분석 중…", "Analyzing turn…"));
+                        ui.spinner();
+                        ui.label(tr(
+                            en,
+                            if rl_supported {
+                                "AI 설명 생성 중…"
+                            } else {
+                                "AI 직접 분석 중…"
+                            },
+                            if rl_supported {
+                                "Generating AI explanation…"
+                            } else {
+                                "Running AI fallback…"
+                            },
+                        ));
                         if let Some(tex) = icons::texture(ui.ctx(), icons::UiIcon::CloseX) {
-                            if ui.add(egui::Button::image_and_text((tex.id(), egui::vec2(13., 13.)), tr(en, "취소", "Cancel"))).clicked() {
-                                self.coach.cancel_combat();
+                            if ui
+                                .add(egui::Button::image_and_text(
+                                    (tex.id(), egui::vec2(13., 13.)),
+                                    tr(en, "취소", "Cancel"),
+                                ))
+                                .clicked()
+                            {
+                                self.coach.cancel_explain();
                             }
                         } else if ui.button(tr(en, "취소", "Cancel")).clicked() {
-                            self.coach.cancel_combat();
-                        }
-                    }
-                    LiveState::CombatReady => {
-                        if let Some(tex) = icons::texture(ui.ctx(), icons::UiIcon::AiStrategist) {
-                            if ui.add(egui::Button::image_and_text((tex.id(), egui::vec2(15., 15.)), tr(en, "전략 브리핑", "Turn briefing"))).clicked() {
-                                self.coach.request_combat_with_focus(None, false);
-                            }
-                        } else if ui.button(tr(en, "전략 브리핑", "Turn briefing")).clicked() {
-                            self.coach.request_combat_with_focus(None, false);
+                            self.coach.cancel_explain();
                         }
                     }
                     LiveState::Failed(error) => {
                         ui.colored_label(
                             CAUTION,
-                            format!("{} · {error}", tr(en, "AI 추천 실패", "AI request failed")),
+                            format!("{} · {error}", tr(en, "AI 설명 실패", "AI request failed")),
                         );
                         if ui.button(tr(en, "다시 시도", "Retry")).clicked() {
-                            self.coach.request_combat_with_focus(None, true);
+                            self.coach.request_explain();
                         }
                     }
                     LiveState::Idle => {
-                        if let Some(tex) = icons::texture(ui.ctx(), icons::UiIcon::AutoSync) {
-                            if ui.add(egui::Button::image_and_text((tex.id(), egui::vec2(14., 14.)), tr(en, "재분석", "Re-analyze"))).clicked() {
-                                self.coach.request_combat_with_focus(None, true);
-                            }
-                        } else if ui.button(tr(en, "재분석", "Re-analyze")).clicked() {
-                            self.coach.request_combat_with_focus(None, true);
-                        }
-                    }
-                    LiveState::NeedsSetup => {}
-                }
-            });
-            ui.add_space(4.0);
-        } else {
-            match &self.coach.live_state {
-                LiveState::NeedsSetup => {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(tr(
-                            en,
-                            "AI를 연결하면 추천을 볼 수 있습니다.",
-                            "Connect an AI provider for recommendations.",
-                        ));
-                        if ui.button(tr(en, "AI 설정", "AI settings")).clicked() {
-                            self.prefs.tab = preferences::SettingsTab::AiProfiles;
-                            self.page = Page::Settings;
-                        }
-                    });
-                }
-                LiveState::CombatReady => {
-                    if ui.button(tr(en, "전략 브리핑", "Turn briefing")).clicked() {
-                        self.coach.request_combat();
-                    }
-                }
-                LiveState::Waiting => {
-                    if screen == "map" {
-                        let msg = match self.coach.map_replan_reason() {
-                            Some(reason) => format!(
-                                "{} · {reason}",
-                                tr(en, "AI 경로 재계산 중…", "Re-planning route…")
-                            ),
-                            None => tr(en, "AI 경로 계산 중…", "Planning route…").to_owned(),
-                        };
-                        ui.label(msg);
-                    } else {
-                        ui.label(tr(en, "AI 응답 대기 중…", "Waiting for AI…"));
-                    }
-                }
-                LiveState::Failed(error) => {
-                    ui.colored_label(
-                        CAUTION,
-                        format!("{} · {error}", tr(en, "AI 추천 실패", "AI request failed")),
-                    );
-                    if ui.button(tr(en, "다시 시도", "Retry")).clicked() {
-                        self.coach.retry_live();
-                    }
-                }
-                LiveState::Idle => {
-                    let branching_map = screen == "map"
-                        && self.coach.settings.ai_enabled
-                        && !self.replay
-                        && state["options"]
-                            .as_array()
-                            .is_some_and(|opts| {
-                                opts.iter().filter(|o| o["enabled"] != false).count() >= 2
-                            });
-                    if branching_map {
-                        ui.horizontal_wrapped(|ui| {
-                            if let Some(tex) = icons::texture(ui.ctx(), icons::UiIcon::AutoSync) {
+                        if self.coach.has_ai_explainer() {
+                            let has_exp = self
+                                .coach
+                                .advice
+                                .as_ref()
+                                .is_some_and(|a| a.explanation.is_some());
+                            let btn_label = if !rl_supported {
+                                tr(en, "AI 직접 추천", "Ask AI")
+                            } else if has_exp {
+                                tr(en, "AI 설명 다시 받기", "Re-explain")
+                            } else {
+                                tr(en, "AI 설명", "Explain with AI")
+                            };
+                            if let Some(tex) = icons::texture(ui.ctx(), icons::UiIcon::AiStrategist)
+                            {
                                 if ui
                                     .add(egui::Button::image_and_text(
-                                        (tex.id(), egui::vec2(14., 14.)),
-                                        tr(en, "경로 다시 계산", "Re-plan route"),
+                                        (tex.id(), egui::vec2(15., 15.)),
+                                        btn_label,
                                     ))
                                     .clicked()
                                 {
-                                    self.coach.request_map_replan();
+                                    self.coach.request_explain();
                                 }
-                            } else if ui.button(tr(en, "경로 다시 계산", "Re-plan route")).clicked() {
-                                self.coach.request_map_replan();
+                            } else if ui.button(btn_label).clicked() {
+                                self.coach.request_explain();
                             }
-                            if self.coach.map_review_pending() {
-                                ui.label(
-                                    RichText::new(tr(
-                                        en,
-                                        "기존 경로 유지 확인 중…",
-                                        "Verifying existing plan…",
-                                    ))
-                                    .size(12.5)
-                                    .color(MUTED),
-                                );
-                            }
-                        });
-                        ui.add_space(4.0);
+                        } else if ui
+                            .button(tr(en, "AI 설명 설정", "Setup AI Explanation"))
+                            .clicked()
+                        {
+                            self.prefs.tab = preferences::SettingsTab::AiProfiles;
+                            self.page = Page::Settings;
+                        }
                     }
                 }
+            });
+            ui.add_space(4.0);
+
+            // Render manual AI explanation card when present
+            if let Some(exp) = self
+                .coach
+                .advice
+                .as_ref()
+                .and_then(|a| a.explanation.as_ref())
+            {
+                bevel_box(
+                    ui,
+                    FrameTone::Gold,
+                    SURFACE_ALT,
+                    false,
+                    Margin::symmetric(14, 10),
+                    Some(tr(en, "AI 설명", "AI EXPLANATION")),
+                    |ui| {
+                        if !exp.headline.is_empty() {
+                            ui.label(
+                                RichText::new(&exp.headline)
+                                    .font(bold_font(15.5))
+                                    .color(GOLD),
+                            );
+                        }
+                        if !exp.summary.is_empty() {
+                            ui.add_space(2.0);
+                            ui.label(RichText::new(&exp.summary).size(13.5).color(INK));
+                        }
+                        if !exp.alternative_note.is_empty() {
+                            ui.add_space(3.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "{}: {}",
+                                    tr(en, "차선책 비교", "Alternative"),
+                                    exp.alternative_note
+                                ))
+                                .size(12.5)
+                                .color(MUTED),
+                            );
+                        }
+                        if !exp.caveat.is_empty() {
+                            ui.add_space(2.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "{}: {}",
+                                    tr(en, "주의", "Caveat"),
+                                    exp.caveat
+                                ))
+                                .size(12.5)
+                                .color(CAUTION),
+                            );
+                        }
+                        if !exp.model.is_empty() {
+                            ui.add_space(2.0);
+                            ui.label(RichText::new(&exp.model).size(11.5).color(DIM));
+                        }
+                    },
+                );
+                ui.add_space(6.0);
             }
         }
         if screen == "reward" {
@@ -754,25 +828,19 @@ impl eframe::App for Desktop {
                     });
             });
         if !self.replay && !self.smoke {
-            *self
-                .watch
-                .display
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()) =
-                Some(self.hud_client.display_settings(&self.coach.settings));
+            let display_settings = self.hud_client.display_settings(&self.coach.settings);
             let reply = self.live.frame.as_deref().filter(|f| hud::integrated(f)).map(|frame| {
-                self.hud_client.reply_with_combat(
+                self.hud_client.reply_with_context(
                     frame,
                     &self.coach.settings,
                     &self.coach.live_state,
                     self.coach.advice.as_ref(),
                     self.hidden_revision == Some(self.coach.scene_revision()),
                     self.selected_route.as_deref(),
-                    &self.coach.combat_focus,
-                    self.coach.strategy_pending(),
+                    self.coach.has_ai_explainer(),
                 )
             });
-            *self.watch.hud.lock().unwrap_or_else(|e| e.into_inner()) = reply.map(Arc::new);
+            self.watch.push_outgoing(display_settings, reply);
         }
         if self.smoke {
             let waited = self.started.elapsed();

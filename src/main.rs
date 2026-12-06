@@ -4,6 +4,7 @@ mod coach;
 mod desktop;
 mod platform;
 mod protocol;
+mod rl;
 
 use std::path::PathBuf;
 

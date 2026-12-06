@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Net.Sockets;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using Godot;
@@ -34,6 +36,94 @@ internal sealed class Publisher : IDisposable {
         }
     }
 
+    private TcpClient? ipcClient;
+    private NetworkStream? ipcStream;
+    private int ipcPort;
+    private long nextIpcRetry;
+    private readonly object ipcWriteGate = new();
+
+    private void CloseIpc() {
+        lock (ipcWriteGate) {
+            try { ipcStream?.Dispose(); } catch (Exception) { }
+            try { ipcClient?.Dispose(); } catch (Exception) { }
+            ipcStream = null;
+            ipcClient = null;
+            ipcPort = 0;
+        }
+    }
+
+    private bool EnsureIpc(long now) {
+        if (ipcStream != null || now < nextIpcRetry) return false;
+        nextIpcRetry = now + 2000;
+        try {
+            string portFile = Path.Combine(directory, "ipc-v1.port");
+            if (!File.Exists(portFile)) return false;
+            if (!int.TryParse(File.ReadAllText(portFile).Trim(), out int port) || port <= 0 || port > 65535) return false;
+            var client = new TcpClient { NoDelay = true };
+            if (!client.ConnectAsync("127.0.0.1", port).Wait(150)) {
+                client.Dispose();
+                return false;
+            }
+            var stream = client.GetStream();
+            lock (ipcWriteGate) {
+                ipcClient = client;
+                ipcStream = stream;
+                ipcPort = port;
+            }
+            var readerThread = new Thread(() => ReadIpcLoop(client, stream)) {
+                Name = "Spirepilot IPC reader",
+                IsBackground = true
+            };
+            readerThread.Start();
+            return true;
+        } catch (Exception) {
+            CloseIpc();
+            return false;
+        }
+    }
+
+    private void ReadIpcLoop(TcpClient client, NetworkStream stream) {
+        try {
+            using var reader = new StreamReader(stream, Encoding.UTF8, false, 8192, leaveOpen: true);
+            while (!stopping) {
+                string? line = reader.ReadLine();
+                if (line == null) break;
+                if (line.Length == 0) continue;
+                try {
+                    using var doc = JsonDocument.Parse(line);
+                    if (doc.RootElement.TryGetProperty("kind", out var k) &&
+                        doc.RootElement.TryGetProperty("data", out var d) &&
+                        k.GetString() is { Length: > 0 } kind) {
+                        Hud.AcceptPush(kind, d);
+                    }
+                } catch (JsonException) { }
+            }
+        } catch (Exception) {
+        } finally {
+            lock (ipcWriteGate) {
+                if (ReferenceEquals(ipcClient, client)) CloseIpc();
+            }
+        }
+    }
+
+    private bool TryPushFrame(byte[] frameJson) {
+        lock (ipcWriteGate) {
+            if (ipcStream == null) return false;
+            try {
+                ReadOnlySpan<byte> prefix = "{\"kind\":\"frame\",\"data\":"u8;
+                ReadOnlySpan<byte> suffix = "}\n"u8;
+                ipcStream.Write(prefix);
+                ipcStream.Write(frameJson);
+                ipcStream.Write(suffix);
+                ipcStream.Flush();
+                return true;
+            } catch (Exception) {
+                CloseIpc();
+                return false;
+            }
+        }
+    }
+
     private void WriteLoop() {
         byte[]? previous = null;
         long lastWrite = -2000;
@@ -48,10 +138,11 @@ internal sealed class Publisher : IDisposable {
                 if (frame == null && stopping) break;
             }
             if (frame == null) continue;
-            Hud.Poll(directory);
+            long now = Environment.TickCount64;
+            if (EnsureIpc(now)) previous = null;
+            if (ipcStream == null) Hud.Poll(directory);
             try {
                 byte[] payload = JsonSerializer.SerializeToUtf8Bytes(frame);
-                long now = Environment.TickCount64;
                 if (previous != null && payload.AsSpan().SequenceEqual(previous)) {
                     if (now - lastWrite < 1000) continue;
                     if (File.Exists(target)) {
@@ -61,8 +152,10 @@ internal sealed class Publisher : IDisposable {
                     }
                 }
                 frame["seq"] = ++sequence;
+                byte[] wire = JsonSerializer.SerializeToUtf8Bytes(frame);
+                TryPushFrame(wire);
                 Directory.CreateDirectory(directory);
-                File.WriteAllBytes(pending, JsonSerializer.SerializeToUtf8Bytes(frame));
+                File.WriteAllBytes(pending, wire);
                 File.Move(pending, target, true);
                 previous = payload;
                 lastWrite = now;
@@ -71,11 +164,13 @@ internal sealed class Publisher : IDisposable {
                 Thread.Sleep(250);
             }
         }
+        CloseIpc();
         try { File.Delete(pending); } catch (IOException) {} catch (UnauthorizedAccessException) {}
     }
 
     public void Dispose() {
         lock (gate) { stopping = true; Monitor.Pulse(gate); }
+        CloseIpc();
         worker.Join(1000);
     }
 }
@@ -163,7 +258,7 @@ public static class Bridge {
         if (now < nextSample) { if (!Read("hudLayout", hud.RefreshGeometry, now)) hud.Close(); return; }
         HudBindings.BeginSample();
         scene.DecisionOwner = null;
-        nextSample = now + 125;
+        nextSample = now + 40;
         var frame = Base(true);
         var capabilities = new List<string>();
         Read("language", () => {

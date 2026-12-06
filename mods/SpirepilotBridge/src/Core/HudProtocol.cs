@@ -117,6 +117,13 @@ internal sealed class HudPurchase {
     public long Cost { get; set; }
     public long Remaining { get; set; }
 }
+internal sealed class HudExplanation {
+    public string Headline { get; set; } = "";
+    public string Summary { get; set; } = "";
+    public string AlternativeNote { get; set; } = "";
+    public string Caveat { get; set; } = "";
+    public string ModelLabel { get; set; } = "";
+}
 internal sealed class Presentation {
     public string Source { get; set; } = "";
     // The provider and model alone, shown in the panel footer.
@@ -131,6 +138,7 @@ internal sealed class Presentation {
     public HudOption[] Options { get; set; } = Array.Empty<HudOption>();
     public HudRoute[] Routes { get; set; } = Array.Empty<HudRoute>();
     public HudPlan? Plan { get; set; }
+    public HudExplanation? Explanation { get; set; }
 }
 internal sealed class HudReply {
     public string? Screen { get; set; }
@@ -154,15 +162,23 @@ internal sealed class HudReply {
     /// <summary>The briefing's focus enemy for the turn, independent of the highlighted card.</summary>
     public string? FocusTarget { get; set; }
     public string? SelectedRoute { get; set; }
-    public string? CombatAutoMode { get; set; }
-    public string? CombatFocus { get; set; }
-    public bool StrategyPending { get; set; }
-    public string? CombatGuard { get; set; }
+    public bool AiAvailable { get; set; }
+    public bool? RlEnabled { get; set; }
+    public bool RlSupported { get; set; }
+    public double? RlWinRate { get; set; }
+    public bool HasExplanation { get; set; }
+    public string? Error { get; set; }
     public HudLiveTactics? CombatTactics { get; set; }
-    internal DateTime Written;
+    private long writtenTicks;
+    internal DateTime Written {
+        get => new DateTime(System.Threading.Interlocked.Read(ref writtenTicks), DateTimeKind.Utc);
+        set => System.Threading.Interlocked.Exchange(ref writtenTicks, value.ToUniversalTime().Ticks);
+    }
     internal bool Recent {
         get {
-            var age = DateTime.UtcNow - Written;
+            long ticks = System.Threading.Interlocked.Read(ref writtenTicks);
+            if (ticks == 0) return false;
+            var age = DateTime.UtcNow - new DateTime(ticks, DateTimeKind.Utc);
             return age >= TimeSpan.FromSeconds(-1) && age < TimeSpan.FromSeconds(6);
         }
     }
@@ -196,6 +212,13 @@ internal sealed class HudReply {
                 route.Key ??= "";
                 route.Name ??= "";
                 route.Nodes ??= Array.Empty<int[]>();
+            }
+            if (p.Explanation is { } exp) {
+                exp.Headline ??= "";
+                exp.Summary ??= "";
+                exp.AlternativeNote ??= "";
+                exp.Caveat ??= "";
+                exp.ModelLabel ??= "";
             }
             if (p.Plan is { } plan) {
                 plan.Steps ??= Array.Empty<HudStep>();

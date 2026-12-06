@@ -1,3 +1,4 @@
+use crate::rl::RlSearchMode;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -188,13 +189,13 @@ impl Profile {
         }
         Ok(())
     }
-    /// The fast model a new profile of `provider` starts with.
+    /// Default model a new profile of `provider` starts with.
     pub fn default_model(provider: &str) -> &'static str {
         match provider {
-            "openai" => "gpt-6-luna",
-            "deepseek" => "deepseek-flash",
-            "zai" => "glm-5.3-flash",
-            _ => "claude-haiku-5-5",
+            "openai" => "gpt-5.4",
+            "deepseek" => "deepseek-reasoner",
+            "zai" => "glm-5.3",
+            _ => "claude-sonnet-4-6",
         }
     }
     fn legacy(v: &Value) -> Self {
@@ -218,45 +219,6 @@ fn safe_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-}
-
-/// When the coach calls a model during combat without being asked.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum AutoMode {
-    /// No model calls in combat; local analysis and statistics only.
-    Off,
-    /// Only the player's button calls the model (draw continuation still follows its own toggle).
-    Manual,
-    /// Turn start fires only on dangerous turns; mid-turn reanalysis follows the toggles.
-    Danger,
-    /// Every turn start fires; mid-turn reanalysis follows the toggles.
-    #[default]
-    Always,
-}
-impl AutoMode {
-    pub fn automatic(self) -> bool {
-        matches!(self, Self::Danger | Self::Always)
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Always => "always",
-            Self::Danger => "danger",
-            Self::Manual => "manual",
-            Self::Off => "off",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw {
-            "always" => Some(Self::Always),
-            "danger" => Some(Self::Danger),
-            "manual" => Some(Self::Manual),
-            "off" => Some(Self::Off),
-            _ => None,
-        }
-    }
 }
 
 /// Spire Codex skill / ascension bracket used for card tiers and choice statistics.
@@ -362,25 +324,18 @@ pub struct Settings {
     pub show_overlay: bool,
     pub position: String,
     pub font_size: f32,
+    /// Enable local `spire-mentor` RL recommendations across all screens.
+    pub rl_enabled: bool,
+    /// Search depth for local RL combat evaluation.
+    pub rl_search_mode: RlSearchMode,
+    /// Automatically check and download updated `.e2ew` RL weights in the background.
+    pub rl_auto_update_weights: bool,
+    /// Enable manual AI natural-language explanations (never called automatically).
     pub ai_enabled: bool,
-    pub combat_auto_mode: AutoMode,
-    pub combat_auto_continue: bool,
     pub profiles: Vec<Profile>,
-    /// Realtime role: per-turn combat briefings, and every other decision unless routed to analysis.
-    pub live_profile: String,
-    /// Analysis role: whole-combat strategy. Empty runs the coach on the realtime profile alone.
-    pub analysis_profile: String,
-    /// Send map, reward, shop and event decisions to the analysis profile.
-    pub decisions_use_analysis: bool,
-    /// Ask the analysis profile for a strategy when a combat starts or new enemies join.
-    pub auto_strategy: bool,
-    /// Re-brief after ally actions break the plan (multiplayer).
-    pub auto_reanalyze_allies: bool,
-    /// Automatic briefings allowed per player turn; 0 disables them.
-    pub auto_turn_budget: u8,
-    /// Strategy requests allowed per combat; 0 disables them.
-    pub auto_combat_budget: u8,
-    /// Spire Codex skill / ascension bracket for card tiers and public stats.
+    /// Single AI profile used when the user manually requests an explanation (or fallback).
+    pub ai_profile: String,
+    /// Spire Codex skill / ascension bracket for auxiliary choice statistics and tiers.
     pub codex_bracket: CodexBracket,
     /// Active custom tier pack ID stored under `tier-packs/<id>.json` (empty = none).
     pub active_tier_pack: String,
@@ -395,17 +350,12 @@ impl Default for Settings {
             show_overlay: true,
             position: "bottom-left".into(),
             font_size: 14.,
+            rl_enabled: true,
+            rl_search_mode: RlSearchMode::Balanced,
+            rl_auto_update_weights: true,
             ai_enabled: false,
-            combat_auto_mode: AutoMode::Always,
-            combat_auto_continue: true,
             profiles: vec![Profile::default()],
-            live_profile: "default".into(),
-            analysis_profile: String::new(),
-            decisions_use_analysis: false,
-            auto_strategy: true,
-            auto_reanalyze_allies: true,
-            auto_turn_budget: 3,
-            auto_combat_budget: 3,
+            ai_profile: "default".into(),
             codex_bracket: CodexBracket::All,
             active_tier_pack: String::new(),
             tier_display: TierDisplayMode::Both,
@@ -413,6 +363,40 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    /// Deserialize saved settings JSON, migrating legacy `analysis_profile` / `live_profile`
+    /// into the single `ai_profile` field seamlessly.
+    pub fn from_saved_value(v: Value) -> Result<Self, String> {
+        let legacy_analysis = v
+            .get("analysis_profile")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let legacy_live = v
+            .get("live_profile")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let has_ai_profile = v
+            .get("ai_profile")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty());
+        let mut settings: Self = serde_json::from_value(v).map_err(|e| e.to_string())?;
+        if !has_ai_profile {
+            if let Some(id) = legacy_analysis.or(legacy_live) {
+                if settings.profile(&id).is_ok() {
+                    settings.ai_profile = id;
+                }
+            }
+        }
+        if settings.profile(&settings.ai_profile).is_err() {
+            if let Some(first) = settings.profiles.first() {
+                settings.ai_profile = first.id.clone();
+            }
+        }
+        settings.validate()?;
+        Ok(settings)
+    }
+
     pub fn normalized_position(&self) -> &'static str {
         match self.position.as_str() {
             "bottom-left" | "left" | "bottom" => "bottom-left",
@@ -428,25 +412,9 @@ impl Settings {
             .find(|p| p.id == id)
             .ok_or_else(|| "Profile not found".into())
     }
-    /// The analysis-role profile, when one is assigned.
-    pub fn analysis(&self) -> Option<&Profile> {
-        (!self.analysis_profile.is_empty())
-            .then(|| self.profile(&self.analysis_profile).ok())
-            .flatten()
-    }
-    /// Profile that answers non-combat decisions.
-    pub fn decision_profile_id(&self) -> &str {
-        match self.analysis() {
-            Some(p) if self.decisions_use_analysis => &p.id,
-            _ => &self.live_profile,
-        }
-    }
-    /// Profile that plans full act map routes: uses the analysis profile when assigned, else realtime.
-    pub fn map_planner_profile_id(&self) -> &str {
-        match self.analysis() {
-            Some(p) => &p.id,
-            None => &self.live_profile,
-        }
+    /// Active profile for manual AI explanations.
+    pub fn active_ai_profile(&self) -> Result<&Profile, String> {
+        self.profile(&self.ai_profile)
     }
     /// Profiles that read the stored key `name` (a provider's shared key or a dedicated one).
     pub fn key_users(&self, name: &str) -> Vec<&Profile> {
@@ -463,13 +431,7 @@ impl Settings {
                 return Err("Duplicate profile ID".into());
             }
         }
-        self.profile(&self.live_profile)?;
-        if !self.analysis_profile.is_empty() {
-            self.profile(&self.analysis_profile)?;
-        }
-        if self.auto_turn_budget > 10 || self.auto_combat_budget > 10 {
-            return Err("Automatic call budgets must be between 0 and 10".into());
-        }
+        self.profile(&self.ai_profile)?;
         if !matches!(self.language.as_str(), "en" | "ko")
             || !matches!(
                 self.position.as_str(),
@@ -525,9 +487,7 @@ impl Settings {
                 .as_bool()
                 .or_else(|| saved["enabled"].as_bool())
                 .unwrap_or(false),
-            combat_auto_mode: AutoMode::Manual,
-            combat_auto_continue: false,
-            live_profile: saved["liveId"].as_str().unwrap_or(&fallback).into(),
+            ai_profile: saved["liveId"].as_str().unwrap_or(&fallback).into(),
             profiles,
             ..Self::default()
         };
@@ -654,18 +614,22 @@ mod position_tests {
     }
 
     #[test]
-    fn saved_settings_from_before_ai_roles_keep_their_combat_mode() {
-        let mut old = serde_json::to_value(Settings::default()).unwrap();
+    fn saved_settings_migrate_legacy_analysis_or_live_profile_to_single_ai_profile() {
+        let mut s_base = Settings::default();
+        let mut deep = Profile::new();
+        deep.id = "deep".into();
+        deep.model = "claude-opus-4-6".into();
+        s_base.profiles.push(deep);
+        let mut old = serde_json::to_value(&s_base).unwrap();
         let obj = old.as_object_mut().unwrap();
-        for field in ["analysis_profile", "decisions_use_analysis", "auto_strategy", "auto_reanalyze_allies", "auto_turn_budget", "auto_combat_budget"] {
-            obj.remove(field);
-        }
-        obj.insert("combat_auto_mode".into(), "manual".into());
-        let s: Settings = serde_json::from_value(old).unwrap();
-        assert!(s.validate().is_ok());
-        assert_eq!(s.combat_auto_mode, AutoMode::Manual);
-        assert!(s.analysis().is_none());
-        assert_eq!(s.decision_profile_id(), "default");
+        obj.remove("ai_profile");
+        obj.insert("live_profile".into(), "default".into());
+        obj.insert("analysis_profile".into(), "deep".into());
+        obj.insert("combat_auto_mode".into(), "always".into());
+        let migrated = Settings::from_saved_value(old).unwrap();
+        assert_eq!(migrated.ai_profile, "deep");
+        assert!(migrated.rl_enabled);
+        assert!(migrated.rl_auto_update_weights);
     }
 
     #[test]

@@ -191,6 +191,12 @@ internal static class MapReader {
         if (state.CurrentMapCoord is { } current) {
             graph["current"] = new Fields { ["col"] = current.col, ["row"] = current.row };
         }
+        if (state.Map?.BossMapPoint is { } bossPt) {
+            graph["boss"] = new Fields { ["col"] = bossPt.coord.col, ["row"] = bossPt.coord.row };
+        }
+        if (state.Map?.SecondBossMapPoint is { } boss2Pt) {
+            graph["secondBoss"] = new Fields { ["col"] = boss2Pt.coord.col, ["row"] = boss2Pt.coord.row };
+        }
         try {
             if (state.Odds?.UnknownMapPoint is { } odds) {
                 graph["unknownOdds"] = new Fields {
