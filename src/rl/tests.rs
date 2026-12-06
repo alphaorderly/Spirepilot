@@ -244,3 +244,183 @@ fn instinct_evaluates_card_reward_and_map_and_combat_when_weights_present() {
     assert!(combat_rec.choice.is_some());
     assert!(!combat_rec.pv.is_empty(), "expected non-empty combat PV: {:?}", combat_rec);
 }
+
+#[cfg(unix)]
+fn current_rss_kib() -> Option<u64> {
+    let pid = std::process::id().to_string();
+    let out = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &pid])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+
+#[cfg(not(unix))]
+fn current_rss_kib() -> Option<u64> {
+    None
+}
+
+fn summarize_latencies(mut samples_us: Vec<u128>) -> (f64, f64, f64, f64) {
+    samples_us.sort_unstable();
+    let n = samples_us.len().max(1);
+    let mean = samples_us.iter().sum::<u128>() as f64 / n as f64 / 1000.0;
+    let p50 = samples_us[n / 2] as f64 / 1000.0;
+    let p95 = samples_us[((n * 95) / 100).min(n - 1)] as f64 / 1000.0;
+    let max = *samples_us.last().unwrap_or(&0) as f64 / 1000.0;
+    (mean, p50, p95, max)
+}
+
+#[test]
+#[ignore = "Manual resource benchmark: cargo test --release --locked -- --ignored benchmark_inference_resources --nocapture"]
+fn benchmark_inference_resources() {
+    let paths = dev_weights_if_present().expect("dev weights required in ext/spire-mentor");
+    let rss_before = current_rss_kib().unwrap_or(0);
+
+    let load_start = std::time::Instant::now();
+    let mut engine = RlEngine::from_paths(paths);
+
+    let reward_frame = json!({
+        "session": "bench-run",
+        "screen": "reward",
+        "gameVersion": "v0.114.0",
+        "map": sample_map(),
+        "run": {
+            "character": "IRONCLAD",
+            "players": 1,
+            "act": 1,
+            "floor": 1,
+            "hp": 74,
+            "maxHp": 80,
+            "gold": 115,
+            "ascension": 10,
+            "roomType": "Monster",
+            "potionCapacity": 3,
+            "potions": [],
+            "relics": [{"id": "BURNING_BLOOD", "name": "Burning Blood"}],
+            "deck": starter_deck(),
+        },
+        "options": [
+            {"key": "reward:0:POMMEL_STRIKE", "id": "POMMEL_STRIKE", "kind": "card", "name": "Pommel Strike", "cardType": "Attack", "rarity": "Common", "cost": 1, "upgrade": 0, "target": "AnyEnemy", "enabled": true},
+            {"key": "reward:1:SHRUG_IT_OFF", "id": "SHRUG_IT_OFF", "kind": "card", "name": "Shrug It Off", "cardType": "Skill", "rarity": "Common", "cost": 1, "upgrade": 0, "target": "Self", "enabled": true},
+            {"key": "reward:2:ANGER", "id": "ANGER", "kind": "card", "name": "Anger", "cardType": "Attack", "rarity": "Common", "cost": 0, "upgrade": 0, "target": "AnyEnemy", "enabled": true},
+            {"key": "reward:3:SKIP", "id": "SKIP", "kind": "skip", "name": "Skip", "enabled": true}
+        ]
+    });
+    let map_frame = json!({
+        "session": "bench-run",
+        "screen": "map",
+        "gameVersion": "v0.114.0",
+        "map": sample_map(),
+        "run": {
+            "character": "IRONCLAD",
+            "players": 1,
+            "act": 1,
+            "floor": 0,
+            "hp": 80,
+            "maxHp": 80,
+            "gold": 99,
+            "ascension": 10,
+            "potionCapacity": 3,
+            "potions": [],
+            "relics": [{"id": "BURNING_BLOOD", "name": "Burning Blood"}],
+            "deck": starter_deck(),
+        },
+        "options": [
+            {"key": "2,1", "id": "2,1", "kind": "map", "mapKind": "Monster", "name": "Monster", "col": 2, "row": 1, "enabled": true},
+            {"key": "4,1", "id": "4,1", "kind": "map", "mapKind": "Unknown", "name": "Unknown", "col": 4, "row": 1, "enabled": true}
+        ]
+    });
+    let combat_frame = json!({
+        "session": "bench-run",
+        "screen": "combat",
+        "gameVersion": "v0.114.0",
+        "map": sample_map(),
+        "run": {
+            "character": "IRONCLAD",
+            "players": 1,
+            "act": 1,
+            "floor": 1,
+            "turn": 1,
+            "round": 1,
+            "hp": 80,
+            "maxHp": 80,
+            "block": 0,
+            "energy": 3,
+            "maxEnergy": 3,
+            "gold": 99,
+            "ascension": 10,
+            "roomType": "Monster",
+            "potionCapacity": 3,
+            "potions": [],
+            "relics": [{"id": "BURNING_BLOOD", "name": "Burning Blood"}],
+            "deck": starter_deck(),
+            "powers": [],
+            "drawCount": 5,
+            "drawPile": [
+                {"id": "STRIKE_IRONCLAD", "name": "Strike", "cardType": "Attack", "cost": 1, "upgrade": 0, "count": 2},
+                {"id": "DEFEND_IRONCLAD", "name": "Defend", "cardType": "Skill", "cost": 1, "upgrade": 0, "count": 3}
+            ],
+            "discardPile": [],
+            "exhaustPile": []
+        },
+        "enemies": [
+            {
+                "id": "NIBBIT:1",
+                "modelId": "NIBBIT",
+                "name": "Nibbit",
+                "hp": 42,
+                "maxHp": 42,
+                "block": 0,
+                "hittable": true,
+                "powers": [],
+                "moveId": "BUTT_MOVE",
+                "intents": [{"kind": "Attack", "damage": 12, "hits": 1}]
+            }
+        ],
+        "options": [
+            {"key": "hand:1:BASH", "id": "BASH", "kind": "card", "name": "Bash", "cardType": "Attack", "rarity": "Basic", "cost": 2, "upgrade": 0, "target": "AnyEnemy", "targets": ["NIBBIT:1"], "playable": true, "enabled": true, "damage": 8},
+            {"key": "hand:2:STRIKE_IRONCLAD", "id": "STRIKE_IRONCLAD", "kind": "card", "name": "Strike", "cardType": "Attack", "rarity": "Basic", "cost": 1, "upgrade": 0, "target": "AnyEnemy", "targets": ["NIBBIT:1"], "playable": true, "enabled": true, "damage": 6},
+            {"key": "hand:3:STRIKE_IRONCLAD", "id": "STRIKE_IRONCLAD", "kind": "card", "name": "Strike", "cardType": "Attack", "rarity": "Basic", "cost": 1, "upgrade": 0, "target": "AnyEnemy", "targets": ["NIBBIT:1"], "playable": true, "enabled": true, "damage": 6},
+            {"key": "hand:4:STRIKE_IRONCLAD", "id": "STRIKE_IRONCLAD", "kind": "card", "name": "Strike", "cardType": "Attack", "rarity": "Basic", "cost": 1, "upgrade": 0, "target": "AnyEnemy", "targets": ["NIBBIT:1"], "playable": true, "enabled": true, "damage": 6},
+            {"key": "hand:5:DEFEND_IRONCLAD", "id": "DEFEND_IRONCLAD", "kind": "card", "name": "Defend", "cardType": "Skill", "rarity": "Basic", "cost": 1, "upgrade": 0, "target": "Self", "targets": [], "playable": true, "enabled": true, "block": 5},
+            {"key": "END_TURN", "id": "END_TURN", "kind": "endTurn", "name": "End Turn", "enabled": true}
+        ]
+    });
+
+    // Warmup + model load
+    let warm = engine.evaluate(&reward_frame, RlSearchMode::Fast, true);
+    assert!(warm.coverage.is_supported());
+    let cold_load_ms = load_start.elapsed().as_secs_f64() * 1000.0;
+    let rss_loaded = current_rss_kib().unwrap_or(0);
+
+    let mut run_bench = |name: &str, frame: &serde_json::Value, mode: RlSearchMode, iters: usize| {
+        let mut samples = Vec::with_capacity(iters);
+        let wall = std::time::Instant::now();
+        for _ in 0..iters {
+            let t0 = std::time::Instant::now();
+            let rec = engine.evaluate(frame, mode, true);
+            assert!(rec.coverage.is_supported());
+            samples.push(t0.elapsed().as_micros());
+        }
+        let total_ms = wall.elapsed().as_secs_f64() * 1000.0;
+        let (mean, p50, p95, max) = summarize_latencies(samples);
+        let rss_now = current_rss_kib().unwrap_or(0);
+        println!(
+            "BENCH|{name}|iters={iters}|mean={mean:.2}ms|p50={p50:.2}ms|p95={p95:.2}ms|max={max:.2}ms|total={total_ms:.1}ms|rss={:.1}MB",
+            rss_now as f64 / 1024.0
+        );
+    };
+
+    println!(
+        "BENCH|cold_load|ms={cold_load_ms:.1}|rss_before={:.1}MB|rss_loaded={:.1}MB|delta={:.1}MB",
+        rss_before as f64 / 1024.0,
+        rss_loaded as f64 / 1024.0,
+        rss_loaded.saturating_sub(rss_before) as f64 / 1024.0
+    );
+
+    run_bench("reward_fast", &reward_frame, RlSearchMode::Fast, 50);
+    run_bench("map_fast", &map_frame, RlSearchMode::Fast, 50);
+    run_bench("combat_fast", &combat_frame, RlSearchMode::Fast, 50);
+    run_bench("combat_balanced_80sims", &combat_frame, RlSearchMode::Balanced, 10);
+    run_bench("combat_deep_240sims", &combat_frame, RlSearchMode::Deep, 5);
+}

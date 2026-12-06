@@ -114,17 +114,19 @@ impl RlEngine {
         search_mode: RlSearchMode,
         en: bool,
     ) -> RlRecommendation {
-        let Some(advisor) = self.advisor.as_ref() else {
+        if self.advisor.is_none() {
             return RlRecommendation::unsupported(if en {
                 "RL model weights not downloaded yet — downloading in background or check Settings."
             } else {
                 "RL 모델 가중치가 아직 없습니다 — 자동 다운로드 중이거나 설정에서 확인하세요."
             });
-        };
+        }
 
         let sess = frame["session"].as_str().unwrap_or("");
         if !sess.is_empty() && sess != self.last_session_id {
-            let _ = advisor.reset("new session");
+            if let Some(advisor) = self.advisor.as_ref() {
+                let _ = advisor.reset("new session");
+            }
             self.mirror = AdvisorMirror::new(true, false);
             self.session.clear();
             self.last_session_id = sess.to_owned();
@@ -138,7 +140,7 @@ impl RlEngine {
         let t0 = Instant::now();
         let sims = search_mode.mcts_sims();
         let cfg = RecommendConfig {
-            sims: sims.max(200),
+            sims: sims.max(80),
             hidden_info: HONEST_HIDDEN_INFO.to_owned(),
             c_puct: Some(HONEST_C_PUCT),
             draw_widening_c: Some(HONEST_DRAW_WIDENING_C),
@@ -153,16 +155,33 @@ impl RlEngine {
             }
         }
 
-        let mut log = Vec::new();
-        let ctx = Context {
-            names: &self.names,
-            cfg: Some(&cfg),
-            mirror: Some(&mut self.mirror),
-            session: Some(&mut self.session),
-            sims: (sims > 0).then_some(sims),
-        };
+        // In Balanced / Deep modes, run honest beliefdraw PIMC MCTS on combat actions
+        // (falling back to Instinct if MCTS declines the encounter).
+        if req.advice_for == "combat_action" && sims > 0 {
+            if let Some(mcts) = self.try_combat_mcts(&state, &cfg) {
+                let ms = t0.elapsed().as_millis().min(u32::MAX as u128) as u32;
+                let lethal = detect_plan_lethal(&mcts);
+                if let Ok(rec) =
+                    adapter::parse_advice(&mcts, req.advice_for, &req.mapping, ms, lethal)
+                {
+                    return rec;
+                }
+            }
+        }
 
-        let raw_advice = match advisor.advise(&state, req.advice_for, ctx, &mut log) {
+        let mut log = Vec::new();
+        let raw_advice = {
+            let advisor = self.advisor.as_ref().unwrap();
+            let ctx = Context {
+                names: &self.names,
+                cfg: Some(&cfg),
+                mirror: Some(&mut self.mirror),
+                session: Some(&mut self.session),
+                sims: (sims > 0).then_some(sims),
+            };
+            advisor.advise(&state, req.advice_for, ctx, &mut log)
+        };
+        let raw_advice = match raw_advice {
             Ok(a) => a,
             Err(err) => {
                 // On combat screens where Instinct declines (e.g. unsupported build/character)
