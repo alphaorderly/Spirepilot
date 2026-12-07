@@ -10,7 +10,10 @@ mod theme;
 
 use crate::{
     coach::Coach,
-    platform::bridge::{live_snapshot_path, BridgeFeed, IpcServer},
+    platform::{
+        bridge::{live_snapshot_path, BridgeFeed, IpcServer},
+        updater::{self, AppUpdater, UpdateState},
+    },
     protocol::hud,
 };
 use art_cache::ArtCache;
@@ -206,6 +209,8 @@ struct Desktop {
     hud_client: hud::Client,
     live: Live,
     coach: Coach,
+    updater: AppUpdater,
+    bridge_outdated: bool,
     prefs: Preferences,
     controls: Controls,
     art: ArtCache,
@@ -240,9 +245,14 @@ impl Desktop {
             .as_ref()
             .map(|s| s.path().to_owned())
             .unwrap_or_else(crate::platform::game::data_dir);
-        let mut coach = Coach::open(dir);
+        let mut coach = Coach::open(dir.clone());
         coach.set_offline(replay || smoke);
         coach.start_auto_weight_update();
+        let mut updater = AppUpdater::new(ctx.clone(), dir, replay || smoke);
+        if !replay && !smoke && coach.settings.app_auto_update {
+            updater.check(true);
+        }
+        let bridge_outdated = !replay && !smoke && crate::platform::game::bridge_update_needed();
         let prefs = Preferences::new(&coach.settings);
         let controls = Controls::new(ctx, coach.settings.language == "en", smoke);
         Self {
@@ -250,6 +260,8 @@ impl Desktop {
             hud_client: hud::Client::new(),
             live: Live::default(),
             coach,
+            updater,
+            bridge_outdated,
             prefs,
             controls,
             art: ArtCache::new(ctx.clone()),
@@ -316,6 +328,9 @@ impl Desktop {
             self.live = live;
         }
         self.coach.poll();
+        if self.updater.poll() {
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
+        }
         for command in self.controls.pending() {
             match command {
                 Command::Settings => self.page = Page::Settings,
@@ -331,7 +346,7 @@ impl Desktop {
             ctx.request_repaint_after(Duration::from_millis(8));
         } else if self.coach.auto_ai_pending() {
             ctx.request_repaint_after(Duration::from_millis(50));
-        } else if self.coach.busy() {
+        } else if self.coach.busy() || self.updater.busy() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
@@ -347,11 +362,19 @@ impl Desktop {
                     let (emblem_rect, _) =
                         ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::hover());
                     paint_brand_emblem(ui.painter(), emblem_rect);
-                    ui.label(
-                        RichText::new("Spirepilot")
-                            .font(bold_font(18.0))
-                            .color(INK),
-                    );
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.label(
+                            RichText::new("Spirepilot")
+                                .font(bold_font(18.0))
+                                .color(INK),
+                        );
+                        ui.label(
+                            RichText::new(format!("v{}", updater::current_version()))
+                                .size(11.5)
+                                .color(DIM),
+                        );
+                    });
                 });
                 ui.add_space(12.0);
                 ui_divider(ui, FrameTone::Iron);
@@ -418,6 +441,149 @@ impl Desktop {
                             }),
                     );
                 });
+
+                if self.updater.banner_visible() {
+                    ui.add_space(10.0);
+                    let mut start_download = false;
+                    let mut start_install = false;
+                    let mut open_details = false;
+                    let mut dismiss = false;
+                    bevel_box(
+                        ui,
+                        FrameTone::Gold,
+                        SURFACE_ALT,
+                        false,
+                        Margin::symmetric(12, 10),
+                        None,
+                        |ui| {
+                            ui.spacing_mut().item_spacing.y = 6.0;
+                            match &self.updater.state {
+                                UpdateState::Available(info) => {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(if en {
+                                                format!("Update {}", info.tag)
+                                            } else {
+                                                format!("새 버전 {}", info.tag)
+                                            })
+                                            .font(bold_font(13.0))
+                                            .color(GOLD),
+                                        );
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                if ui
+                                                    .small_button("×")
+                                                    .on_hover_text(tr(en, "닫기", "Dismiss"))
+                                                    .clicked()
+                                                {
+                                                    dismiss = true;
+                                                }
+                                            },
+                                        );
+                                    });
+                                    ui.horizontal_wrapped(|ui| {
+                                        if style_kit::ui_button(
+                                            ui,
+                                            tr(en, "지금 업데이트", "Update now"),
+                                            FrameTone::Gold,
+                                            true,
+                                        )
+                                        .clicked()
+                                        {
+                                            start_download = true;
+                                        }
+                                        if ui.small_button(tr(en, "상세", "Details")).clicked() {
+                                            open_details = true;
+                                        }
+                                    });
+                                }
+                                UpdateState::Downloading { info, percent, .. } => {
+                                    ui.label(
+                                        RichText::new(if en {
+                                            format!("Downloading {}… {}%", info.tag, percent)
+                                        } else {
+                                            format!("{} 다운로드 중… {}%", info.tag, percent)
+                                        })
+                                        .size(12.5)
+                                        .color(GOLD),
+                                    );
+                                    ui.add(
+                                        egui::ProgressBar::new((*percent as f32) / 100.0)
+                                            .desired_height(6.0),
+                                    );
+                                }
+                                UpdateState::ReadyToInstall { info, .. } => {
+                                    ui.label(
+                                        RichText::new(if en {
+                                            format!("{} ready to install", info.tag)
+                                        } else {
+                                            format!("{} 설치 준비됨", info.tag)
+                                        })
+                                        .font(bold_font(12.5))
+                                        .color(POSITIVE),
+                                    );
+                                    if style_kit::ui_button(
+                                        ui,
+                                        tr(en, "설치 후 재시작", "Install & Restart"),
+                                        FrameTone::Gold,
+                                        true,
+                                    )
+                                    .clicked()
+                                    {
+                                        start_install = true;
+                                    }
+                                }
+                                UpdateState::Installing { version } => {
+                                    ui.horizontal(|ui| {
+                                        ui.spinner();
+                                        ui.label(
+                                            RichText::new(if en {
+                                                format!("Installing v{version}…")
+                                            } else {
+                                                format!("v{version} 설치 중…")
+                                            })
+                                            .size(12.5)
+                                            .color(GOLD),
+                                        );
+                                    });
+                                }
+                                _ => {}
+                            }
+                        },
+                    );
+                    if dismiss {
+                        self.updater.dismiss_banner();
+                    }
+                    if open_details {
+                        self.prefs.tab = preferences::SettingsTab::General;
+                        self.page = Page::Settings;
+                    }
+                    if start_download {
+                        self.updater.download_and_install();
+                    }
+                    if start_install && self.updater.install_ready() {
+                        ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
+                    }
+                }
+
+                if self.bridge_outdated && self.page != Page::Settings {
+                    ui.add_space(6.0);
+                    if ui
+                        .small_button(
+                            RichText::new(tr(
+                                en,
+                                "브리지 갱신 필요 → 설정",
+                                "Bridge update needed → Settings",
+                            ))
+                            .color(CAUTION),
+                        )
+                        .clicked()
+                    {
+                        self.prefs.tab = preferences::SettingsTab::General;
+                        self.page = Page::Settings;
+                    }
+                }
 
                 // Bottom-anchored Metadata Ledger
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
@@ -902,6 +1068,7 @@ impl eframe::App for Desktop {
         self.tick(ctx);
         let en = self.coach.settings.language == "en";
         self.sidebar(ctx, en);
+        let mut request_exit = false;
         egui::CentralPanel::default()
             .frame(Frame::new().fill(BG).inner_margin(24))
             .show(ctx, |ui| {
@@ -911,7 +1078,14 @@ impl eframe::App for Desktop {
                     .show(ui, |ui| {
                         match self.page {
                             Page::Live => self.live_page(ui, en),
-                            Page::Settings => self.prefs.settings_hub(ui, &mut self.coach, en),
+                            Page::Settings => self.prefs.settings_hub(
+                                ui,
+                                &mut self.coach,
+                                &mut self.updater,
+                                &mut self.bridge_outdated,
+                                &mut request_exit,
+                                en,
+                            ),
                         }
                         if !self.prefs.notice.is_empty() {
                             ui.separator();
@@ -933,6 +1107,9 @@ impl eframe::App for Desktop {
                         }
                     });
             });
+        if request_exit {
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
+        }
         if !self.replay && !self.smoke {
             let display_settings = self.hud_client.display_settings(&self.coach.settings);
             let reply = self.live.frame.as_deref().filter(|f| hud::integrated(f)).map(|frame| {

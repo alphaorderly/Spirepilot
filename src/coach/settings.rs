@@ -332,6 +332,8 @@ pub struct Settings {
     pub rl_search_mode: RlSearchMode,
     /// Automatically check and download updated `.e2ew` RL weights in the background.
     pub rl_auto_update_weights: bool,
+    /// Automatically check for new Spirepilot releases on startup.
+    pub app_auto_update: bool,
     /// Enable manual AI natural-language explanations (never called automatically).
     pub ai_enabled: bool,
     /// Automatically run AI recommendations on co-op multiplayer non-combat screens (excludes combat).
@@ -358,6 +360,7 @@ impl Default for Settings {
             combat_rl_enabled: true,
             rl_search_mode: RlSearchMode::Balanced,
             rl_auto_update_weights: true,
+            app_auto_update: true,
             ai_enabled: false,
             coop_auto_ai: false,
             profiles: vec![Profile::default()],
@@ -646,6 +649,7 @@ mod position_tests {
         assert_eq!(migrated.ai_profile, "deep");
         assert!(migrated.rl_enabled);
         assert!(migrated.rl_auto_update_weights);
+        assert!(migrated.app_auto_update);
     }
 
     #[test]

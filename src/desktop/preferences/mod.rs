@@ -3,11 +3,14 @@ use super::{
         bevel_box, section_box, ui_bar_note, ui_button, ui_divider, ui_shortcut_row, ui_tab_button,
         FrameTone,
     },
-    theme::{bold_font, tr, GOLD, INK, MUTED, SURFACE_ALT},
+    theme::{bold_font, tr, CAUTION, DIM, GOLD, INK, MUTED, POSITIVE, SURFACE_ALT},
 };
 #[cfg(test)]
 use crate::coach::CodexBracket;
-use crate::coach::{Coach, Settings};
+use crate::{
+    coach::{Coach, Settings},
+    platform::updater::{self, AppUpdater, UpdateState},
+};
 use eframe::egui::{self, Margin, RichText, TextEdit};
 use std::path::Path;
 
@@ -99,7 +102,15 @@ impl Preferences {
         }
     }
 
-    pub fn settings_hub(&mut self, ui: &mut egui::Ui, coach: &mut Coach, en: bool) {
+    pub fn settings_hub(
+        &mut self,
+        ui: &mut egui::Ui,
+        coach: &mut Coach,
+        updater: &mut AppUpdater,
+        bridge_outdated: &mut bool,
+        request_exit: &mut bool,
+        en: bool,
+    ) {
         ui.label(
             RichText::new(tr(en, "설정", "Settings"))
                 .font(bold_font(24.0))
@@ -122,14 +133,24 @@ impl Preferences {
         ui_divider(ui, FrameTone::Iron);
         ui.add_space(8.0);
         match self.tab {
-            SettingsTab::General => self.settings_general(ui, coach, en),
+            SettingsTab::General => {
+                self.settings_general(ui, coach, updater, bridge_outdated, request_exit, en)
+            }
             SettingsTab::CardTiers => self.settings_card_tiers(ui, coach, en),
             SettingsTab::Codex => self.settings_codex(ui, coach, en),
             SettingsTab::AiProfiles => self.ai_settings(ui, coach, en),
         }
     }
 
-    fn settings_general(&mut self, ui: &mut egui::Ui, coach: &mut Coach, en: bool) {
+    fn settings_general(
+        &mut self,
+        ui: &mut egui::Ui,
+        coach: &mut Coach,
+        updater: &mut AppUpdater,
+        bridge_outdated: &mut bool,
+        request_exit: &mut bool,
+        en: bool,
+    ) {
         section_box(
             ui,
             tr(en, "언어 및 인게임 오버레이", "Language & In-Game Overlay"),
@@ -212,9 +233,25 @@ impl Preferences {
         section_box(
             ui,
             tr(en, "게임 브리지 연결", "Game Bridge Connection"),
-            FrameTone::Iron,
+            if *bridge_outdated {
+                FrameTone::Gold
+            } else {
+                FrameTone::Iron
+            },
             |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
+                if *bridge_outdated {
+                    ui_bar_note(
+                        ui,
+                        CAUTION,
+                        tr(
+                            en,
+                            "새 앱 버전에 포함된 게임 브리지로 갱신할 수 있습니다. 게임을 종료한 뒤 아래 버튼을 눌러 주세요.",
+                            "A newer bundled game bridge is available. Close the game and click below to update it.",
+                        ),
+                        CAUTION,
+                    );
+                }
                 if ui_button(
                     ui,
                     tr(
@@ -222,20 +259,27 @@ impl Preferences {
                         "Steam 게임에 브리지 설치 / 갱신",
                         "Install / update bridge in Steam game",
                     ),
-                    FrameTone::Iron,
+                    if *bridge_outdated {
+                        FrameTone::Gold
+                    } else {
+                        FrameTone::Iron
+                    },
                     true,
                 )
                 .clicked()
                 {
                     self.notice = match crate::platform::game::install_bridge() {
-                        Ok(path) => format!(
-                            "{} · {path}",
-                            tr(
-                                en,
-                                "설치했습니다. 게임을 다시 시작하세요",
-                                "Installed — restart the game"
+                        Ok(path) => {
+                            *bridge_outdated = false;
+                            format!(
+                                "{} · {path}",
+                                tr(
+                                    en,
+                                    "설치했습니다. 게임을 다시 시작하세요",
+                                    "Installed — restart the game"
+                                )
                             )
-                        ),
+                        }
                         Err(e) => e,
                     };
                 }
@@ -251,6 +295,9 @@ impl Preferences {
                 );
             },
         );
+
+        ui.add_space(12.0);
+        self.settings_app_update(ui, coach, updater, request_exit, en);
 
         ui.add_space(12.0);
         section_box(
@@ -339,6 +386,282 @@ impl Preferences {
                         );
                     },
                 );
+            },
+        );
+    }
+
+    fn settings_app_update(
+        &mut self,
+        ui: &mut egui::Ui,
+        coach: &mut Coach,
+        updater: &mut AppUpdater,
+        request_exit: &mut bool,
+        en: bool,
+    ) {
+        let tone = match updater.state {
+            UpdateState::Available(_)
+            | UpdateState::Downloading { .. }
+            | UpdateState::ReadyToInstall { .. }
+            | UpdateState::Installing { .. } => FrameTone::Gold,
+            _ => FrameTone::Iron,
+        };
+        section_box(
+            ui,
+            tr(en, "앱 자동 업데이트", "App Auto-Update"),
+            tone,
+            |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                let cur_ver = updater::current_version();
+                let sha = updater::short_sha();
+                let version_label = if sha.is_empty() {
+                    format!("{}: v{cur_ver}", tr(en, "현재 버전", "Current version"))
+                } else {
+                    format!(
+                        "{}: v{cur_ver} ({sha})",
+                        tr(en, "현재 버전", "Current version")
+                    )
+                };
+                ui.label(RichText::new(version_label).font(bold_font(13.5)).color(INK));
+
+                let mut auto_check = self.draft.app_auto_update;
+                if ui
+                    .checkbox(
+                        &mut auto_check,
+                        tr(
+                            en,
+                            "앱 시작 시 GitHub 릴리즈 자동 확인",
+                            "Automatically check GitHub Releases on startup",
+                        ),
+                    )
+                    .changed()
+                {
+                    self.draft.app_auto_update = auto_check;
+                    if let Err(err) = coach.set_app_auto_update(auto_check) {
+                        self.notice = err;
+                    }
+                }
+
+                let mut trigger_check = false;
+                let mut trigger_download = false;
+                let mut trigger_install = false;
+                let mut open_url: Option<String> = None;
+
+                match &updater.state {
+                    UpdateState::Idle => {
+                        ui.label(
+                            RichText::new(tr(
+                                en,
+                                "GitHub 최신 릴리즈를 확인해 새 버전을 원클릭으로 설치합니다.",
+                                "Checks the latest GitHub Release for one-click verified updates.",
+                            ))
+                            .size(12.5)
+                            .color(MUTED),
+                        );
+                    }
+                    UpdateState::Checking { .. } => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(
+                                RichText::new(tr(
+                                    en,
+                                    "최신 릴리즈 확인 중…",
+                                    "Checking for updates…",
+                                ))
+                                .color(MUTED),
+                            );
+                        });
+                    }
+                    UpdateState::UpToDate { latest } => {
+                        ui.label(
+                            RichText::new(if en {
+                                format!("Spirepilot is up to date (v{latest}).")
+                            } else {
+                                format!("최신 버전입니다 (v{latest}).")
+                            })
+                            .color(POSITIVE),
+                        );
+                    }
+                    UpdateState::Available(info) => {
+                        ui.label(
+                            RichText::new(if en {
+                                format!("New version available: {}", info.tag)
+                            } else {
+                                format!("새 버전을 사용할 수 있습니다: {}", info.tag)
+                            })
+                            .font(bold_font(14.0))
+                            .color(GOLD),
+                        );
+                        if !info.notes.is_empty() {
+                            bevel_box(
+                                ui,
+                                FrameTone::Iron,
+                                SURFACE_ALT,
+                                false,
+                                Margin::symmetric(12, 10),
+                                Some(tr(en, "변경 사항", "Release notes")),
+                                |ui| {
+                                    let preview: String = info
+                                        .notes
+                                        .lines()
+                                        .take(10)
+                                        .collect::<Vec<_>>()
+                                        .join("\n");
+                                    ui.label(RichText::new(preview).size(12.5).color(MUTED));
+                                },
+                            );
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            let primary_label = if info.asset.is_some() {
+                                tr(en, "업데이트 다운로드 및 설치", "Download & Install Update")
+                            } else {
+                                tr(en, "릴리즈 페이지 열기", "Open Release Page")
+                            };
+                            if ui_button(ui, primary_label, FrameTone::Gold, true).clicked() {
+                                trigger_download = true;
+                            }
+                            if ui_button(
+                                ui,
+                                tr(en, "릴리즈 노트 보기", "View Release Notes"),
+                                FrameTone::Iron,
+                                true,
+                            )
+                            .clicked()
+                            {
+                                open_url = Some(info.release_url.clone());
+                            }
+                        });
+                    }
+                    UpdateState::Downloading {
+                        info,
+                        downloaded,
+                        total,
+                        percent,
+                    } => {
+                        let progress_text = if *total > 0 {
+                            let dl_mb = (*downloaded as f64) / (1024.0 * 1024.0);
+                            let tot_mb = (*total as f64) / (1024.0 * 1024.0);
+                            if en {
+                                format!(
+                                    "Downloading {}… {:.1} / {:.1} MB ({}%)",
+                                    info.tag, dl_mb, tot_mb, percent
+                                )
+                            } else {
+                                format!(
+                                    "{} 다운로드 중… {:.1} / {:.1} MB ({}%)",
+                                    info.tag, dl_mb, tot_mb, percent
+                                )
+                            }
+                        } else if en {
+                            format!("Downloading {}… {}%", info.tag, percent)
+                        } else {
+                            format!("{} 다운로드 중… {}%", info.tag, percent)
+                        };
+                        ui.label(RichText::new(progress_text).color(GOLD));
+                        ui.add(
+                            egui::ProgressBar::new((*percent as f32) / 100.0)
+                                .desired_height(8.0)
+                                .show_percentage(),
+                        );
+                    }
+                    UpdateState::ReadyToInstall { info, .. } => {
+                        ui.label(
+                            RichText::new(if en {
+                                format!("{} downloaded and verified.", info.tag)
+                            } else {
+                                format!("{} 다운로드 및 무결성 검증을 완료했습니다.", info.tag)
+                            })
+                            .color(POSITIVE),
+                        );
+                        if ui_button(
+                            ui,
+                            tr(en, "설치 후 재시작", "Install & Restart"),
+                            FrameTone::Gold,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            trigger_install = true;
+                        }
+                    }
+                    UpdateState::Installing { version } => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(
+                                RichText::new(if en {
+                                    format!("Installing v{version} and restarting…")
+                                } else {
+                                    format!("v{version} 설치 및 재시작 중…")
+                                })
+                                .color(GOLD),
+                            );
+                        });
+                    }
+                    UpdateState::ManualReady { version, path } => {
+                        ui.label(
+                            RichText::new(if en {
+                                format!(
+                                    "Verified v{version} downloaded to: {}",
+                                    path.display()
+                                )
+                            } else {
+                                format!(
+                                    "검증된 v{version} 파일이 다운로드되었습니다: {}",
+                                    path.display()
+                                )
+                            })
+                            .color(POSITIVE),
+                        );
+                    }
+                    UpdateState::Error(err) => {
+                        ui.label(
+                            RichText::new(format!(
+                                "{}: {err}",
+                                tr(en, "업데이트 오류", "Update error")
+                            ))
+                            .color(CAUTION),
+                        );
+                    }
+                }
+
+                ui.horizontal_wrapped(|ui| {
+                    if ui_button(
+                        ui,
+                        tr(en, "업데이트 확인", "Check for updates"),
+                        FrameTone::Iron,
+                        !updater.busy(),
+                    )
+                    .clicked()
+                    {
+                        trigger_check = true;
+                    }
+                    if ui
+                        .small_button(
+                            RichText::new(tr(en, "GitHub 릴리즈", "GitHub Releases"))
+                                .color(DIM),
+                        )
+                        .clicked()
+                    {
+                        open_url = Some(format!(
+                            "https://github.com/{}/releases",
+                            updater::REPO
+                        ));
+                    }
+                });
+
+                if trigger_check {
+                    updater.check(false);
+                }
+                if trigger_download {
+                    updater.download_and_install();
+                }
+                if trigger_install && updater.install_ready() {
+                    *request_exit = true;
+                }
+                if let Some(url) = open_url {
+                    if let Err(err) = updater::open_external_url(&url) {
+                        self.notice = err;
+                    }
+                }
             },
         );
     }

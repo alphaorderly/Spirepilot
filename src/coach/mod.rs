@@ -367,6 +367,21 @@ impl Coach {
         Ok(())
     }
 
+    pub fn set_app_auto_update(&mut self, enabled: bool) -> Result<(), String> {
+        if self.protected_storage {
+            return Err("Existing settings could not be read".into());
+        }
+        if self.settings.app_auto_update == enabled {
+            return Ok(());
+        }
+        let mut proposed = self.settings.clone();
+        proposed.app_auto_update = enabled;
+        let bytes = serde_json::to_vec_pretty(&proposed).map_err(|e| e.to_string())?;
+        settings::atomic_write(&self.dir.join(PREFS), &bytes)?;
+        self.settings.app_auto_update = enabled;
+        Ok(())
+    }
+
     pub fn set_combat_rl_enabled(&mut self, enabled: bool) -> Result<(), String> {
         if self.protected_storage {
             return Err("Existing settings could not be read".into());

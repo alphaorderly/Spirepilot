@@ -218,6 +218,16 @@ pub fn install_bridge() -> Result<String, String> {
     install_at(&mod_dir(&root)).map_err(|e| e.to_string())
 }
 
+/// Returns `true` when SpirepilotBridge is already installed in the Steam game folder
+/// but differs from the bridge bundled in this app version (e.g. after an app update).
+pub fn bridge_update_needed() -> bool {
+    let Some(root) = game_dir() else {
+        return false;
+    };
+    let dest = mod_dir(&root).join("mods").join(MOD_ID);
+    dest.exists() && !matches_release(&dest)
+}
+
 fn install_at(base: &Path) -> io::Result<String> {
     let mods = base.join("mods");
     fs::create_dir_all(&mods)?;

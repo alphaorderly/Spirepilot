@@ -7,9 +7,33 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: spirepilot-release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  prepare:
+    name: Resolve release version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      already_published: ${{ steps.version.outputs.already_published }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Compute next release version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/publish-release.py --resolve-version
+
   package:
     name: ${{ matrix.package }}
+    needs: prepare
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
@@ -44,6 +68,9 @@ jobs:
             choco install nsis -y --no-progress
           }
       - name: Build native package
+        env:
+          SPIREPILOT_APP_VERSION: ${{ needs.prepare.outputs.version }}
+          SPIREPILOT_BUILD_SHA: ${{ github.sha }}
         run: python scripts/package-native.py
       - name: Provide software OpenGL on the Windows CI runner
         if: runner.os == 'Windows'
@@ -67,16 +94,14 @@ jobs:
           path: out/${{ matrix.package }}
           archive: false
           if-no-files-found: error
+
   release:
-    if: github.ref == 'refs/heads/main'
-    needs: package
+    if: github.ref == 'refs/heads/main' && needs.prepare.outputs.already_published != 'true'
+    needs: [prepare, package]
     runs-on: ubuntu-latest
     permissions:
       contents: write
       actions: read
-    concurrency:
-      group: publish-spirepilot-release
-      cancel-in-progress: false
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -84,4 +109,5 @@ jobs:
       - name: Publish versioned release
         env:
           GH_TOKEN: ${{ github.token }}
+          SPIREPILOT_APP_VERSION: ${{ needs.prepare.outputs.version }}
         run: python3 scripts/publish-release.py
