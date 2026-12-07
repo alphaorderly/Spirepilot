@@ -97,3 +97,48 @@
         assert_eq!(coach.settings.active_tier_pack, "my-reference-tiers");
         assert!(prefs.notice.contains("cards matched"));
     }
+
+    #[test]
+    fn bridge_notice_renders_directly_below_install_button() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut coach = Coach::open(dir.path().into());
+        coach.settings.language = "en".into();
+        coach.set_offline(true);
+        let mut prefs = Preferences::new(&coach.settings);
+        prefs.bridge_notice = Some(Ok("Installed — restart the game · /game/mods/SpirepilotBridge".into()));
+        let ctx = egui::Context::default();
+        let mut updater = AppUpdater::new(ctx.clone(), dir.path().to_path_buf(), true);
+        let mut bridge_outdated = false;
+        let mut request_exit = false;
+        super::super::theme::setup(&ctx);
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(760., 1400.))),
+            ..Default::default()
+        };
+        let shapes: HashMap<String, Pos2> = ctx
+            .run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    prefs.settings_general(
+                        ui,
+                        &mut coach,
+                        &mut updater,
+                        &mut bridge_outdated,
+                        &mut request_exit,
+                        true,
+                    );
+                });
+            })
+            .shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                Shape::Text(t) => Some((t.galley.job.text.clone(), t.pos + t.galley.size() * 0.5)),
+                _ => None,
+            })
+            .collect();
+
+        let btn_y = shapes["Install / update bridge in Steam game"].y;
+        let notice_y = shapes["Installed — restart the game · /game/mods/SpirepilotBridge"].y;
+        let hint_y = shapes["Install while the game is closed, then enable mods in the game."].y;
+        assert!(btn_y < notice_y && notice_y < hint_y);
+        assert!(prefs.notice.is_empty());
+    }

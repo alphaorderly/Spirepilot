@@ -44,6 +44,7 @@ pub struct Preferences {
     tier_pack_file: String,
     confirm_delete_pack: Option<String>,
     pub notice: String,
+    bridge_notice: Option<Result<String, String>>,
     /// Page shown beside the AI tab's sidebar.
     pub ai_page: AiPage,
     provider_key: String,
@@ -71,11 +72,17 @@ impl Preferences {
             tier_pack_file: String::new(),
             confirm_delete_pack: None,
             notice: String::new(),
+            bridge_notice: None,
             ai_page: AiPage::Roles,
             provider_key: String::new(),
             confirm_delete_provider_key: false,
         }
     }
+    pub fn clear_notices(&mut self) {
+        self.notice.clear();
+        self.bridge_notice = None;
+    }
+
     fn select(&mut self, id: String) {
         if self.selected != id {
             self.selected = id;
@@ -126,7 +133,7 @@ impl Preferences {
             ] {
                 if ui_tab_button(ui, tr(en, ko, eng), self.tab == tab).clicked() {
                     self.tab = tab;
-                    self.notice.clear();
+                    self.clear_notices();
                 }
             }
         });
@@ -268,20 +275,26 @@ impl Preferences {
                 )
                 .clicked()
                 {
-                    self.notice = match crate::platform::game::install_bridge() {
+                    self.bridge_notice = Some(match crate::platform::game::install_bridge() {
                         Ok(path) => {
                             *bridge_outdated = false;
-                            format!(
+                            Ok(format!(
                                 "{} · {path}",
                                 tr(
                                     en,
                                     "설치했습니다. 게임을 다시 시작하세요",
                                     "Installed — restart the game"
                                 )
-                            )
+                            ))
                         }
-                        Err(e) => e,
-                    };
+                        Err(e) => Err(e),
+                    });
+                }
+                if let Some(result) = &self.bridge_notice {
+                    match result {
+                        Ok(msg) => ui_bar_note(ui, POSITIVE, msg, POSITIVE),
+                        Err(err) => ui_bar_note(ui, CAUTION, err, CAUTION),
+                    }
                 }
                 ui_bar_note(
                     ui,

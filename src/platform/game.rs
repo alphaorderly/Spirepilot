@@ -189,6 +189,30 @@ fn owned_install_with(dir: &Path, receipt_name: &str, expected_files: &[&str]) -
     })
 }
 
+fn is_bridge_backup_dir(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    entries.into_iter().all(|e| {
+        e.is_ok_and(|e| {
+            e.file_type().is_ok_and(|t| t.is_file())
+                && (e.file_name() == RECEIPT
+                    || e.file_name() == "SpirepilotBridge.dll"
+                    || e.file_name() == "SpirepilotBridge.json")
+        })
+    })
+}
+
+fn remove_backup_dir(backup: &Path) -> io::Result<()> {
+    // Delete the DLL first so a Windows file lock from a running game fails
+    // before removing the receipt/manifest, avoiding half-deleted backups.
+    let dll = backup.join("SpirepilotBridge.dll");
+    if dll.exists() {
+        fs::remove_file(&dll)?;
+    }
+    fs::remove_dir_all(backup)
+}
+
 fn owned_install(dir: &Path) -> bool {
     owned_install_with(dir, RECEIPT, &["SpirepilotBridge.dll", "SpirepilotBridge.json"])
 }
@@ -241,16 +265,27 @@ fn install_at(base: &Path) -> io::Result<String> {
     let dest = mods.join(MOD_ID);
     let backup = base.join(".spirepilot-bridge-previous");
     if backup.exists() {
-        if !owned_install(&backup) {
+        if !is_bridge_backup_dir(&backup) {
             return Err(io::Error::other(format!(
                 "Unrecognized backup at {}",
                 backup.display()
             )));
         }
         if !dest.exists() {
-            fs::rename(&backup, &dest)?;
+            if owned_install(&backup) {
+                fs::rename(&backup, &dest)?;
+            } else {
+                remove_backup_dir(&backup)?;
+            }
         } else if matches_release(&dest) {
-            fs::remove_dir_all(&backup)?;
+            let _ = remove_backup_dir(&backup);
+        } else if owned_install(&dest) {
+            remove_backup_dir(&backup).map_err(|e| {
+                io::Error::other(format!(
+                    "Could not remove previous bridge backup at {} (close Slay the Spire 2 and try again): {e}",
+                    backup.display()
+                ))
+            })?;
         } else {
             return Err(io::Error::other(format!(
                 "Conflicting installations at {}",
@@ -291,7 +326,7 @@ fn install_at(base: &Path) -> io::Result<String> {
     }
     let _ = stage.keep();
     if backup.exists() {
-        fs::remove_dir_all(&backup)?;
+        let _ = remove_backup_dir(&backup);
     }
     cleanup_legacy_bridge(base);
     Ok(dest.display().to_string())
@@ -371,5 +406,74 @@ mod tests {
 
         assert!(base.path().join("mods").join(MOD_ID).join("SpirepilotBridge.dll").is_file());
         assert!(legacy.join("custom.txt").is_file());
+    }
+
+    fn write_owned_bridge(dir: &Path, dll: &[u8], manifest: &[u8]) {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("SpirepilotBridge.dll"), dll).unwrap();
+        fs::write(dir.join("SpirepilotBridge.json"), manifest).unwrap();
+        fs::write(
+            dir.join(RECEIPT),
+            json!({
+                "files": {
+                    "SpirepilotBridge.dll": digest(dll),
+                    "SpirepilotBridge.json": digest(manifest),
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn install_cleans_up_partial_bridge_backup() {
+        let base = tempfile::tempdir().unwrap();
+        let dest = base.path().join("mods").join(MOD_ID);
+        write_owned_bridge(&dest, b"older-dll", b"{\"id\":\"SpirepilotBridge\"}");
+
+        // Simulate Windows partial remove_dir_all leaving only the locked DLL in backup.
+        let backup = base.path().join(".spirepilot-bridge-previous");
+        fs::create_dir_all(&backup).unwrap();
+        fs::write(backup.join("SpirepilotBridge.dll"), b"oldest-dll").unwrap();
+
+        install_at(base.path()).unwrap();
+
+        assert!(matches_release(&dest));
+        assert!(!backup.exists());
+
+        // Also succeed when dest already matches release and a partial backup lingers.
+        fs::create_dir_all(&backup).unwrap();
+        fs::write(backup.join("SpirepilotBridge.dll"), b"oldest-dll").unwrap();
+
+        install_at(base.path()).unwrap();
+
+        assert!(matches_release(&dest));
+        assert!(!backup.exists());
+    }
+
+    #[test]
+    fn install_cleans_up_stale_owned_backup_when_upgrading_owned_dest() {
+        let base = tempfile::tempdir().unwrap();
+        let dest = base.path().join("mods").join(MOD_ID);
+        let backup = base.path().join(".spirepilot-bridge-previous");
+        write_owned_bridge(&dest, b"v2-dll", b"{\"id\":\"SpirepilotBridge\"}");
+        write_owned_bridge(&backup, b"v1-dll", b"{\"id\":\"SpirepilotBridge\"}");
+
+        install_at(base.path()).unwrap();
+
+        assert!(matches_release(&dest));
+        assert!(!backup.exists());
+    }
+
+    #[test]
+    fn install_rejects_unrecognized_backup_with_foreign_file() {
+        let base = tempfile::tempdir().unwrap();
+        let backup = base.path().join(".spirepilot-bridge-previous");
+        fs::create_dir_all(&backup).unwrap();
+        fs::write(backup.join("notes.txt"), b"keep-me").unwrap();
+
+        let err = install_at(base.path()).unwrap_err().to_string();
+        assert!(err.contains("Unrecognized backup"));
+        assert!(backup.join("notes.txt").is_file());
     }
 }

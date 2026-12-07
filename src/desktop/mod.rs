@@ -388,7 +388,7 @@ impl Desktop {
                 ] {
                     if ui_nav_item(ui, tr(en, ko, eng), self.page == page).clicked() {
                         self.page = page;
-                        self.prefs.notice.clear();
+                        self.prefs.clear_notices();
                     }
                 }
                 ui.add_space(12.0);
