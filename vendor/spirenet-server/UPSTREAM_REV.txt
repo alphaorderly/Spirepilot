@@ -1,0 +1,2 @@
+repo: https://github.com/YuuLuo/spire-advisor
+commit: 66b1322b3075e1e424f16dd48362c735d384dc7e

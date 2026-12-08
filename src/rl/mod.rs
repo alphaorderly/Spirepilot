@@ -2,13 +2,20 @@
 //! + `sts2-e2e`). Runs 100% in-process in pure Rust with automatic `.e2ew` weight updates.
 
 pub mod adapter;
+pub mod sidecar;
+pub mod spirenet;
+pub mod spirenet_weights;
 pub mod types;
 pub mod weights;
 
 #[cfg(test)]
 mod tests;
 
-pub use types::{RlCoverage, RlRecommendation, RlSearchMode, WeightStatus};
+pub use spirenet::SpireNetObsPacket;
+pub use types::{
+    RlCoverage, RlEngineKind, RlRecommendation, RlSearchMode, SpireNetDevice, SpireNetStatus,
+    WeightStatus,
+};
 pub use weights::WeightPaths;
 
 use serde_json::{Map, Value};

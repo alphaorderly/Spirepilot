@@ -1492,7 +1492,7 @@ fn extract_win_rate_pct(advice: &Value) -> Option<f64> {
         return Some((p * 100.0).clamp(0.0, 100.0));
     }
     let est = advice.get("estimate")?;
-    for key in ["p_win", "win_prob", "win_rate", "p"] {
+    for key in ["p_run", "p_win", "win_prob", "win_rate", "p"] {
         if let Some(p) = est.get(key).and_then(Value::as_f64) {
             let pct = if p <= 1.0 { p * 100.0 } else { p };
             return Some(pct.clamp(0.0, 100.0));
@@ -1660,6 +1660,8 @@ pub fn with_multi_choices(
                     prob,
                     win_rate: None,
                     delta_wr: None,
+                    delta_logit: None,
+                    banned: false,
                     is_best: false,
                 });
             }
@@ -1742,6 +1744,8 @@ pub fn parse_advice(
                 prob,
                 win_rate: opt_wr,
                 delta_wr: delta,
+                delta_logit: None,
+                banned: false,
                 is_best: opt["is_best"] == true,
             });
         }
@@ -1781,6 +1785,8 @@ pub fn parse_advice(
                 prob,
                 win_rate: None,
                 delta_wr: None,
+                delta_logit: None,
+                banned: false,
                 is_best: opt["is_best"] == true,
             });
         }
@@ -1809,13 +1815,27 @@ pub fn parse_advice(
 
     let fingerprint =
         fingerprint_recommendation(&brain, choice.as_deref(), &[], target.as_deref(), &pv);
-    Ok(RlRecommendation {
+    let model_label = if brain == "mcts" {
+        "Spire Mentor (MCTS)".to_owned()
+    } else {
+        "Spire Mentor (Instinct)".to_owned()
+    };
+    let mut rec = RlRecommendation {
+        engine_kind: super::types::RlEngineKind::SpireMentor,
         brain,
         coverage: RlCoverage::Exact,
         choice,
         choices: Vec::new(),
         target,
         win_rate,
+        win_rate_delta: None,
+        state_value: None,
+        expected_hp: None,
+        floors_pred: None,
+        entropy: None,
+        entropy_norm: None,
+        is_close_call: false,
+        model_label,
         pv,
         is_lethal,
         candidates,
@@ -1823,5 +1843,7 @@ pub fn parse_advice(
         latency_ms,
         note,
         fingerprint,
-    })
+    };
+    rec.populate_derived_metrics();
+    Ok(rec)
 }

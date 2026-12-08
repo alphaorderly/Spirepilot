@@ -31,11 +31,18 @@ impl Client {
         }
     }
 
-    pub fn display_settings(&self, settings: &Settings) -> Value {
+    pub fn display_settings(&self, settings: &Settings, spirenet_reset_flags: Option<i32>) -> Value {
+        let vocab_dir = crate::rl::sidecar::locate_server_root()
+            .map(|r| r.join("vocab").display().to_string());
         json!({"protocol":2,"client":self.id,"language":settings.language,
             "overlay":settings.show_overlay,"guide":settings.show_guide,
             "position":settings.normalized_position(),"fontSize":settings.font_size.round() as u32,
             "rlEnabled":settings.rl_enabled,"combatRlEnabled":settings.combat_rl_enabled,
+            "rlEngine":settings.rl_engine.as_wire(),
+            "spirenetResetFlags":spirenet_reset_flags,
+            "spirenetVocabDir":vocab_dir,
+            "showTopbarWinrate":settings.show_topbar_winrate,
+            "showDetailedMetrics":settings.show_detailed_metrics,
             "aiEnabled":settings.ai_enabled,"coopAutoAi":settings.coop_auto_ai})
     }
 
@@ -142,6 +149,33 @@ impl Client {
             .flatten();
         let rl_supported = rl.is_some_and(|r| r.coverage.is_supported());
         let rl_win_rate = rl.and_then(|r| r.win_rate);
+        let rl_win_rate_delta = rl.and_then(|r| r.win_rate_delta);
+        let rl_metrics = rl.map(|r| {
+            json!({
+                "engine": r.engine_kind.as_wire(),
+                "brain": r.brain,
+                "model": r.model_label,
+                "winRate": r.win_rate,
+                "winRateDelta": r.win_rate_delta,
+                "stateValue": r.state_value,
+                "expectedHp": r.expected_hp,
+                "floorsPred": r.floors_pred,
+                "entropy": r.entropy,
+                "entropyNorm": r.entropy_norm,
+                "isCloseCall": r.is_close_call,
+                "latencyMs": r.latency_ms,
+                "candidates": r.candidates.iter().take(6).map(|c| json!({
+                    "key": c.key,
+                    "label": c.label,
+                    "target": c.target,
+                    "prob": (c.prob * 1000.0).round() / 10.0,
+                    "deltaWr": c.delta_wr,
+                    "deltaLogit": c.delta_logit,
+                    "banned": c.banned,
+                    "best": c.is_best,
+                })).collect::<Vec<_>>()
+            })
+        });
         let has_explanation = !coop_combat && advice.is_some_and(|a| a.explanation.is_some());
         let error_message = if coop_combat {
             None
@@ -159,10 +193,15 @@ impl Client {
             "selectedRoute": (frame["screen"] == "map").then_some(selected_route).flatten(),
             "aiAvailable": !coop_combat && ai_available,
             "rlEnabled": settings.rl_enabled,
+            "rlEngine": settings.rl_engine.as_wire(),
             "combatRlEnabled": settings.combat_rl_enabled,
             "coopAutoAi": settings.coop_auto_ai,
+            "showTopbarWinrate": settings.show_topbar_winrate,
+            "showDetailedMetrics": settings.show_detailed_metrics,
             "rlSupported": rl_supported,
             "rlWinRate": rl_win_rate,
+            "rlWinRateDelta": rl_win_rate_delta,
+            "rlMetrics": rl_metrics,
             "hasExplanation": has_explanation,
             "error": error_message,
             "combatTactics": combat_tactics,
@@ -368,7 +407,7 @@ mod tests {
         );
         assert_eq!(off_wire["status"], "off");
         assert_eq!(off_wire["rlEnabled"], false);
-        assert_eq!(client.display_settings(&off_settings)["rlEnabled"], false);
+        assert_eq!(client.display_settings(&off_settings, None)["rlEnabled"], false);
         let wire = client.reply_with_context(
             &frame,
             &settings,
@@ -383,8 +422,8 @@ mod tests {
         assert_eq!(wire["rlEnabled"], true);
         assert_eq!(wire["combatRlEnabled"], true);
         assert_eq!(wire["rlSupported"], false);
-        assert_eq!(client.display_settings(&settings)["rlEnabled"], true);
-        assert_eq!(client.display_settings(&settings)["combatRlEnabled"], true);
+        assert_eq!(client.display_settings(&settings, None)["rlEnabled"], true);
+        assert_eq!(client.display_settings(&settings, None)["combatRlEnabled"], true);
 
         let combat_toggle_frame = json!({
             "screen":"combat","session":"s","hudOwner":"mod","hudProtocol":2,"hudRevision":5,
@@ -408,7 +447,7 @@ mod tests {
         assert_eq!(combat_off_wire["status"], "off");
         assert_eq!(combat_off_wire["rlEnabled"], true);
         assert_eq!(combat_off_wire["combatRlEnabled"], false);
-        assert_eq!(client.display_settings(&combat_off)["combatRlEnabled"], false);
+        assert_eq!(client.display_settings(&combat_off, None)["combatRlEnabled"], false);
         // Non-combat screens stay active when only combat RL is turned off.
         let reward_still_on = client.reply_with_context(
             &frame,
@@ -513,5 +552,88 @@ mod tests {
         assert_eq!(combat_opts[0]["selected"], true);
         assert_eq!(combat_opts[1]["selected"], false);
         assert_eq!(combat_opts[2]["selected"], false);
+    }
+
+    #[test]
+    fn spirenet_wire_emits_engine_reset_flags_win_rate_delta_and_detailed_metrics() {
+        let client = Client::new();
+        let mut settings = Settings::default();
+        settings.rl_engine = crate::rl::RlEngineKind::SpireNet;
+        settings.show_topbar_winrate = true;
+        settings.show_detailed_metrics = true;
+
+        let disp = client.display_settings(&settings, Some(268434203));
+        assert_eq!(disp["rlEngine"], "spirenet");
+        assert_eq!(disp["spirenetResetFlags"], 268434203);
+        assert_eq!(disp["showTopbarWinrate"], true);
+        assert_eq!(disp["showDetailedMetrics"], true);
+
+        let mut rl = crate::rl::RlRecommendation {
+            engine_kind: crate::rl::RlEngineKind::SpireNet,
+            brain: "spirenet".into(),
+            coverage: crate::rl::RlCoverage::Exact,
+            choice: Some("hand:1:ZAP".into()),
+            choices: Vec::new(),
+            target: None,
+            win_rate: Some(88.5),
+            win_rate_delta: Some(3.2),
+            state_value: Some(0.94),
+            expected_hp: Some(52.0),
+            floors_pred: Some(50.5),
+            entropy: Some(0.68),
+            entropy_norm: Some(0.71),
+            is_close_call: false,
+            model_label: "SpireNet DEFECT (DEFECT-s48d12)".into(),
+            pv: Vec::new(),
+            is_lethal: false,
+            candidates: vec![
+                crate::rl::types::RlCandidate {
+                    key: "hand:1:ZAP".into(),
+                    label: "Zap".into(),
+                    target: None,
+                    prob: 0.54,
+                    win_rate: Some(88.5),
+                    delta_wr: None,
+                    delta_logit: Some(0.0),
+                    banned: false,
+                    is_best: true,
+                },
+                crate::rl::types::RlCandidate {
+                    key: "hand:2:DUALCAST".into(),
+                    label: "Dualcast".into(),
+                    target: None,
+                    prob: 0.46,
+                    win_rate: None,
+                    delta_wr: None,
+                    delta_logit: Some(-0.16),
+                    banned: false,
+                    is_best: false,
+                },
+            ],
+            route_nodes: Vec::new(),
+            latency_ms: 14,
+            note: String::new(),
+            fingerprint: "sn-1".into(),
+        };
+        rl.populate_derived_metrics();
+        assert!(rl.is_close_call);
+
+        let advice = Advice {
+            choice: rl.choice.clone(),
+            rl: Some(rl),
+            ..Default::default()
+        };
+        let frame = json!({
+            "screen": "combat", "session": "s", "hudOwner": "mod", "hudProtocol": 2, "hudRevision": 3,
+            "options": [{"key": "hand:1:ZAP", "name": "Zap", "enabled": true}]
+        });
+        let wire = client.reply(&frame, &settings, &LiveState::Idle, Some(&advice), false);
+        assert_eq!(wire["rlEngine"], "spirenet");
+        assert_eq!(wire["rlWinRate"], 88.5);
+        assert_eq!(wire["rlWinRateDelta"], 3.2);
+        assert_eq!(wire["rlMetrics"]["stateValue"], 0.94);
+        assert_eq!(wire["rlMetrics"]["expectedHp"], 52.0);
+        assert_eq!(wire["rlMetrics"]["isCloseCall"], true);
+        assert_eq!(wire["rlMetrics"]["candidates"][1]["deltaLogit"], -0.16);
     }
 }

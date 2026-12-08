@@ -1,4 +1,4 @@
-use crate::rl::RlSearchMode;
+use crate::rl::{RlEngineKind, RlSearchMode, SpireNetDevice};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -324,12 +324,22 @@ pub struct Settings {
     pub show_overlay: bool,
     pub position: String,
     pub font_size: f32,
-    /// Enable local `spire-mentor` RL recommendations across all screens.
+    /// Enable local RL recommendations across all screens.
     pub rl_enabled: bool,
+    /// Active RL engine backend (`spire_mentor` pure Rust or `spirenet` local sidecar).
+    pub rl_engine: RlEngineKind,
     /// Enable local RL recommendations during combat (independent of non-combat screens).
     pub combat_rl_enabled: bool,
-    /// Search depth for local RL combat evaluation.
+    /// Search depth for local `spire-mentor` RL combat evaluation.
     pub rl_search_mode: RlSearchMode,
+    /// Compute device preference for the local SpireNet sidecar (`auto`, `cpu`, `gpu`).
+    pub spirenet_device: SpireNetDevice,
+    /// Automatically reuse existing SpireAdvisor `.pt` checkpoints read-only if present.
+    pub share_spireadvisor_models: bool,
+    /// Show the live win-rate badge in the game's top bar (can stay on even when AI recommendations are off).
+    pub show_topbar_winrate: bool,
+    /// Show expanded detailed RL metrics drawer by default.
+    pub show_detailed_metrics: bool,
     /// Automatically check and download updated `.e2ew` RL weights in the background.
     pub rl_auto_update_weights: bool,
     /// Automatically check for new Spirepilot releases on startup.
@@ -357,8 +367,13 @@ impl Default for Settings {
             position: "bottom-left".into(),
             font_size: 14.,
             rl_enabled: true,
+            rl_engine: RlEngineKind::SpireMentor,
             combat_rl_enabled: true,
             rl_search_mode: RlSearchMode::Balanced,
+            spirenet_device: SpireNetDevice::Auto,
+            share_spireadvisor_models: true,
+            show_topbar_winrate: true,
+            show_detailed_metrics: false,
             rl_auto_update_weights: true,
             app_auto_update: true,
             ai_enabled: false,

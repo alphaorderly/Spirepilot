@@ -82,7 +82,11 @@ Section "Install"
   !insertmacro CloseApp
   SetOutPath "$INSTDIR"
   !insertmacro RemoveProgramFiles
+  RMDir /r "$INSTDIR\spirenet-server"
   File "${SOURCE}\${EXE}"
+  SetOutPath "$INSTDIR\spirenet-server"
+  File /r "${SOURCE}\spirenet-server\*.*"
+  SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
   WriteRegStr HKCU "${REG}" "InstallDir" "$INSTDIR"
@@ -108,6 +112,7 @@ Section "Uninstall"
   DeleteRegKey HKCU "${UNINST}"
   DeleteRegKey HKCU "${REG}"
   Delete "$INSTDIR\${EXE}"
+  RMDir /r "$INSTDIR\spirenet-server"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
 SectionEnd

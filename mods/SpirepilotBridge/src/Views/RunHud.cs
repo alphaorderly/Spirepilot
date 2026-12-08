@@ -15,6 +15,7 @@ internal sealed partial class RunHud {
     private readonly HudRevision revision = new();
     private readonly CombatUiHider hider = new();
     private readonly NativeHudCompactor topBarCompactor = new();
+    private readonly TopBarWinRate topBarWinRate = new();
     private ulong escapeSwallowUntilMs;
     private Control? owner;
     private Window? window;
@@ -122,6 +123,18 @@ internal sealed partial class RunHud {
         activeReply = advice;
         bool connected = prefs?.Recent == true;
         enabled = prefs?.Overlay != false && (combat || (connected && prefs!.Guide));
+        bool showTopWinRate = prefs?.ShowTopbarWinrate != false && !Equals(frame.GetValueOrDefault("multiplayer"), true);
+        double? liveWr = advice?.RlWinRate ?? reply?.RlWinRate;
+        double? liveWrDelta = advice?.RlWinRateDelta ?? reply?.RlWinRateDelta;
+        double? liveExpHp = combat ? (advice?.RlMetrics?.ExpectedHp ?? reply?.RlMetrics?.ExpectedHp) : null;
+        bool liveClose = advice?.RlMetrics?.IsCloseCall == true;
+        topBarWinRate.Sync(
+            show: showTopWinRate && connected && reply?.Recent == true,
+            ko: (prefs?.Language ?? "ko") != "en",
+            winRate: liveWr,
+            delta: liveWrDelta,
+            expectedHp: liveExpHp,
+            isCloseCall: liveClose);
         if (combat) {
             var dock = combatView!;
             bool visible = enabled && !hidden;
@@ -763,6 +776,7 @@ internal sealed partial class RunHud {
         requestClient = null; currentClient = null; routeKey = null; hoveredMapRouteKey = null; lastDesktopRoute = null; revision.Leave();
         try { hider.Restore(); } catch (Exception) { }
         try { topBarCompactor.Restore(); } catch (Exception) { }
+        try { topBarWinRate.Dispose(); } catch (Exception) { }
         try { if (oldWindow != null && GodotObject.IsInstanceValid(oldWindow)) oldWindow.WindowInput -= Input; } catch (Exception) { }
         try { oldView?.Dispose(); } catch (Exception) { }
         try { oldCombat?.Dispose(); } catch (Exception) { }

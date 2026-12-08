@@ -181,6 +181,10 @@ impl Watch {
         Self { latest, stop, hud, display, ipc, wake }
     }
 
+    fn take_spirenet_obs(&self) -> Option<crate::rl::SpireNetObsPacket> {
+        self.ipc.as_ref().and_then(|s| s.take_spirenet_obs())
+    }
+
     fn push_outgoing(&self, settings: Value, reply: Option<Value>) {
         if let Some(ref server) = self.ipc {
             server.send_settings(&settings);
@@ -327,6 +331,9 @@ impl Desktop {
             }
             self.live = live;
         }
+        if let Some(pkt) = self.watch.take_spirenet_obs() {
+            self.coach.observe_spirenet_obs(pkt);
+        }
         self.coach.poll();
         if self.updater.poll() {
             ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
@@ -346,8 +353,15 @@ impl Desktop {
             ctx.request_repaint_after(Duration::from_millis(8));
         } else if self.coach.auto_ai_pending() {
             ctx.request_repaint_after(Duration::from_millis(50));
-        } else if self.coach.busy() || self.updater.busy() {
-            ctx.request_repaint_after(Duration::from_millis(100));
+        } else if self.coach.busy()
+            || self.updater.busy()
+            || matches!(
+                self.coach.spirenet_status,
+                crate::rl::SpireNetStatus::Bootstrapping { .. }
+                    | crate::rl::SpireNetStatus::Downloading { .. }
+            )
+        {
+            ctx.request_repaint_after(Duration::from_millis(120));
         }
     }
     fn sidebar(&mut self, ctx: &egui::Context, en: bool) {
@@ -968,7 +982,171 @@ impl Desktop {
                     }
                 }
             });
-            ui.add_space(8.0);
+            ui.add_space(6.0);
+
+            if self.coach.spireadvisor_conflict {
+                ui.colored_label(
+                    CAUTION,
+                    tr(
+                        en,
+                        "⚠ SpireAdvisor 모드가 동시에 로드됨 — 중복 오버레이 방지를 위해 한쪽만 켜두세요.",
+                        "⚠ SpireAdvisor mod is also loaded — keep only one active to avoid duplicate overlays.",
+                    ),
+                );
+                ui.add_space(4.0);
+            }
+
+            // Live RL engine status, win-rate strip & collapsible detailed metrics
+            if let Some(rl) = self.coach.advice.as_ref().and_then(|a| a.rl.as_ref()) {
+                if rl.coverage.is_supported() {
+                    let has_metrics = rl.win_rate.is_some()
+                        || rl.state_value.is_some()
+                        || rl.expected_hp.is_some()
+                        || rl.entropy_norm.is_some()
+                        || !rl.candidates.is_empty();
+                    if has_metrics {
+                        bevel_box(
+                            ui,
+                            if rl.is_close_call { FrameTone::Gold } else { FrameTone::Iron },
+                            SURFACE_ALT,
+                            false,
+                            Margin::symmetric(14, 9),
+                            None,
+                            |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    let engine_lbl = if !rl.model_label.is_empty() {
+                                        rl.model_label.as_str()
+                                    } else {
+                                        rl.engine_kind.label(en)
+                                    };
+                                    ui.label(RichText::new(engine_lbl).size(12.5).color(MUTED));
+                                    if let Some(wr) = rl.win_rate {
+                                        let wr_color = if wr >= 70.0 {
+                                            POSITIVE
+                                        } else if wr >= 45.0 {
+                                            GOLD
+                                        } else {
+                                            CAUTION
+                                        };
+                                        let mut wr_text = format!("P(Win) {wr:.1}%");
+                                        if let Some(d) = rl.win_rate_delta.filter(|d| d.abs() >= 0.05) {
+                                            wr_text.push_str(&format!(" ({d:+.1}%)"));
+                                        }
+                                        ui.label(
+                                            RichText::new(wr_text)
+                                                .font(bold_font(13.5))
+                                                .color(wr_color),
+                                        );
+                                    }
+                                    if let Some(v) = rl.state_value {
+                                        ui.label(
+                                            RichText::new(format!("V {v:.2}"))
+                                                .size(12.5)
+                                                .color(INK),
+                                        );
+                                    }
+                                    if let Some(hp) = rl.expected_hp {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{} {hp:.0}",
+                                                tr(en, "전투 후 HP", "Post-HP")
+                                            ))
+                                            .size(12.5)
+                                            .color(INK),
+                                        );
+                                    }
+                                    if let Some(ent) = rl.entropy_norm {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{} {:.0}%",
+                                                tr(en, "엔트로피", "Entropy"),
+                                                ent * 100.0
+                                            ))
+                                            .size(12.5)
+                                            .color(MUTED),
+                                        );
+                                    }
+                                    ui.label(
+                                        RichText::new(format!("{}ms", rl.latency_ms))
+                                            .size(12.0)
+                                            .color(DIM),
+                                    );
+                                    if rl.is_close_call {
+                                        ui.label(
+                                            RichText::new(tr(
+                                                en,
+                                                "⚡ 접전 분기점",
+                                                "⚡ Close call",
+                                            ))
+                                            .font(bold_font(12.5))
+                                            .color(GOLD),
+                                        );
+                                    }
+                                    let detail_open =
+                                        self.detail ^ self.coach.settings.show_detailed_metrics;
+                                    let toggle_text = if detail_open {
+                                        tr(en, "메트릭 접기", "Hide metrics")
+                                    } else {
+                                        tr(en, "상세 메트릭", "Detailed metrics")
+                                    };
+                                    if ui.small_button(toggle_text).clicked() {
+                                        self.detail = !self.detail;
+                                    }
+                                });
+
+                                let detail_open =
+                                    self.detail ^ self.coach.settings.show_detailed_metrics;
+                                if detail_open && !rl.candidates.is_empty() {
+                                    ui.add_space(6.0);
+                                    ui.separator();
+                                    ui.add_space(4.0);
+                                    for (idx, c) in rl.candidates.iter().take(6).enumerate() {
+                                        ui.horizontal(|ui| {
+                                            let rank_color = if c.is_best { GOLD } else { MUTED };
+                                            ui.label(
+                                                RichText::new(format!("#{}", idx + 1))
+                                                    .font(bold_font(12.0))
+                                                    .color(rank_color),
+                                            );
+                                            ui.label(
+                                                RichText::new(&c.label)
+                                                    .size(12.5)
+                                                    .color(if c.banned { DIM } else { INK }),
+                                            );
+                                            ui.label(
+                                                RichText::new(format!("{:.1}%", c.prob * 100.0))
+                                                    .size(12.5)
+                                                    .color(if c.is_best { POSITIVE } else { MUTED }),
+                                            );
+                                            if let Some(dl) = c.delta_logit {
+                                                ui.label(
+                                                    RichText::new(format!("Δlogit {dl:+.2}"))
+                                                        .size(12.0)
+                                                        .color(DIM),
+                                                );
+                                            }
+                                            if let Some(dwr) = c.delta_wr {
+                                                ui.label(
+                                                    RichText::new(format!("ΔWR {dwr:+.1}%p"))
+                                                        .size(12.0)
+                                                        .color(DIM),
+                                                );
+                                            }
+                                            if c.banned {
+                                                ui.colored_label(
+                                                    CAUTION,
+                                                    tr(en, "[차단]", "[Banned]"),
+                                                );
+                                            }
+                                        });
+                                    }
+                                }
+                            },
+                        );
+                        ui.add_space(6.0);
+                    }
+                }
+            }
 
             // Render manual AI explanation card when present
             if let Some(exp) = self
@@ -1111,7 +1289,9 @@ impl eframe::App for Desktop {
             ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
         }
         if !self.replay && !self.smoke {
-            let display_settings = self.hud_client.display_settings(&self.coach.settings);
+            let display_settings = self
+                .hud_client
+                .display_settings(&self.coach.settings, self.coach.spirenet_reset_flags());
             let reply = self.live.frame.as_deref().filter(|f| hud::integrated(f)).map(|frame| {
                 self.hud_client.reply_with_context(
                     frame,

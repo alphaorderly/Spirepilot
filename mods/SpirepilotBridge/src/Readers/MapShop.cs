@@ -74,6 +74,7 @@ internal static class ShopReader {
             row["enabled"] = entry.EnoughGold && slot.Hitbox?.IsEnabled == true && (entry is not MerchantPotionEntry || player.HasOpenPotionSlots);
             row["cost"] = entry.Cost;
             row["key"] = "shop:" + options.Count + ":" + row["id"];
+            HudBindings.BindModel(entry, row);
             HudBindings.Anchor(row, slot.Hitbox ?? (Control)slot);
             options.Add(row);
         }

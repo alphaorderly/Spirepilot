@@ -49,6 +49,12 @@ pub struct OptionInsight {
     /// RL model win-rate delta vs best option (percentage points), when available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rl_delta_wr: Option<f64>,
+    /// RL model logit delta vs best option (0.0 for best, negative for runner-ups; SpireNet).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rl_delta_logit: Option<f64>,
+    /// True when CycleBan / UXGuard masked this action (SpireNet).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rl_banned: bool,
     #[serde(default)]
     pub win_rate: Option<f64>,
     #[serde(default)]

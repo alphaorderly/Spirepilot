@@ -38,11 +38,25 @@ def bundle_local_weights(models_dir: Path):
         shutil.copy2(weight, models_dir / weight.name)
 
 
+def bundle_spirenet_server(dest_dir: Path):
+    src = ROOT / "vendor" / "spirenet-server"
+    if not (src / "server" / "advisor_server.py").is_file():
+        return
+    if dest_dir.exists():
+        shutil.rmtree(dest_dir)
+    shutil.copytree(
+        src,
+        dest_dir,
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".venv", "*.pt", "tests"),
+    )
+
+
 def windows(work, out, binary, version):
     app = work / "Spirepilot"
     app.mkdir()
     shutil.copy2(binary, app / "Spirepilot.exe")
     bundle_local_weights(app / "models")
+    bundle_spirenet_server(app / "spirenet-server")
     nsis = os.environ.get("MAKENSIS") or shutil.which("makensis") or Path(os.environ["ProgramFiles(x86)"]) / "NSIS/makensis.exe"
     setup = work / "Spirepilot-Windows-x64-Setup.exe"
     subprocess.run([str(nsis), "/V2", f"/DVERSION={version}", f"/DSOURCE={app}",
@@ -58,6 +72,7 @@ def macos(work, out, binary, version, min_os="11.0"):
     shutil.copy2(binary, contents / "MacOS/Spirepilot")
     shutil.copy2(ROOT / "packaging/macos/spirepilot.icns", contents / "Resources/Spirepilot.icns")
     bundle_local_weights(contents / "Resources/models")
+    bundle_spirenet_server(contents / "Resources/spirenet-server")
     with (contents / "Info.plist").open("wb") as file:
         plistlib.dump({
             "CFBundlePackageType": "APPL", "CFBundleExecutable": "Spirepilot",

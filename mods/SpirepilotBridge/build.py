@@ -32,10 +32,43 @@ def compiler_path():
     return sdks[-1] / "Roslyn/bincore/csc.dll"
 
 
+def latest_runtime_folder():
+    rows = subprocess.check_output(["dotnet", "--list-runtimes"], text=True).splitlines()
+    runtimes = [m for line in rows if (m := re.fullmatch(r"Microsoft\.NETCore\.App ([\d.]+) \[(.+)\]", line))]
+    if not runtimes:
+        raise SystemExit("No compatible .NET runtime found.")
+    runtime = max(runtimes, key=lambda m: tuple(map(int, m[1].split("."))))
+    return runtime[1], Path(runtime[2]) / runtime[1]
+
+
+def publicize_sts2(references, work, compiler):
+    version, folder = latest_runtime_folder()
+    tool = work / "publicizer.dll"
+    assemblies = [
+        "System.Private.CoreLib", "System.Runtime", "System.Console", "System.Collections",
+        "System.Reflection.Metadata", "System.Reflection.Primitives", "System.Collections.Immutable",
+        "System.Security.Cryptography", "System.Memory", "System.IO.FileSystem",
+    ]
+    subprocess.run(
+        ["dotnet", str(compiler), "-nologo", "-nostdlib+", "-target:exe", "-langversion:latest", "-nullable:enable",
+         f"-out:{tool}", *[f"-r:{folder / (n + '.dll')}" for n in assemblies if (folder / (n + '.dll')).is_file()],
+         str(ROOT / "publicizer.cs")],
+        check=True,
+    )
+    tool.with_suffix(".runtimeconfig.json").write_text(json.dumps({"runtimeOptions": {
+        "framework": {"name": "Microsoft.NETCore.App", "version": version}}}), encoding="utf-8")
+    out_dll = work / "sts2.publicized.dll"
+    subprocess.run(["dotnet", str(tool), str(references / "sts2.dll"), str(out_dll)], check=True)
+    return out_dll
+
+
 def check_named_bindings(references, work, compiler):
     # These references use names at runtime so a successful bridge compilation alone cannot check them.
     bindings = set()
-    sources = sorted((ROOT / "src").rglob("*.cs"))
+    sources = sorted(
+        p for p in (ROOT / "src").rglob("*.cs")
+        if "SpireNetObs" not in p.relative_to(ROOT / "src").parts
+    )
     for source in sources:
         for line in source.read_text(encoding="utf-8").splitlines():
             names = re.findall(r'"(N[A-Z]\w+)"', line)
@@ -44,27 +77,25 @@ def check_named_bindings(references, work, compiler):
                 bindings.add((source.relative_to(ROOT).as_posix(), name))
     manifest = work / "bindings.tsv"
     manifest.write_text("".join(f"{path}\t{name}\n" for path, name in sorted(bindings)), encoding="utf-8")
-    rows = subprocess.check_output(["dotnet", "--list-runtimes"], text=True).splitlines()
-    runtimes = [m for line in rows if (m := re.fullmatch(r"Microsoft\.NETCore\.App ([\d.]+) \[(.+)\]", line))]
-    if not runtimes:
-        raise SystemExit("No compatible .NET runtime for the game binding check.")
-    runtime = max(runtimes, key=lambda m: tuple(map(int, m[1].split("."))))
-    folder = Path(runtime[2]) / runtime[1]
+    version, folder = latest_runtime_folder()
     tool = work / "check-bindings.dll"
     assemblies = ["System.Private.CoreLib", "System.Runtime", "System.Console", "System.Collections",
                   "System.Reflection.Metadata", "System.Collections.Immutable", "System.Linq"]
     subprocess.run(["dotnet", str(compiler), "-nologo", "-nostdlib+", "-target:exe", f"-out:{tool}",
                     *[f"-r:{folder / (n + '.dll')}" for n in assemblies], str(ROOT / "check-bindings.cs")], check=True)
     tool.with_suffix(".runtimeconfig.json").write_text(json.dumps({"runtimeOptions": {
-        "framework": {"name": "Microsoft.NETCore.App", "version": runtime[1]}}}), encoding="utf-8")
+        "framework": {"name": "Microsoft.NETCore.App", "version": version}}}), encoding="utf-8")
     subprocess.run(["dotnet", str(tool), str(references / "sts2.dll"), str(manifest)], check=True)
     print(f"Verified {len(bindings)} named reader bindings.")
 
 
-def compile_bridge(references, output, compiler):
-    # Include only the managed game framework plus the two assemblies whose APIs the readers use.
-    dlls = sorted({*references.glob("System*.dll"), *(references / n for n in
-                  ("sts2.dll", "GodotSharp.dll", "netstandard.dll", "mscorlib.dll"))})
+def compile_bridge(references, publicized_sts2, output, compiler):
+    # Include the managed game framework plus publicized sts2.dll, GodotSharp.dll, and 0Harmony.dll.
+    dlls = sorted({
+        *references.glob("System*.dll"),
+        publicized_sts2,
+        *(references / n for n in ("GodotSharp.dll", "0Harmony.dll", "netstandard.dll", "mscorlib.dll")),
+    })
     dlls = [p for p in dlls if p.is_file() and not p.name.endswith(".Native.dll")]
     icon_resources = [
         *[f"-resource:{svg},svg/{svg.name}" for svg in sorted((ROOT.parents[1] / "assets/icons/svg").glob("*.svg"))],
@@ -72,7 +103,8 @@ def compile_bridge(references, output, compiler):
         *[f"-resource:{png},ui/{png.name}" for png in sorted((ROOT.parents[1] / "assets/ui").glob("*.png"))],
     ]
     args = ["dotnet", str(compiler), "-nologo", "-deterministic+", "-optimize+", "-langversion:latest",
-            "-nullable:enable", "-target:library", "-nostdlib+", f"-out:{output}",
+            "-nullable:enable", "-unsafe+", "-nowarn:CS8632,CS0618,CS0436,CS1998",
+            "-target:library", "-nostdlib+", f"-out:{output}",
             f"-pathmap:{ROOT}=SpirepilotBridge", *[f"-r:{p}" for p in dlls],
             *[f"-resource:{font},{font.name}" for font in sorted((ROOT.parents[1] / "assets/fonts").glob("*"))],
             *icon_resources,
@@ -94,7 +126,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="spirepilot-bridge-") as work:
         built = Path(work) / "SpirepilotBridge.dll"
         compiler = compiler_path()
-        compile_bridge(refs, built, compiler)
+        publicized_sts2 = publicize_sts2(refs, Path(work), compiler)
+        compile_bridge(refs, publicized_sts2, built, compiler)
         check_named_bindings(refs, Path(work), compiler)
         if not args.check:
             dest = ROOT / "dist" / built.name

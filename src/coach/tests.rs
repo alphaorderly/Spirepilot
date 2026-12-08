@@ -308,12 +308,21 @@ fn manual_explain_rl_never_overrides_rl_decision_and_cancel_preserves_rl() {
 
     let frame = decision::semantic(&reward_frame("v0.114.0"));
     let rl = crate::rl::RlRecommendation {
+        engine_kind: crate::rl::RlEngineKind::SpireMentor,
         brain: "instinct".into(),
         coverage: RlCoverage::Exact,
         choice: Some("reward:1:SHRUG_IT_OFF".into()),
         choices: Vec::new(),
         target: None,
         win_rate: Some(64.0),
+        win_rate_delta: None,
+        state_value: None,
+        expected_hp: None,
+        floors_pred: None,
+        entropy: None,
+        entropy_norm: None,
+        is_close_call: false,
+        model_label: "Spire Mentor (Instinct)".into(),
         is_lethal: false,
         candidates: vec![
             crate::rl::types::RlCandidate {
@@ -323,6 +332,8 @@ fn manual_explain_rl_never_overrides_rl_decision_and_cancel_preserves_rl() {
                 prob: 0.78,
                 win_rate: Some(64.0),
                 delta_wr: Some(0.0),
+                delta_logit: None,
+                banned: false,
                 is_best: true,
             },
             crate::rl::types::RlCandidate {
@@ -332,6 +343,8 @@ fn manual_explain_rl_never_overrides_rl_decision_and_cancel_preserves_rl() {
                 prob: 0.22,
                 win_rate: Some(60.9),
                 delta_wr: Some(-3.1),
+                delta_logit: None,
+                banned: false,
                 is_best: false,
             },
         ],
@@ -459,12 +472,21 @@ fn rl_combat_plan_surfaces_only_single_next_action() {
     assert_eq!(sem["run"]["seed"], "SEED1");
     coach.current = Some(sem);
     coach.apply_rl(crate::rl::RlRecommendation {
+        engine_kind: crate::rl::RlEngineKind::SpireMentor,
         brain: "instinct".into(),
         coverage: crate::rl::RlCoverage::Exact,
         choice: Some("hand:1:BASH".into()),
         choices: Vec::new(),
         target: Some("NIBBIT:1".into()),
         win_rate: Some(82.0),
+        win_rate_delta: None,
+        state_value: None,
+        expected_hp: None,
+        floors_pred: None,
+        entropy: None,
+        entropy_norm: None,
+        is_close_call: false,
+        model_label: "Spire Mentor (Instinct)".into(),
         pv: vec![
             crate::rl::types::RlStep { key: "hand:1:BASH".into(), target: "NIBBIT:1".into(), label: "Bash".into() },
             crate::rl::types::RlStep { key: "hand:2:STRIKE_IRONCLAD".into(), target: "NIBBIT:1".into(), label: "Strike".into() },
@@ -478,6 +500,8 @@ fn rl_combat_plan_surfaces_only_single_next_action() {
             prob: 0.91,
             win_rate: Some(82.0),
             delta_wr: Some(0.0),
+            delta_logit: None,
+            banned: false,
             is_best: true,
         }],
         route_nodes: Vec::new(),

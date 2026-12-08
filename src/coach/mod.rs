@@ -24,7 +24,10 @@ pub use types::{
     Purchase, Route, RouteStats, TierImportState,
 };
 
-use crate::rl::{RlCoverage, RlRecommendation, WeightPaths, WeightStatus};
+use crate::rl::{
+    RlCoverage, RlEngineKind, RlRecommendation, SpireNetObsPacket, SpireNetStatus, WeightPaths,
+    WeightStatus,
+};
 use decision::{items, s};
 use serde_json::Value;
 use std::{
@@ -53,6 +56,10 @@ pub struct Coach {
     pub advice: Option<Advice>,
     pub live_state: LiveState,
     pub weight_status: WeightStatus,
+    pub spirenet_status: SpireNetStatus,
+    pub spirenet_downloading: bool,
+    pub spirenet_download_note: String,
+    pub spireadvisor_conflict: bool,
     pub status: String,
     pub codex_connection: CodexConnection,
     pub tier_import: TierImportState,
@@ -60,6 +67,9 @@ pub struct Coach {
     pub models: Vec<String>,
     weight_paths: WeightPaths,
     weight_sync_running: bool,
+    latest_spirenet_obs: Option<SpireNetObsPacket>,
+    last_win_rate: Option<(String, String, f64)>,
+    last_win_rate_delta: Option<f64>,
     tier_packs: Vec<TierPackSummary>,
     active_pack_cache: Option<tier_pack::TierPack>,
     explain_cache: VecDeque<(AdviceCacheKey, String, AiExplanation)>,
@@ -123,6 +133,10 @@ impl Coach {
             advice: None,
             live_state: LiveState::Idle,
             weight_status,
+            spirenet_status: SpireNetStatus::Stopped,
+            spirenet_downloading: false,
+            spirenet_download_note: String::new(),
+            spireadvisor_conflict: false,
             status: String::new(),
             codex_connection: CodexConnection::Idle,
             tier_import: TierImportState::Idle,
@@ -130,6 +144,9 @@ impl Coach {
             models: vec![],
             weight_paths,
             weight_sync_running: false,
+            latest_spirenet_obs: None,
+            last_win_rate: None,
+            last_win_rate_delta: None,
             tier_packs: vec![],
             active_pack_cache: None,
             explain_cache: VecDeque::new(),
@@ -164,7 +181,166 @@ impl Coach {
             obj.protected_storage = true;
         }
         obj.reload_tier_packs();
+        obj.sync_spirenet_sidecar();
         obj
+    }
+
+    /// Synchronize the managed SpireNet sidecar with current `Settings` (stops it cleanly when
+    /// `SpireMentor` is selected so zero Python RAM/CPU is used in lightweight mode).
+    pub fn sync_spirenet_sidecar(&mut self) {
+        let enabled = !self.offline && self.settings.rl_engine == RlEngineKind::SpireNet;
+        let _ = self.rl_tx.send(RlJob::ConfigureSpireNet {
+            enabled,
+            device: self.settings.spirenet_device,
+            share_spireadvisor_models: self.settings.share_spireadvisor_models,
+        });
+        if !enabled {
+            self.spirenet_status = SpireNetStatus::Stopped;
+            self.latest_spirenet_obs = None;
+        }
+    }
+
+    pub fn restart_spirenet(&mut self) {
+        if self.settings.rl_engine == RlEngineKind::SpireNet && !self.offline {
+            let _ = self.rl_tx.send(RlJob::RestartSpireNet);
+        }
+    }
+
+    pub fn spirenet_reset_flags(&self) -> Option<i32> {
+        if self.settings.rl_engine == RlEngineKind::SpireNet {
+            self.spirenet_status.reset_flags()
+        } else {
+            None
+        }
+    }
+
+    pub fn latest_win_rate(&self) -> Option<f64> {
+        self.advice
+            .as_ref()
+            .and_then(|a| a.rl.as_ref())
+            .and_then(|r| r.win_rate)
+            .or_else(|| self.last_win_rate.as_ref().map(|(_, _, wr)| *wr))
+    }
+
+    pub fn latest_win_rate_delta(&self) -> Option<f64> {
+        self.advice
+            .as_ref()
+            .and_then(|a| a.rl.as_ref())
+            .and_then(|r| r.win_rate_delta)
+            .or(self.last_win_rate_delta)
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Download one character's official SpireNet `.pt` checkpoint in a background thread.
+    pub fn download_spirenet_character(&mut self, character: &str) {
+        if self.spirenet_downloading || self.offline {
+            return;
+        }
+        let Some(norm) = crate::rl::spirenet_weights::normalize_character_id(character) else {
+            return;
+        };
+        let char_owned = norm.to_owned();
+        self.spirenet_downloading = true;
+        self.spirenet_download_note = format!("Downloading {char_owned} (0%)...");
+        self.extra_jobs += 1;
+        let dir = self.dir.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let res = crate::rl::spirenet_weights::download_character_model(
+                &dir,
+                &char_owned,
+                |ch, pct| {
+                    let _ = tx.send(Event::SpireNetDownloadProgress(ch.to_owned(), pct));
+                },
+            )
+            .map(|p| p.display().to_string());
+            let _ = tx.send(Event::SpireNetDownloadDone(res));
+        });
+    }
+
+    /// Download all missing official SpireNet v2.2 `.pt` checkpoints sequentially in the background.
+    pub fn download_all_spirenet_models(&mut self) {
+        if self.spirenet_downloading || self.offline {
+            return;
+        }
+        let share = self.settings.share_spireadvisor_models;
+        let missing: Vec<&'static str> = crate::rl::spirenet_weights::V22_CATALOG
+            .iter()
+            .filter(|e| {
+                crate::rl::spirenet_weights::has_character_model(&self.dir, e.character, share)
+                    .is_none()
+            })
+            .map(|e| e.character)
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        self.spirenet_downloading = true;
+        self.spirenet_download_note = format!("Downloading {} (0%)...", missing[0]);
+        self.extra_jobs += 1;
+        let dir = self.dir.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let mut last_ok = String::new();
+            for ch in missing {
+                match crate::rl::spirenet_weights::download_character_model(&dir, ch, |c, pct| {
+                    let _ = tx.send(Event::SpireNetDownloadProgress(c.to_owned(), pct));
+                }) {
+                    Ok(p) => last_ok = p.display().to_string(),
+                    Err(err) => {
+                        let _ = tx.send(Event::SpireNetDownloadDone(Err(err)));
+                        return;
+                    }
+                }
+            }
+            let _ = tx.send(Event::SpireNetDownloadDone(Ok(last_ok)));
+        });
+    }
+
+    /// Ingest a decision-driven SpireNet binary OBS packet pushed over the dedicated IPC side-channel.
+    pub fn observe_spirenet_obs(&mut self, pkt: SpireNetObsPacket) {
+        self.spireadvisor_conflict = pkt.spireadvisor_conflict;
+        if self.settings.rl_engine != RlEngineKind::SpireNet {
+            return;
+        }
+        if pkt.state == "no_run" {
+            self.latest_spirenet_obs = None;
+            self.last_win_rate = None;
+            self.last_win_rate_delta = None;
+            let _ = self.rl_tx.send(RlJob::EvaluateSpireNet {
+                rev: self.rev.load(Ordering::Acquire),
+                packet: pkt,
+                en: self.settings.language == "en",
+            });
+            return;
+        }
+        let should_eval = self.settings.rl_active_for(pkt.is_combat)
+            || (self.settings.show_topbar_winrate && !pkt.multiplayer);
+        let changed = self.latest_spirenet_obs.as_ref().is_none_or(|old| {
+            old.game != pkt.game
+                || old.decision_hash != pkt.decision_hash
+                || old.reset_flags != pkt.reset_flags
+                || old.state != pkt.state
+        });
+        self.latest_spirenet_obs = Some(pkt.clone());
+        if !should_eval || !changed || pkt.state == "busy" {
+            return;
+        }
+        let current_rev = self.rev.load(Ordering::Acquire);
+        if self
+            .rl_tx
+            .send(RlJob::EvaluateSpireNet {
+                rev: current_rev,
+                packet: pkt,
+                en: self.settings.language == "en",
+            })
+            .is_ok()
+        {
+            self.rl_pending = true;
+        }
     }
 
     /// Start background weight check/update when enabled and online (called once by Desktop after open).
@@ -320,19 +496,29 @@ impl Coach {
             || self.settings.active_tier_pack != proposed.active_tier_pack
             || self.settings.tier_display != proposed.tier_display;
         let rl_changed = self.settings.rl_enabled != proposed.rl_enabled
+            || self.settings.rl_engine != proposed.rl_engine
             || self.settings.combat_rl_enabled != proposed.combat_rl_enabled
             || self.settings.rl_search_mode != proposed.rl_search_mode
+            || self.settings.spirenet_device != proposed.spirenet_device
+            || self.settings.share_spireadvisor_models != proposed.share_spireadvisor_models
             || self.settings.show_guide != proposed.show_guide
             || self.settings.language != proposed.language;
+        let sidecar_changed = self.settings.rl_engine != proposed.rl_engine
+            || self.settings.spirenet_device != proposed.spirenet_device
+            || self.settings.share_spireadvisor_models != proposed.share_spireadvisor_models;
         let ai_changed = self.settings.ai_enabled != proposed.ai_enabled
             || self.settings.coop_auto_ai != proposed.coop_auto_ai
             || self.settings.ai_profile != proposed.ai_profile
             || old_profile != new_profile
             || key_changed;
         let should_sync_weights = proposed.rl_enabled
+            && proposed.rl_engine == RlEngineKind::SpireMentor
             && proposed.rl_auto_update_weights
             && !self.settings.rl_auto_update_weights;
         self.settings = proposed;
+        if sidecar_changed {
+            self.sync_spirenet_sidecar();
+        }
         if tier_changed {
             self.reload_tier_packs();
         }
@@ -348,6 +534,23 @@ impl Coach {
         if should_sync_weights {
             self.check_weight_updates();
         }
+        Ok(())
+    }
+
+    pub fn set_rl_engine(&mut self, engine: RlEngineKind) -> Result<(), String> {
+        if self.protected_storage {
+            return Err("Existing settings could not be read".into());
+        }
+        if self.settings.rl_engine == engine {
+            return Ok(());
+        }
+        let mut proposed = self.settings.clone();
+        proposed.rl_engine = engine;
+        let bytes = serde_json::to_vec_pretty(&proposed).map_err(|e| e.to_string())?;
+        settings::atomic_write(&self.dir.join(PREFS), &bytes)?;
+        self.settings.rl_engine = engine;
+        self.sync_spirenet_sidecar();
+        self.refresh();
         Ok(())
     }
 
@@ -904,7 +1107,11 @@ impl Coach {
 
         // 1. Local RL for solo play; in co-op multiplayer, mark RL unsupported synchronously
         // without dispatching to the RL worker thread.
-        if self.settings.rl_active_for(combat) {
+        let need_rl = self.settings.rl_active_for(combat)
+            || (self.settings.rl_engine == RlEngineKind::SpireNet
+                && self.settings.show_topbar_winrate
+                && !multiplayer);
+        if need_rl {
             if multiplayer {
                 let reason = if coop_auto_ai {
                     tr(
@@ -919,7 +1126,26 @@ impl Coach {
                         "Co-op multiplayer is not covered by RL — press Ask AI or enable Co-op Auto AI in Settings.",
                     )
                 };
-                self.apply_rl(RlRecommendation::unsupported(reason));
+                self.apply_rl(RlRecommendation::unsupported_for(
+                    self.settings.rl_engine,
+                    reason,
+                ));
+            } else if self.settings.rl_engine == RlEngineKind::SpireNet {
+                if let Some(pkt) = self.latest_spirenet_obs.clone() {
+                    if pkt.state != "busy"
+                        && pkt.state != "no_run"
+                        && self
+                            .rl_tx
+                            .send(RlJob::EvaluateSpireNet {
+                                rev: next_rev,
+                                packet: pkt,
+                                en,
+                            })
+                            .is_ok()
+                    {
+                        self.rl_pending = true;
+                    }
+                }
             } else if let Some(frame) = self.current.clone() {
                 if self
                     .rl_tx
@@ -1151,6 +1377,7 @@ impl Coach {
             || self.explain_pending
             || self.auto_ai_deadline.is_some()
             || self.weight_sync_running
+            || self.spirenet_downloading
             || self.extra_jobs > 0
     }
 
@@ -1225,13 +1452,39 @@ impl Coach {
         }
     }
 
-    fn apply_rl(&mut self, rl: RlRecommendation) {
+    fn apply_rl(&mut self, mut rl: RlRecommendation) {
         let Some(frame) = self.current.as_ref() else {
             return;
         };
         let en = self.settings.language == "en";
         let screen = s(frame, "screen");
         let existing_stats = self.advice.take();
+
+        // Track per-run win-rate delta across distinct decisions (never drifts on duplicate refreshes).
+        if let Some(wr) = rl.win_rate {
+            let run_key = format!(
+                "{}:{}",
+                s(frame, "session"),
+                s(&frame["run"], "seed")
+            );
+            match &self.last_win_rate {
+                Some((prev_run, prev_fp, prev_wr)) if *prev_run == run_key => {
+                    if *prev_fp == rl.fingerprint {
+                        rl.win_rate_delta = self.last_win_rate_delta;
+                    } else {
+                        let delta = ((wr - prev_wr) * 10.0).round() / 10.0;
+                        rl.win_rate_delta = Some(delta);
+                        self.last_win_rate_delta = Some(delta);
+                        self.last_win_rate = Some((run_key, rl.fingerprint.clone(), wr));
+                    }
+                }
+                _ => {
+                    rl.win_rate_delta = None;
+                    self.last_win_rate_delta = None;
+                    self.last_win_rate = Some((run_key, rl.fingerprint.clone(), wr));
+                }
+            }
+        }
 
         if !rl.coverage.is_supported() {
             let mut base = existing_stats.unwrap_or_else(|| Advice {
@@ -1246,12 +1499,25 @@ impl Coach {
             return;
         }
 
-        let mut source = format!("Spire Mentor RL · {}ms", rl.latency_ms);
+        let engine_title = if !rl.model_label.is_empty() {
+            rl.model_label.clone()
+        } else if rl.engine_kind == RlEngineKind::SpireNet {
+            "SpireNet RL".into()
+        } else {
+            "Spire Mentor RL".into()
+        };
+        let mut source = format!("{engine_title} · {}ms", rl.latency_ms);
         if let Some(wr) = rl.win_rate {
             source.push_str(&format!(
-                " · {} {wr:.0}%",
+                " · {} {wr:.1}%",
                 tr(en, "예상 승률", "Est. WR")
             ));
+            if let Some(d) = rl.win_rate_delta.filter(|d| d.abs() >= 0.05) {
+                source.push_str(&format!(" ({d:+.1}%)"));
+            }
+        }
+        if let Some(hp) = rl.expected_hp {
+            source.push_str(&format!(" · {} {hp:.0}", tr(en, "예상 HP", "Est. HP")));
         }
 
         let mut insights: Vec<OptionInsight> = Vec::new();
@@ -1273,6 +1539,8 @@ impl Coach {
                 rank: Some(rank + 1),
                 rl_prob: Some(pct),
                 rl_delta_wr: cand.delta_wr,
+                rl_delta_logit: cand.delta_logit,
+                rl_banned: cand.banned,
                 target_id: cand.target.clone(),
                 ..Default::default()
             });
@@ -1581,6 +1849,39 @@ impl Coach {
             Event::Rl(r, rec) if r == current_rev => {
                 self.rl_pending = false;
                 self.apply_rl(rec);
+            }
+            Event::SpireNetStatus(st) => {
+                let became_ready = matches!(st, SpireNetStatus::Ready { .. })
+                    && !matches!(self.spirenet_status, SpireNetStatus::Ready { .. });
+                self.spirenet_status = st;
+                if became_ready {
+                    self.refresh();
+                }
+            }
+            Event::SpireNetDownloadProgress(ch, pct) => {
+                self.spirenet_download_note = format!("{ch} {pct}%");
+                self.spirenet_status = SpireNetStatus::Downloading {
+                    character: ch,
+                    progress_pct: pct,
+                };
+            }
+            Event::SpireNetDownloadDone(res) => {
+                self.spirenet_downloading = false;
+                self.extra_jobs = self.extra_jobs.saturating_sub(1);
+                match res {
+                    Ok(_) => {
+                        self.spirenet_download_note.clear();
+                        self.sync_spirenet_sidecar();
+                        self.restart_spirenet();
+                    }
+                    Err(err) => {
+                        self.spirenet_download_note = err.clone();
+                        self.spirenet_status = SpireNetStatus::Failed {
+                            message: err,
+                            log_path: None,
+                        };
+                    }
+                }
             }
             Event::Stats(r, preview) if r == current_rev => {
                 self.stats_pending = false;

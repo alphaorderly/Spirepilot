@@ -133,6 +133,7 @@ internal static class ChoiceReaders {
             foreach (var button in scene.Visible<NRewardButton>("NRewardButton", screen)) {
                 if (button.Reward is not SpecialCardReward reward || SpecialCard?.GetValue(reward) is not CardModel card) continue;
                 var row = RunReader.Card(card, PileType.None);
+                HudBindings.BindModel(card, row);
                 HudBindings.Artwork(row, () => card.Portrait);
                 row["enabled"] = button.IsEnabled;
                 HudBindings.Anchor(row, button);
@@ -151,6 +152,7 @@ internal static class ChoiceReaders {
                     selectedCards.Add(row);
                     continue;
                 }
+                HudBindings.BindModel(holder.CardModel, row);
                 HudBindings.Artwork(row, () => holder.CardModel?.Portrait);
                 row["enabled"] = holder.Hitbox.IsEnabled;
                 HudBindings.Anchor(row, holder.Hitbox);
@@ -178,6 +180,14 @@ internal static class ChoiceReaders {
                 var row = new Fields { ["id"] = skip ? "SKIP" : semantic ?? "ALTERNATIVE:" + options.Count,
                     ["name"] = label, ["description"] = label, ["kind"] = skip ? "skip" : "alternative", ["enabled"] = button.IsEnabled };
                 HudBindings.Anchor(row, button);
+                if (button is NCardRewardAlternativeButton altBtn && alternatives != null) {
+                    var parent = altBtn.GetParent();
+                    if (parent != null && GodotObject.IsInstanceValid(parent)) {
+                        var siblings = parent.GetChildren().OfType<NCardRewardAlternativeButton>().Where(b => GodotObject.IsInstanceValid(b) && !b.IsQueuedForDeletion()).ToList();
+                        int altIdx = siblings.IndexOf(altBtn);
+                        if (altIdx >= 0 && altIdx < alternatives.Count) HudBindings.BindModel(alternatives[altIdx], row);
+                    }
+                }
                 options.Add(row);
             }
         }
@@ -289,6 +299,7 @@ internal static class ChoiceReaders {
                 var row = mode == NPlayerHand.Mode.UpgradeSelect
                     ? RunReader.UpgradeOption(card)
                     : RunReader.Card(card, PileType.Hand);
+                HudBindings.BindModel(card, row);
                 HudBindings.Artwork(row, () => card.Portrait);
                 row["enabled"] = true;
                 HudBindings.Anchor(row, holder.Hitbox ?? (Control)holder);
@@ -395,6 +406,7 @@ internal static class ChoiceReaders {
             if (relic == null) continue;
             var row = RunReader.Relic(relic);
             row["key"] = "relic:" + options.Count + ":" + relic.Id.Entry;
+            HudBindings.BindModel(relic, row);
             HudBindings.Artwork(row, () => relic.Icon);
             HudBindings.Anchor(row, holder);
             options.Add(row);
@@ -414,6 +426,7 @@ internal static class ChoiceReaders {
             if (relic == null) continue;
             var row = RunReader.Relic(relic);
             row["key"] = "treasure:" + options.Count + ":" + relic.Id.Entry;
+            HudBindings.BindModel(relic, row);
             HudBindings.Artwork(row, () => relic.Icon);
             Control anchor = holder.Relic is { Icon: { } icon } && GodotObject.IsInstanceValid(icon) ? icon : holder;
             HudBindings.Anchor(row, anchor);

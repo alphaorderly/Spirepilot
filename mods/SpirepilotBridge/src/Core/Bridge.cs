@@ -21,6 +21,7 @@ internal sealed class Publisher : IDisposable {
     private readonly object gate = new();
     private readonly Thread worker;
     private Fields? latest;
+    private Fields? latestSpireNetObs;
     private bool stopping;
     private long sequence;
 
@@ -32,6 +33,17 @@ internal sealed class Publisher : IDisposable {
     public void Offer(Fields frame) {
         lock (gate) {
             latest = frame;
+            Monitor.Pulse(gate);
+        }
+    }
+
+    /// <summary>
+    /// Enqueue a decision-driven SpireNet binary OBS packet onto the low-latency TCP side-channel
+    /// (never written into bridge-v1.json).
+    /// </summary>
+    public void OfferSpireNetObs(Fields obs) {
+        lock (gate) {
+            latestSpireNetObs = obs;
             Monitor.Pulse(gate);
         }
     }
@@ -106,14 +118,13 @@ internal sealed class Publisher : IDisposable {
         }
     }
 
-    private bool TryPushFrame(byte[] frameJson) {
+    private bool TryPushEnvelope(ReadOnlySpan<byte> prefix, byte[] payloadJson) {
         lock (ipcWriteGate) {
             if (ipcStream == null) return false;
             try {
-                ReadOnlySpan<byte> prefix = "{\"kind\":\"frame\",\"data\":"u8;
                 ReadOnlySpan<byte> suffix = "}\n"u8;
                 ipcStream.Write(prefix);
-                ipcStream.Write(frameJson);
+                ipcStream.Write(payloadJson);
                 ipcStream.Write(suffix);
                 ipcStream.Flush();
                 return true;
@@ -124,6 +135,12 @@ internal sealed class Publisher : IDisposable {
         }
     }
 
+    private bool TryPushFrame(byte[] frameJson) =>
+        TryPushEnvelope("{\"kind\":\"frame\",\"data\":"u8, frameJson);
+
+    private bool TryPushSpireNetObs(byte[] obsJson) =>
+        TryPushEnvelope("{\"kind\":\"spirenet_obs\",\"data\":"u8, obsJson);
+
     private void WriteLoop() {
         byte[]? previous = null;
         long lastWrite = -2000;
@@ -131,16 +148,27 @@ internal sealed class Publisher : IDisposable {
         string pending = target + "." + Environment.ProcessId + ".tmp";
         while (true) {
             Fields? frame;
+            Fields? spirenetObs;
             lock (gate) {
-                while (latest == null && !stopping) Monitor.Wait(gate);
+                while (latest == null && latestSpireNetObs == null && !stopping) Monitor.Wait(gate);
                 frame = latest;
                 latest = null;
-                if (frame == null && stopping) break;
+                spirenetObs = latestSpireNetObs;
+                latestSpireNetObs = null;
+                if (frame == null && spirenetObs == null && stopping) break;
             }
-            if (frame == null) continue;
             long now = Environment.TickCount64;
             if (EnsureIpc(now)) previous = null;
             if (ipcStream == null) Hud.Poll(directory);
+            if (spirenetObs != null) {
+                try {
+                    byte[] obsWire = JsonSerializer.SerializeToUtf8Bytes(spirenetObs);
+                    TryPushSpireNetObs(obsWire);
+                } catch (Exception ex) {
+                    Diagnostics.Warn("publisher.spirenet_obs", ex);
+                }
+            }
+            if (frame == null) continue;
             try {
                 byte[] payload = JsonSerializer.SerializeToUtf8Bytes(frame);
                 if (previous != null && payload.AsSpan().SequenceEqual(previous)) {
@@ -216,6 +244,7 @@ public static class Bridge {
             } catch (Exception) { }
         }
         attachedTree = null;
+        SpireNetObsHost.Dispose();
         hud.Close();
         publisher.Offer(Base(false));
         publisher.Dispose();
@@ -266,6 +295,7 @@ public static class Bridge {
                 frame["language"] = language;
         }, now);
         Read("readers", () => FeatureRouter.Capture(frame, scene, (name, read) => Read(name, read, now), capabilities), now);
+        Read("spirenetObs", () => SpireNetObsHost.OnSample(frame, session, gameVersion, publisher), now);
         if (Read("runHud", () => {
             if (hud.Update(frame, scene, session, publisher.Hud)) capabilities.Add("runHud");
         }, now) == false) {

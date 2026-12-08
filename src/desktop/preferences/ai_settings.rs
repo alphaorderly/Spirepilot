@@ -7,7 +7,13 @@ use super::super::{
 };
 use super::Preferences;
 use crate::coach::{Coach, Profile, ProfileConnection, PROVIDERS};
-use crate::rl::{RlSearchMode, WeightStatus};
+use crate::rl::{
+    spirenet_weights::{
+        discover_models, discover_spireadvisor_models_dir, models_dir as spirenet_models_dir,
+        ModelSource, V22_CATALOG,
+    },
+    RlEngineKind, RlSearchMode, SpireNetDevice, SpireNetStatus, WeightStatus,
+};
 use eframe::egui::{self, ComboBox, RichText, TextEdit};
 
 /// What the AI tab shows beside its sidebar. The selected profile lives in `Preferences::selected`.
@@ -189,10 +195,33 @@ impl Preferences {
     fn roles_page(&mut self, ui: &mut egui::Ui, coach: &mut Coach, en: bool) {
         section_box(
             ui,
-            tr(en, "로컬 RL 엔진 (Spire Mentor)", "Local RL Engine (Spire Mentor)"),
+            tr(en, "로컬 RL 엔진 (선택형)", "Local RL Engine"),
             FrameTone::Iron,
             |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(tr(en, "엔진 선택", "Active engine")).color(MUTED));
+                    for kind in RlEngineKind::ALL {
+                        if ui_tab_button(ui, kind.label(en), self.draft.rl_engine == kind).clicked()
+                        {
+                            self.draft.rl_engine = kind;
+                        }
+                    }
+                });
+                let engine_desc = match self.draft.rl_engine {
+                    RlEngineKind::SpireMentor => tr(
+                        en,
+                        "순수 Rust 내장 엔진(Python 불필요, RAM ~60MB, 4~13ms). 전투 PIMC MCTS 탐색·킬각·지도 전체 경로를 지원합니다.",
+                        "Embedded pure-Rust engine (zero Python, ~60 MB RAM, 4-13 ms). Supports combat PIMC MCTS, lethal lines, and full map routes.",
+                    ),
+                    RlEngineKind::SpireNet => tr(
+                        en,
+                        "캐릭터별 20~28M 전용 모델(v2.2 / Calc6r6, A10 통합 91.8% 승률). 실시간 승률 P(Win), 국면 가치 V, 전투 후 예상 HP, 엔트로피를 제공합니다.",
+                        "Per-character 20-28M specialist models (v2.2 / Calc6r6, 91.8% A10 aggregate WR). Provides live P(Win), state value V, post-combat HP, and entropy.",
+                    ),
+                };
+                ui.label(RichText::new(engine_desc).size(12.5).color(MUTED));
+
                 ui.checkbox(
                     &mut self.draft.rl_enabled,
                     tr(
@@ -212,129 +241,349 @@ impl Preferences {
                         ),
                     ),
                 );
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(tr(en, "탐색 모드", "Search mode")).color(MUTED));
-                    for (mode, ko, eng) in [
-                        (RlSearchMode::Fast, "즉시 (~10ms)", "Fast (~10ms)"),
-                        (RlSearchMode::Balanced, "표준 (MCTS)", "Balanced (MCTS)"),
-                        (RlSearchMode::Deep, "정밀 (깊은 탐색)", "Deep (Heavy MCTS)"),
-                    ] {
-                        if ui_tab_button(ui, tr(en, ko, eng), self.draft.rl_search_mode == mode)
-                            .clicked()
-                        {
-                            self.draft.rl_search_mode = mode;
-                        }
-                    }
-                });
-                let mode_desc = match self.draft.rl_search_mode {
-                    RlSearchMode::Fast => tr(
-                        en,
-                        "신경망 정책/가치 헤드(Instinct)로 ~10ms 만에 즉시 추천합니다.",
-                        "Instant ~10ms neural policy/value inference (Instinct).",
-                    ),
-                    RlSearchMode::Balanced => tr(
-                        en,
-                        "전투에서는 80회 PIMC 시뮬레이션, 비전투에서는 즉시 추천을 사용합니다.",
-                        "Uses 80 PIMC simulations in combat and instant inference out of combat.",
-                    ),
-                    RlSearchMode::Deep => tr(
-                        en,
-                        "전투에서 240회 PIMC 시뮬레이션으로 더 정밀한 턴 플랜을 탐색합니다.",
-                        "Uses 240 PIMC simulations in combat for deeper turn planning.",
-                    ),
-                };
-                ui.label(RichText::new(mode_desc).size(12.5).color(MUTED));
-
                 ui.checkbox(
-                    &mut self.draft.rl_auto_update_weights,
+                    &mut self.draft.show_topbar_winrate,
                     tr(
                         en,
-                        "앱 시작 시 최신 RL 모델 가중치 자동 확인 및 업데이트",
-                        "Automatically check and update RL model weights on startup",
+                        "게임 상단 바에 실시간 승률 P(Win) 상시 표시 (추천 꺼도 유지 가능)",
+                        "Show live P(Win) badge in game top bar (can stay on when recommendations are off)",
+                    ),
+                );
+                ui.checkbox(
+                    &mut self.draft.show_detailed_metrics,
+                    tr(
+                        en,
+                        "상세 메트릭(확률·Δlogit·V·엔트로피) 기본 펼치기",
+                        "Expand detailed RL metrics (prob, Δlogit, V, entropy) by default",
                     ),
                 );
 
-                // Live weight status & manual update button
-                let status_line = match &coach.weight_status {
-                    WeightStatus::Idle => (
-                        MUTED,
-                        tr(
-                            en,
-                            "설치된 로컬 가중치 없음 (자동 다운로드 또는 아래 버튼으로 받기)",
-                            "No local weights installed (auto-download or click below)",
+                ui.separator();
+
+                match self.draft.rl_engine {
+                    RlEngineKind::SpireMentor => {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(tr(en, "탐색 모드", "Search mode")).color(MUTED));
+                            for (mode, ko, eng) in [
+                                (RlSearchMode::Fast, "즉시 (~10ms)", "Fast (~10ms)"),
+                                (RlSearchMode::Balanced, "표준 (MCTS)", "Balanced (MCTS)"),
+                                (RlSearchMode::Deep, "정밀 (깊은 탐색)", "Deep (Heavy MCTS)"),
+                            ] {
+                                if ui_tab_button(
+                                    ui,
+                                    tr(en, ko, eng),
+                                    self.draft.rl_search_mode == mode,
+                                )
+                                .clicked()
+                                {
+                                    self.draft.rl_search_mode = mode;
+                                }
+                            }
+                        });
+                        let mode_desc = match self.draft.rl_search_mode {
+                            RlSearchMode::Fast => tr(
+                                en,
+                                "신경망 정책/가치 헤드(Instinct)로 ~10ms 만에 즉시 추천합니다.",
+                                "Instant ~10ms neural policy/value inference (Instinct).",
+                            ),
+                            RlSearchMode::Balanced => tr(
+                                en,
+                                "전투에서는 PIMC MCTS 탐색, 비전투에서는 즉시 추천을 사용합니다.",
+                                "Uses PIMC MCTS search in combat and instant inference out of combat.",
+                            ),
+                            RlSearchMode::Deep => tr(
+                                en,
+                                "전투에서 더 깊은 PIMC 시뮬레이션으로 정밀한 턴 플랜을 탐색합니다.",
+                                "Uses deeper PIMC simulations in combat for thorough turn planning.",
+                            ),
+                        };
+                        ui.label(RichText::new(mode_desc).size(12.5).color(MUTED));
+
+                        ui.checkbox(
+                            &mut self.draft.rl_auto_update_weights,
+                            tr(
+                                en,
+                                "앱 시작 시 최신 Spire Mentor 가중치 자동 확인 및 업데이트",
+                                "Automatically check and update Spire Mentor weights on startup",
+                            ),
+                        );
+
+                        let status_line = match &coach.weight_status {
+                            WeightStatus::Idle => (
+                                MUTED,
+                                tr(
+                                    en,
+                                    "설치된 로컬 가중치 없음 (자동 다운로드 또는 아래 버튼으로 받기)",
+                                    "No local weights installed (auto-download or click below)",
+                                )
+                                .to_owned(),
+                            ),
+                            WeightStatus::Checking => (
+                                MUTED,
+                                tr(en, "최신 가중치 매니페스트 확인 중…", "Checking weight manifest…")
+                                    .to_owned(),
+                            ),
+                            WeightStatus::Downloading {
+                                net_id,
+                                progress_pct,
+                            } => (
+                                POSITIVE,
+                                if en {
+                                    format!("Downloading {net_id}… {progress_pct}%")
+                                } else {
+                                    format!("{net_id} 가중치 다운로드 중… {progress_pct}%")
+                                },
+                            ),
+                            WeightStatus::Ready {
+                                installed_nets,
+                                manifest_tag,
+                            } => {
+                                let tag = if manifest_tag.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" ({manifest_tag})")
+                                };
+                                let list = if installed_nets.is_empty() {
+                                    "—".to_owned()
+                                } else {
+                                    installed_nets.join(", ")
+                                };
+                                (
+                                    POSITIVE,
+                                    if en {
+                                        format!("Weights ready: {list}{tag}")
+                                    } else {
+                                        format!("가중치 준비됨: {list}{tag}")
+                                    },
+                                )
+                            }
+                            WeightStatus::Failed(err) => (
+                                CAUTION,
+                                if en {
+                                    format!("Weight update failed: {err}")
+                                } else {
+                                    format!("가중치 업데이트 실패: {err}")
+                                },
+                            ),
+                        };
+                        ui.horizontal_wrapped(|ui| {
+                            if matches!(
+                                coach.weight_status,
+                                WeightStatus::Checking | WeightStatus::Downloading { .. }
+                            ) {
+                                ui.spinner();
+                            }
+                            ui.colored_label(status_line.0, status_line.1);
+                        });
+                        let checking = matches!(
+                            coach.weight_status,
+                            WeightStatus::Checking | WeightStatus::Downloading { .. }
+                        );
+                        if ui_button(
+                            ui,
+                            tr(en, "지금 가중치 업데이트 확인", "Check weight updates now"),
+                            FrameTone::Iron,
+                            !checking,
                         )
-                        .to_owned(),
-                    ),
-                    WeightStatus::Checking => (
-                        MUTED,
-                        tr(en, "최신 가중치 매니페스트 확인 중…", "Checking weight manifest…")
-                            .to_owned(),
-                    ),
-                    WeightStatus::Downloading {
-                        net_id,
-                        progress_pct,
-                    } => (
-                        POSITIVE,
-                        if en {
-                            format!("Downloading {net_id}… {progress_pct}%")
-                        } else {
-                            format!("{net_id} 가중치 다운로드 중… {progress_pct}%")
-                        },
-                    ),
-                    WeightStatus::Ready {
-                        installed_nets,
-                        manifest_tag,
-                    } => {
-                        let tag = if manifest_tag.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" ({manifest_tag})")
-                        };
-                        let list = if installed_nets.is_empty() {
-                            "—".to_owned()
-                        } else {
-                            installed_nets.join(", ")
-                        };
-                        (
-                            POSITIVE,
+                        .clicked()
+                        {
+                            coach.check_weight_updates();
+                        }
+                    }
+                    RlEngineKind::SpireNet => {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(tr(en, "추론 장치", "Inference device")).color(MUTED));
+                            for dev in SpireNetDevice::ALL {
+                                if ui_tab_button(ui, dev.label(en), self.draft.spirenet_device == dev)
+                                    .clicked()
+                                {
+                                    self.draft.spirenet_device = dev;
+                                }
+                            }
+                        });
+                        let shared_path = discover_spireadvisor_models_dir();
+                        let share_label = if let Some(ref p) = shared_path {
                             if en {
-                                format!("Weights ready: {list}{tag}")
+                                format!("Reuse existing SpireAdvisor models folder ({})", p.display())
                             } else {
-                                format!("가중치 준비됨: {list}{tag}")
-                            },
-                        )
-                    }
-                    WeightStatus::Failed(err) => (
-                        CAUTION,
-                        if en {
-                            format!("Weight update failed: {err}")
+                                format!("기존 SpireAdvisor 모델 폴더 자동 공유 ({})", p.display())
+                            }
                         } else {
-                            format!("가중치 업데이트 실패: {err}")
-                        },
-                    ),
-                };
-                ui.horizontal_wrapped(|ui| {
-                    if matches!(
-                        coach.weight_status,
-                        WeightStatus::Checking | WeightStatus::Downloading { .. }
-                    ) {
-                        ui.spinner();
+                            tr(
+                                en,
+                                "기존 SpireAdvisor 모델 폴더 자동 공유 (설치 시 중복 다운로드 생략)",
+                                "Automatically reuse existing SpireAdvisor models folder if installed",
+                            )
+                            .to_owned()
+                        };
+                        ui.checkbox(&mut self.draft.share_spireadvisor_models, share_label);
+
+                        if coach.spireadvisor_conflict {
+                            ui.colored_label(
+                                CAUTION,
+                                tr(
+                                    en,
+                                    "⚠ 게임에 SpireAdvisor 모드가 함께 로드되어 있습니다. 중복 오버레이/훅을 피하려면 둘 중 하나만 활성화하세요.",
+                                    "⚠ SpireAdvisor mod is also loaded in-game. Disable one mod to avoid duplicate overlays.",
+                                ),
+                            );
+                        }
+
+                        // Live SpireNet sidecar status
+                        let (sn_color, sn_text, sn_spin) = match &coach.spirenet_status {
+                            SpireNetStatus::Stopped => (
+                                MUTED,
+                                tr(
+                                    en,
+                                    "대기 중 (설정 저장 시 로컬 SpireNet 추론 서버가 자동 시작됩니다)",
+                                    "Stopped (save settings to start the local SpireNet server)",
+                                )
+                                .to_owned(),
+                                false,
+                            ),
+                            SpireNetStatus::Bootstrapping { stage } => (
+                                POSITIVE,
+                                if en {
+                                    format!("Preparing SpireNet server: {stage}")
+                                } else {
+                                    format!("SpireNet 서버 준비 중: {stage}")
+                                },
+                                true,
+                            ),
+                            SpireNetStatus::NoModels { models_dir, .. } => (
+                                CAUTION,
+                                if en {
+                                    format!("No .pt models found in {models_dir}. Download below.")
+                                } else {
+                                    format!("설치된 .pt 모델이 없습니다 ({models_dir}). 아래에서 내려받으세요.")
+                                },
+                                false,
+                            ),
+                            SpireNetStatus::Downloading {
+                                character,
+                                progress_pct,
+                            } => (
+                                POSITIVE,
+                                if en {
+                                    format!("Downloading {character} v2.2 model… {progress_pct}%")
+                                } else {
+                                    format!("{character} v2.2 모델 다운로드 중… {progress_pct}%")
+                                },
+                                true,
+                            ),
+                            SpireNetStatus::Ready {
+                                port,
+                                model_file,
+                                device,
+                                available_count,
+                                shared_count,
+                                ..
+                            } => (
+                                POSITIVE,
+                                if en {
+                                    format!(
+                                        "Ready (port {port} · {device} · {model_file} · {available_count} model(s), {shared_count} shared)"
+                                    )
+                                } else {
+                                    format!(
+                                        "준비됨 (포트 {port} · {device} · {model_file} · 모델 {available_count}개, 공유 {shared_count}개)"
+                                    )
+                                },
+                                false,
+                            ),
+                            SpireNetStatus::Failed { message, .. } => (
+                                CAUTION,
+                                if en {
+                                    format!("SpireNet error: {message}")
+                                } else {
+                                    format!("SpireNet 오류: {message}")
+                                },
+                                false,
+                            ),
+                        };
+                        ui.horizontal_wrapped(|ui| {
+                            if sn_spin {
+                                ui.spinner();
+                            }
+                            ui.colored_label(sn_color, sn_text);
+                        });
+
+                        let discovered = discover_models(
+                            coach.data_dir(),
+                            self.draft.share_spireadvisor_models,
+                        );
+                        ui.horizontal_wrapped(|ui| {
+                            if ui_button(
+                                ui,
+                                tr(en, "미설치 모델 전체 다운로드 (v2.2)", "Download all missing v2.2 models"),
+                                FrameTone::Gold,
+                                !coach.spirenet_downloading,
+                            )
+                            .clicked()
+                            {
+                                coach.download_all_spirenet_models();
+                            }
+                            if ui_button(
+                                ui,
+                                tr(en, "서버 재시작", "Restart server"),
+                                FrameTone::Iron,
+                                coach.settings.rl_engine == RlEngineKind::SpireNet,
+                            )
+                            .clicked()
+                            {
+                                coach.restart_spirenet();
+                            }
+                        });
+
+                        // Per-character v2.2 model inventory
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(if en {
+                                format!("Models folder: {}", spirenet_models_dir(coach.data_dir()).display())
+                            } else {
+                                format!("모델 폴더: {}", spirenet_models_dir(coach.data_dir()).display())
+                            })
+                            .size(11.5)
+                            .color(DIM),
+                        );
+                        for entry in &V22_CATALOG {
+                            let found = discovered
+                                .iter()
+                                .find(|m| !m.is_dread && m.character.as_deref() == Some(entry.character));
+                            ui.horizontal(|ui| {
+                                let name = if en { entry.label_en } else { entry.label_ko };
+                                ui.label(RichText::new(name).strong());
+                                ui.label(RichText::new(entry.arch_label).size(12.0).color(DIM));
+                                match found {
+                                    Some(m) if m.source == ModelSource::SharedSpireAdvisor => {
+                                        ui.colored_label(
+                                            POSITIVE,
+                                            tr(en, "SpireAdvisor 공유됨", "Shared (SpireAdvisor)"),
+                                        );
+                                    }
+                                    Some(_) => {
+                                        ui.colored_label(POSITIVE, tr(en, "설치됨", "Installed"));
+                                    }
+                                    None => {
+                                        let label = if en {
+                                            format!("Download (~{} MB)", entry.approx_mb)
+                                        } else {
+                                            format!("다운로드 (~{} MB)", entry.approx_mb)
+                                        };
+                                        if ui
+                                            .add_enabled(
+                                                !coach.spirenet_downloading,
+                                                egui::Button::new(label).small(),
+                                            )
+                                            .clicked()
+                                        {
+                                            coach.download_spirenet_character(entry.character);
+                                        }
+                                    }
+                                }
+                            });
+                        }
                     }
-                    ui.colored_label(status_line.0, status_line.1);
-                });
-                let checking = matches!(
-                    coach.weight_status,
-                    WeightStatus::Checking | WeightStatus::Downloading { .. }
-                );
-                if ui_button(
-                    ui,
-                    tr(en, "지금 가중치 업데이트 확인", "Check weight updates now"),
-                    FrameTone::Iron,
-                    !checking,
-                )
-                .clicked()
-                {
-                    coach.check_weight_updates();
                 }
             },
         );

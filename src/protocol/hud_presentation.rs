@@ -15,6 +15,14 @@ fn choice_metrics(ins: &OptionInsight, screen: &str, en: bool) -> String {
     if let Some(delta) = ins.rl_delta_wr {
         metrics.push(format!("RL ΔWR {}", win_delta(delta, en)));
     }
+    if let Some(dl) = ins.rl_delta_logit {
+        if dl.abs() >= 0.01 {
+            metrics.push(format!("Δlogit {dl:+.2}"));
+        }
+    }
+    if ins.rl_banned {
+        metrics.push(tr(en, "차단됨", "Banned").to_owned());
+    }
     metrics.extend(ins.tier_label(en));
     if let Some(rate) = ins.pick_or_buy_rate {
         let mut pick = format!(
@@ -122,6 +130,48 @@ fn compact_badge(ins: &OptionInsight, screen: &str, en: bool) -> String {
 
 fn evidence_notes(advice: &Advice, screen: &str, en: bool) -> Vec<String> {
     let mut notes = Vec::new();
+    if let Some(rl) = &advice.rl {
+        if rl.coverage.is_supported() {
+            let mut metric_parts = Vec::new();
+            if let Some(wr) = rl.win_rate {
+                let mut s = format!("P(Win) {wr:.1}%");
+                if let Some(d) = rl.win_rate_delta.filter(|d| d.abs() >= 0.05) {
+                    s.push_str(&format!(" ({d:+.1}%)"));
+                }
+                metric_parts.push(s);
+            }
+            if let Some(v) = rl.state_value {
+                metric_parts.push(format!("V {v:.2}"));
+            }
+            if let Some(hp) = rl.expected_hp {
+                metric_parts.push(format!("{} {hp:.0}", tr(en, "전투 후 HP", "Post-HP")));
+            }
+            if let Some(fl) = rl.floors_pred {
+                metric_parts.push(format!("{} {fl:.1}", tr(en, "예상 층", "Est. Fl")));
+            }
+            if let Some(ent) = rl.entropy_norm {
+                metric_parts.push(format!(
+                    "{} {:.0}%",
+                    tr(en, "엔트로피", "Entropy"),
+                    ent * 100.0
+                ));
+            }
+            metric_parts.push(format!("{}ms", rl.latency_ms));
+            if !metric_parts.is_empty() {
+                notes.push(metric_parts.join(" · "));
+            }
+            if rl.is_close_call {
+                notes.push(
+                    tr(
+                        en,
+                        "접전 분기점 — R(AI 설명)으로 근거를 확인해 보세요.",
+                        "Close decision — press R (AI Explain) to inspect trade-offs.",
+                    )
+                    .to_owned(),
+                );
+            }
+        }
+    }
     if let Some(exp) = &advice.explanation {
         if !exp.summary.is_empty() && exp.summary != advice.detail {
             notes.push(format!(

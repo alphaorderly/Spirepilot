@@ -171,6 +171,7 @@ pub struct IpcServer {
     port_file: PathBuf,
     stop: Arc<AtomicBool>,
     inbound: Arc<Mutex<Option<Value>>>,
+    inbound_spirenet_obs: Arc<Mutex<Option<crate::rl::SpireNetObsPacket>>>,
     writer: Arc<Mutex<Option<TcpStream>>>,
     last_settings: Arc<Mutex<Option<Value>>>,
     last_hud: Arc<Mutex<Option<Value>>>,
@@ -194,6 +195,7 @@ impl IpcServer {
 
         let stop = Arc::new(AtomicBool::new(false));
         let inbound = Arc::new(Mutex::new(None::<Value>));
+        let inbound_spirenet_obs = Arc::new(Mutex::new(None::<crate::rl::SpireNetObsPacket>));
         let writer = Arc::new(Mutex::new(None::<TcpStream>));
         let last_settings = Arc::new(Mutex::new(None::<Value>));
         let last_hud = Arc::new(Mutex::new(None::<Value>));
@@ -201,6 +203,7 @@ impl IpcServer {
 
         let stop_bg = Arc::clone(&stop);
         let inbound_bg = Arc::clone(&inbound);
+        let inbound_obs_bg = Arc::clone(&inbound_spirenet_obs);
         let writer_bg = Arc::clone(&writer);
         let last_settings_bg = Arc::clone(&last_settings);
         let last_hud_bg = Arc::clone(&last_hud);
@@ -248,6 +251,19 @@ impl IpcServer {
                                             *inbound_bg.lock().unwrap_or_else(|e| e.into_inner()) =
                                                 Some(env["data"].clone());
                                             on_frame();
+                                        } else if env["kind"] == "spirenet_obs"
+                                            && env["data"].is_object()
+                                        {
+                                            if let Ok(pkt) = serde_json::from_value::<
+                                                crate::rl::SpireNetObsPacket,
+                                            >(
+                                                env["data"].clone()
+                                            ) {
+                                                *inbound_obs_bg
+                                                    .lock()
+                                                    .unwrap_or_else(|e| e.into_inner()) = Some(pkt);
+                                                on_frame();
+                                            }
                                         }
                                     }
                                 }
@@ -280,6 +296,7 @@ impl IpcServer {
             port_file,
             stop,
             inbound,
+            inbound_spirenet_obs,
             writer,
             last_settings,
             last_hud,
@@ -289,6 +306,13 @@ impl IpcServer {
 
     pub fn take_frame(&self) -> Option<Value> {
         self.inbound.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    pub fn take_spirenet_obs(&self) -> Option<crate::rl::SpireNetObsPacket> {
+        self.inbound_spirenet_obs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
     }
 
     pub fn send_settings(&self, settings: &Value) {

@@ -139,6 +139,31 @@ internal sealed class Presentation {
     public HudPlan? Plan { get; set; }
     public HudExplanation? Explanation { get; set; }
 }
+internal sealed class HudRlCandidate {
+    public string Key { get; set; } = "";
+    public string Label { get; set; } = "";
+    public string? Target { get; set; }
+    public double Prob { get; set; }
+    public double? DeltaWr { get; set; }
+    public double? DeltaLogit { get; set; }
+    public bool Banned { get; set; }
+    public bool Best { get; set; }
+}
+internal sealed class HudRlMetrics {
+    public string Engine { get; set; } = "";
+    public string Brain { get; set; } = "";
+    public string Model { get; set; } = "";
+    public double? WinRate { get; set; }
+    public double? WinRateDelta { get; set; }
+    public double? StateValue { get; set; }
+    public double? ExpectedHp { get; set; }
+    public double? FloorsPred { get; set; }
+    public double? Entropy { get; set; }
+    public double? EntropyNorm { get; set; }
+    public bool IsCloseCall { get; set; }
+    public int LatencyMs { get; set; }
+    public HudRlCandidate[] Candidates { get; set; } = Array.Empty<HudRlCandidate>();
+}
 internal sealed class HudReply {
     public string? Screen { get; set; }
     public long? Request { get; set; }
@@ -164,10 +189,17 @@ internal sealed class HudReply {
     public string? SelectedRoute { get; set; }
     public bool AiAvailable { get; set; }
     public bool? RlEnabled { get; set; }
+    public string? RlEngine { get; set; }
+    public int? SpirenetResetFlags { get; set; }
+    public string? SpirenetVocabDir { get; set; }
     public bool? CombatRlEnabled { get; set; }
     public bool? CoopAutoAi { get; set; }
+    public bool? ShowTopbarWinrate { get; set; }
+    public bool? ShowDetailedMetrics { get; set; }
     public bool RlSupported { get; set; }
     public double? RlWinRate { get; set; }
+    public double? RlWinRateDelta { get; set; }
+    public HudRlMetrics? RlMetrics { get; set; }
     public bool HasExplanation { get; set; }
     public string? Error { get; set; }
     public HudLiveTactics? CombatTactics { get; set; }
@@ -242,6 +274,16 @@ internal sealed class HudReply {
                     b.Contingencies ??= Array.Empty<string>();
                     b.OpeningSteps ??= Array.Empty<HudStep>();
                 }
+            }
+        }
+        if (RlMetrics is { } m) {
+            m.Engine ??= "";
+            m.Brain ??= "";
+            m.Model ??= "";
+            m.Candidates ??= Array.Empty<HudRlCandidate>();
+            foreach (var c in m.Candidates) {
+                c.Key ??= "";
+                c.Label ??= "";
             }
         }
         if (CombatTactics is { } t) {

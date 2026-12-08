@@ -103,7 +103,17 @@ internal static class HudBindings {
     private static readonly Dictionary<Fields, Control> anchors = new();
     private static readonly Dictionary<Fields, Func<Texture2D?>> portraits = new();
     private static readonly List<Control> protectedControls = new();
-    internal static void BeginSample() { anchors.Clear(); portraits.Clear(); protectedControls.Clear(); }
+    private static readonly Dictionary<object, Fields> modelRows = new(ReferenceEqualityComparer.Instance);
+    internal static void BeginSample() { anchors.Clear(); portraits.Clear(); protectedControls.Clear(); modelRows.Clear(); }
+    internal static void BindModel(object? model, Fields row) {
+        if (model != null) modelRows[model] = row;
+    }
+    internal static string? KeyOf(object? model) {
+        if (model != null && modelRows.TryGetValue(model, out var row)
+            && row.TryGetValue("key", out var k) && k is string ks && ks.Length > 0)
+            return ks;
+        return null;
+    }
     internal static void Artwork(Fields row, Func<Texture2D?> fetch) => portraits[row] = fetch;
     internal static Texture2D? Portrait(Fields row) {
         // Modded cards and transitioning holders may have no loadable art.
