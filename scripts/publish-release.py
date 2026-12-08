@@ -211,13 +211,18 @@ def publish_command() -> None:
     if release and release["target_commitish"] != sha:
         raise SystemExit(f"Draft {tag} belongs to a different commit.")
 
-    rows = api(f"repos/{repo}/actions/runs/{run}/artifacts")["artifacts"]
-    artifacts = {r["name"]: r for r in rows if not r["expired"]}
+    rows = sorted(
+        (r for r in api(f"repos/{repo}/actions/runs/{run}/artifacts?per_page=100")["artifacts"] if not r["expired"]),
+        key=lambda r: r["id"],
+    )
+    artifacts = {r["name"]: r for r in rows}
     with tempfile.TemporaryDirectory() as temp:
         temp_dir = Path(temp)
         paths: list[str] = []
         asset_records: list[tuple[str, str, str, int]] = []
         for platform_key, name in ASSETS:
+            if name not in artifacts:
+                raise SystemExit(f"Missing required artifact {name!r}; found: {sorted(artifacts)}")
             a = artifacts[name]
             path = temp_dir / name
             with path.open("wb") as out:

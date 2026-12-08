@@ -50,7 +50,7 @@ def windows(work, out, binary, version):
     publish(setup, out)
 
 
-def macos(work, out, binary, version):
+def macos(work, out, binary, version, min_os="11.0"):
     app = work / "Spirepilot.app"
     contents = app / "Contents"
     (contents / "MacOS").mkdir(parents=True)
@@ -64,6 +64,7 @@ def macos(work, out, binary, version):
             "CFBundleName": "Spirepilot", "CFBundleDisplayName": "Spirepilot",
             "CFBundleIdentifier": "app.spirepilot.coach", "CFBundleIconFile": "Spirepilot",
             "CFBundleVersion": version, "CFBundleShortVersionString": version,
+            "LSMinimumSystemVersion": min_os,
             "NSHighResolutionCapable": True,
         }, file)
     subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)
@@ -92,7 +93,11 @@ def main():
     requested = os.environ.get("CARGO_BUILD_TARGET")
     if requested and requested != triple:
         parser.error(f"Packaging expects native target {triple}")
-    subprocess.run(["cargo", "build", "--release", "--locked"], cwd=ROOT, check=True)
+    build_env = os.environ.copy()
+    macos_min_os = build_env.get("MACOSX_DEPLOYMENT_TARGET", "").strip() or "11.0"
+    if sys.platform == "darwin":
+        build_env["MACOSX_DEPLOYMENT_TARGET"] = macos_min_os
+    subprocess.run(["cargo", "build", "--release", "--locked"], cwd=ROOT, env=build_env, check=True)
     target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
     binary = ROOT / target / (requested or "") / "release" / ("spirepilot.exe" if sys.platform == "win32" else "spirepilot")
     out = args.output.resolve()
@@ -101,7 +106,7 @@ def main():
         if sys.platform == "win32":
             windows(Path(temp), out, binary, version)
         else:
-            macos(Path(temp), out, binary, version)
+            macos(Path(temp), out, binary, version, min_os=macos_min_os)
 
 
 if __name__ == "__main__":
