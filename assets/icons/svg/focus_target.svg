@@ -1,25 +1,21 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
   <defs>
     <linearGradient id="crim" x1="12" y1="8" x2="52" y2="56" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFB8B8"/>
-      <stop offset="45%" stop-color="#EE6262"/>
-      <stop offset="100%" stop-color="#A8242E"/>
+      <stop offset="0%" stop-color="#E57A72"/>
+      <stop offset="50%" stop-color="#C94642"/>
+      <stop offset="100%" stop-color="#8B2528"/>
     </linearGradient>
-    <radialGradient id="core" cx="42%" cy="38%" r="60%">
-      <stop offset="0%" stop-color="#FFE0D8"/>
-      <stop offset="45%" stop-color="#F25A5A"/>
-      <stop offset="100%" stop-color="#9A1D28"/>
-    </radialGradient>
   </defs>
-  <!-- Outer forged ring (even-odd annulus with clean ink outline inside & out) -->
-  <path d="M32 10 A22 22 0 1 0 32 54 A22 22 0 1 0 32 10 Z M32 16.5 A15.5 15.5 0 1 1 32 47.5 A15.5 15.5 0 1 1 32 16.5 Z"
-        fill="url(#crim)" fill-rule="evenodd" stroke="#0E161C" stroke-width="2.8" stroke-linejoin="round"/>
-  <!-- 4 directional forged crosshair blades with full dark ink outlines -->
-  <polygon points="32,3.5 35.8,14.5 32,19.5 28.2,14.5" fill="url(#crim)" stroke="#0E161C" stroke-width="2.6" stroke-linejoin="round"/>
-  <polygon points="32,60.5 35.8,49.5 32,44.5 28.2,49.5" fill="url(#crim)" stroke="#0E161C" stroke-width="2.6" stroke-linejoin="round"/>
-  <polygon points="3.5,32 14.5,28.2 19.5,32 14.5,35.8" fill="url(#crim)" stroke="#0E161C" stroke-width="2.6" stroke-linejoin="round"/>
-  <polygon points="60.5,32 49.5,28.2 44.5,32 49.5,35.8" fill="url(#crim)" stroke="#0E161C" stroke-width="2.6" stroke-linejoin="round"/>
-  <!-- Center bullseye gem -->
-  <circle cx="32" cy="32" r="6.8" fill="url(#core)" stroke="#0E161C" stroke-width="2.8"/>
-  <circle cx="30.2" cy="30.2" r="2.0" fill="#FFF2EC" opacity="0.85"/>
+  <!-- Matte hand-inked crimson target ring -->
+  <path d="M32 10 A22 22 0 1 0 32 54 A22 22 0 1 0 32 10 Z M32 17 A15 15 0 1 1 32 47 A15 15 0 1 1 32 17 Z"
+        fill="url(#crim)" fill-rule="evenodd" stroke="#11181D" stroke-width="3.2" stroke-linejoin="round"/>
+  <!-- 4 forged crosshair spikes -->
+  <polygon points="32,3.5 36.2,14.5 32,20 27.8,14.5" fill="#E36D65" stroke="#11181D" stroke-width="2.8" stroke-linejoin="round"/>
+  <polygon points="32,60.5 36.2,49.5 32,44 27.8,49.5" fill="#A63230" stroke="#11181D" stroke-width="2.8" stroke-linejoin="round"/>
+  <polygon points="3.5,32 14.5,27.8 20,32 14.5,36.2" fill="#D45852" stroke="#11181D" stroke-width="2.8" stroke-linejoin="round"/>
+  <polygon points="60.5,32 49.5,27.8 44,32 49.5,36.2" fill="#A63230" stroke="#11181D" stroke-width="2.8" stroke-linejoin="round"/>
+  <!-- Flat matte faceted center diamond (no 3D glass sphere) -->
+  <polygon points="32,23.5 40.5,32 32,40.5 23.5,32" fill="#E5B962" stroke="#11181D" stroke-width="3.0" stroke-linejoin="round"/>
+  <polygon points="32,25.5 38.5,32 32,32" fill="#F2D48E"/>
+  <polygon points="32,32 38.5,32 32,38.5" fill="#B57E2E"/>
 </svg>

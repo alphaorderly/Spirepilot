@@ -1,26 +1,20 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <defs>
-    <radialGradient id="core" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="55%" stop-color="#FFF2B4" stop-opacity="0.75"/>
-      <stop offset="100%" stop-color="#F2BD55" stop-opacity="0"/>
-    </radialGradient>
-  </defs>
-  <g stroke="#0E161C" stroke-width="2.6" stroke-linejoin="round">
-    <polygon points="32.00,32.00 36.50,21.50 47.55,16.45 42.50,27.50" fill="#F6CE72"/>
-    <polygon points="32.00,32.00 42.50,36.50 47.55,47.55 36.50,42.50" fill="#C47D22"/>
-    <polygon points="32.00,32.00 27.50,42.50 16.45,47.55 21.50,36.50" fill="#D4902E"/>
-    <polygon points="32.00,32.00 21.50,27.50 16.45,16.45 27.50,21.50" fill="#FFF0AE"/>
+  <g stroke="#11181D" stroke-width="2.8" stroke-linejoin="round">
+    <polygon points="32.00,32.00 36.50,21.50 47.55,16.45 42.50,27.50" fill="#E3B85D"/>
+    <polygon points="32.00,32.00 42.50,36.50 47.55,47.55 36.50,42.50" fill="#A96D20"/>
+    <polygon points="32.00,32.00 27.50,42.50 16.45,47.55 21.50,36.50" fill="#BD802A"/>
+    <polygon points="32.00,32.00 21.50,27.50 16.45,16.45 27.50,21.50" fill="#F0D488"/>
   </g>
-  <polygon points="32.00,4.50 40.60,23.40 59.50,32.00 40.60,40.60 32.00,59.50 23.40,40.60 4.50,32.00 23.40,23.40" fill="#EAB44F" stroke="#0E161C" stroke-width="3.6" stroke-linejoin="round"/>
-  <polygon points="32.00,32.00 32.00,4.50 23.40,23.40" fill="#FFF8D6"/>
-  <polygon points="32.00,32.00 32.00,4.50 40.60,23.40" fill="#F5CA6D"/>
-  <polygon points="32.00,32.00 59.50,32.00 40.60,23.40" fill="#FFF2B8"/>
-  <polygon points="32.00,32.00 59.50,32.00 40.60,40.60" fill="#C47E22"/>
-  <polygon points="32.00,32.00 32.00,59.50 40.60,40.60" fill="#9E5E14"/>
-  <polygon points="32.00,32.00 32.00,59.50 23.40,40.60" fill="#D89635"/>
-  <polygon points="32.00,32.00 4.50,32.00 23.40,40.60" fill="#E3A642"/>
-  <polygon points="32.00,32.00 4.50,32.00 23.40,23.40" fill="#FFF5C4"/>
-  <polygon points="32.00,4.50 40.60,23.40 59.50,32.00 40.60,40.60 32.00,59.50 23.40,40.60 4.50,32.00 23.40,23.40" fill="none" stroke="#0E161C" stroke-width="3.0" stroke-linejoin="round"/>
-  <circle cx="32" cy="32" r="8.5" fill="url(#core)"/>
+  <polygon points="32.00,4.50 40.60,23.40 59.50,32.00 40.60,40.60 32.00,59.50 23.40,40.60 4.50,32.00 23.40,23.40" fill="#DDA646" stroke="#11181D" stroke-width="3.8" stroke-linejoin="round"/>
+  <polygon points="32.00,32.00 32.00,4.50 23.40,23.40" fill="#F4E2A8"/>
+  <polygon points="32.00,32.00 32.00,4.50 40.60,23.40" fill="#E6BC63"/>
+  <polygon points="32.00,32.00 59.50,32.00 40.60,23.40" fill="#EED48E"/>
+  <polygon points="32.00,32.00 59.50,32.00 40.60,40.60" fill="#B57523"/>
+  <polygon points="32.00,32.00 32.00,59.50 40.60,40.60" fill="#925715"/>
+  <polygon points="32.00,32.00 32.00,59.50 23.40,40.60" fill="#C6862F"/>
+  <polygon points="32.00,32.00 4.50,32.00 23.40,40.60" fill="#D4983B"/>
+  <polygon points="32.00,32.00 4.50,32.00 23.40,23.40" fill="#F1DDA0"/>
+  <polygon points="32.00,4.50 40.60,23.40 59.50,32.00 40.60,40.60 32.00,59.50 23.40,40.60 4.50,32.00 23.40,23.40" fill="none" stroke="#11181D" stroke-width="3.2" stroke-linejoin="round"/>
+  <!-- Crisp matte bone-gold center facet (no lens-flare white glow) -->
+  <polygon points="32,26 38,32 32,38 26,32" fill="#F5E8BC" stroke="#9B661F" stroke-width="1.2" stroke-linejoin="round"/>
 </svg>

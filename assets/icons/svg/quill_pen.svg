@@ -1,13 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
   <defs>
     <linearGradient id="feather" x1="56" y1="6" x2="14" y2="52" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFF7DC"/>
-      <stop offset="45%" stop-color="#EED29A"/>
-      <stop offset="100%" stop-color="#B9823A"/>
+      <stop offset="0%" stop-color="#F5EBD0"/>
+      <stop offset="50%" stop-color="#DEC28A"/>
+      <stop offset="100%" stop-color="#AE7C3A"/>
     </linearGradient>
     <linearGradient id="nib" x1="10" y1="44" x2="22" y2="56" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFF2B8"/>
-      <stop offset="100%" stop-color="#9A601A"/>
+      <stop offset="0%" stop-color="#EED496"/>
+      <stop offset="100%" stop-color="#8F5B1E"/>
     </linearGradient>
   </defs>
   <path d="M55.5 7.5
@@ -18,9 +18,9 @@
            C31.5 46.8 40.5 42.2 47.0 34.5
            L42.5 32.6 L49.4 29.6
            C53.6 22.8 55.8 15.2 55.5 7.5 Z"
-        fill="url(#feather)" stroke="#0E161C" stroke-width="3.2" stroke-linejoin="round"/>
-  <path d="M50.5 11.4 C43.2 12.6 36.8 16.0 31.6 20.4" fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" opacity="0.7"/>
-  <path d="M16.5 47.5 Q31.5 30.5 52.5 11.5" fill="none" stroke="#5A3914" stroke-width="2.6" stroke-linecap="round"/>
-  <path d="M16.2 41.8 L22.2 47.8 L8.5 56.5 Z" fill="url(#nib)" stroke="#0E161C" stroke-width="2.8" stroke-linejoin="round"/>
-  <line x1="15.8" y1="48.2" x2="9.8" y2="55.0" stroke="#0E161C" stroke-width="1.6" stroke-linecap="round"/>
+        fill="url(#feather)" stroke="#11181D" stroke-width="3.4" stroke-linejoin="round"/>
+  <path d="M50.5 11.4 C43.2 12.6 36.8 16.0 31.6 20.4" fill="none" stroke="#FAF1D8" stroke-width="1.6" stroke-linecap="round" opacity="0.42"/>
+  <path d="M16.5 47.5 Q31.5 30.5 52.5 11.5" fill="none" stroke="#573715" stroke-width="2.6" stroke-linecap="round"/>
+  <path d="M16.2 41.8 L22.2 47.8 L8.5 56.5 Z" fill="url(#nib)" stroke="#11181D" stroke-width="2.8" stroke-linejoin="round"/>
+  <line x1="15.8" y1="48.2" x2="9.8" y2="55.0" stroke="#11181D" stroke-width="1.6" stroke-linecap="round"/>
 </svg>

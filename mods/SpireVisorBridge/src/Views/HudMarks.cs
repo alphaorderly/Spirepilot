@@ -52,11 +52,11 @@ internal sealed partial class HudMarks {
 
     public IReadOnlyList<Rect2> ProtectedRects => protectedRects;
 
-    private readonly StyleBox pillNormal = HudSkins.Panel(0, 0, 0.96f),
-        pillSelected = HudSkins.PanelGold(0, 0, 0.98f),
+    private readonly StyleBox pillNormal = HudSkins.PillSlate(0, 0, 0.96f),
+        pillSelected = HudSkins.PillGold(0, 0, 0.98f),
         pillSkip = HudSkins.OctaChip(new Color("#141e25dd"), 0, 0),
-        pillThreatDanger = HudSkins.PanelDanger(0, 0, 0.96f),
-        pillThreatWarn = HudSkins.PanelGold(0, 0, 0.94f);
+        pillThreatDanger = HudSkins.PillDanger(0, 0, 0.96f),
+        pillThreatWarn = HudSkins.PillGold(0, 0, 0.94f);
 
     private static readonly Regex TrailingDelta = new(@"^(?<head>.+?)\s*(?<delta>\([+\-−][^)]+\))$", RegexOptions.Compiled);
     private static readonly HashSet<string> TierLetters = new(StringComparer.OrdinalIgnoreCase) {
@@ -119,9 +119,9 @@ internal sealed partial class HudMarks {
         if (!pillStyleCache.TryGetValue(key, out var style)) {
             bool isGold = rim.R > 0.78f && rim.G > 0.60f;
             bool isDanger = rim.R > 0.78f && rim.G < 0.60f;
-            style = isDanger ? HudSkins.PanelDanger(0, 0, 0.96f)
-                : isGold ? HudSkins.PanelGold(0, 0, 0.98f)
-                : HudSkins.Panel(0, 0, 0.95f);
+            style = isDanger ? HudSkins.PillDanger(0, 0, 0.96f)
+                : isGold ? HudSkins.PillGold(0, 0, 0.98f)
+                : HudSkins.PillSlate(0, 0, 0.95f);
             pillStyleCache[key] = style;
         }
         return style;

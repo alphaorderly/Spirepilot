@@ -1,13 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
   <defs>
-    <linearGradient id="ivory" x1="12" y1="10" x2="52" y2="54" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="55%" stop-color="#E7E0D5"/>
-      <stop offset="100%" stop-color="#A8B2BC"/>
+    <linearGradient id="bone" x1="12" y1="10" x2="52" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F5EEDB"/>
+      <stop offset="60%" stop-color="#DED2B9"/>
+      <stop offset="100%" stop-color="#B3A58C"/>
     </linearGradient>
   </defs>
-  <path d="M16.5 10.5 L32 26.0 L47.5 10.5 L53.5 16.5 L38.0 32 L53.5 47.5 L47.5 53.5 L32 38.0 L16.5 53.5 L10.5 47.5 L26.0 32 L10.5 16.5 Z"
-        fill="url(#ivory)" stroke="#0E161C" stroke-width="3.6" stroke-linejoin="round"/>
-  <path d="M16.5 13.8 L32 29.3 L47.5 13.8 L50.2 16.5 L34.7 32 L32 29.3 L29.3 32 L13.8 16.5 Z"
-        fill="#FFFFFF" opacity="0.55"/>
+  <path d="M16.8 10.8 L32.0 26.0 L47.2 10.8 L53.2 16.8 L38.0 32.0 L53.2 47.2 L47.2 53.2 L32.0 38.0 L16.8 53.2 L10.8 47.2 L26.0 32.0 L10.8 16.8 Z"
+        fill="url(#bone)" stroke="#11181D" stroke-width="3.8" stroke-linejoin="round"/>
 </svg>

@@ -1,25 +1,22 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
   <defs>
     <linearGradient id="bar" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#FAF6EE"/>
-      <stop offset="100%" stop-color="#B0BAC6"/>
+      <stop offset="0%" stop-color="#F2E9D4"/>
+      <stop offset="65%" stop-color="#D8CCB4"/>
+      <stop offset="100%" stop-color="#AFA28A"/>
     </linearGradient>
     <linearGradient id="pip" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#FFF2B8"/>
-      <stop offset="100%" stop-color="#C88224"/>
+      <stop offset="0%" stop-color="#F0D488"/>
+      <stop offset="100%" stop-color="#B67C28"/>
     </linearGradient>
   </defs>
-  <g stroke="#0E161C" stroke-width="3.0" stroke-linejoin="round">
+  <!-- Matte antique-gold diamond pips + chamfered parchment-stone bars -->
+  <g stroke="#11181D" stroke-width="3.2" stroke-linejoin="round">
     <polygon points="12.5,9.5 18.5,15.5 12.5,21.5 6.5,15.5" fill="url(#pip)"/>
     <polygon points="12.5,26.0 18.5,32.0 12.5,38.0 6.5,32.0" fill="url(#pip)"/>
     <polygon points="12.5,42.5 18.5,48.5 12.5,54.5 6.5,48.5" fill="url(#pip)"/>
-    <rect x="23.5" y="10.5" width="33.5" height="10.0" rx="3.5" fill="url(#bar)"/>
-    <rect x="23.5" y="27.0" width="33.5" height="10.0" rx="3.5" fill="url(#bar)"/>
-    <rect x="23.5" y="43.5" width="33.5" height="10.0" rx="3.5" fill="url(#bar)"/>
-  </g>
-  <g stroke="#FFFFFF" stroke-width="1.4" stroke-linecap="round" opacity="0.7">
-    <line x1="27.5" y1="13.5" x2="53.0" y2="13.5"/>
-    <line x1="27.5" y1="30.0" x2="53.0" y2="30.0"/>
-    <line x1="27.5" y1="46.5" x2="53.0" y2="46.5"/>
+    <polygon points="26.5,10.5 54.0,10.5 57.0,13.5 57.0,17.5 54.0,20.5 26.5,20.5 23.5,17.5 23.5,13.5" fill="url(#bar)"/>
+    <polygon points="26.5,27.0 54.0,27.0 57.0,30.0 57.0,34.0 54.0,37.0 26.5,37.0 23.5,34.0 23.5,30.0" fill="url(#bar)"/>
+    <polygon points="26.5,43.5 54.0,43.5 57.0,46.5 57.0,50.5 54.0,53.5 26.5,53.5 23.5,50.5 23.5,46.5" fill="url(#bar)"/>
   </g>
 </svg>

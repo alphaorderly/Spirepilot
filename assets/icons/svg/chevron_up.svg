@@ -1,15 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
   <defs>
-    <linearGradient id="ch" x1="16" y1="10" x2="48" y2="54" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="55%" stop-color="#EEF2F5"/>
-      <stop offset="100%" stop-color="#C4CDD6"/>
+    <linearGradient id="bone" x1="16" y1="10" x2="48" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F5EEDB"/>
+      <stop offset="60%" stop-color="#E1D5BC"/>
+      <stop offset="100%" stop-color="#B9AC93"/>
     </linearGradient>
   </defs>
   <g transform="rotate(-90 32 32)">
-    <path d="M22.5 10.0 L45.5 32.0 L22.5 54.0 L15.5 47.2 L31.6 32.0 L15.5 16.8 Z"
-          fill="url(#ch)" stroke="#0E161C" stroke-width="3.6" stroke-linejoin="round"/>
-    <path d="M22.5 13.5 L41.8 32.0 L35.2 32.0 L19.2 16.8 Z"
-          fill="#FFFFFF" opacity="0.7"/>
+    <path d="M22.5 10.5 L45.0 32.0 L22.5 53.5 L15.8 46.8 L31.2 32.0 L15.8 17.2 Z"
+          fill="url(#bone)" stroke="#11181D" stroke-width="3.8" stroke-linejoin="round"/>
   </g>
 </svg>

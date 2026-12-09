@@ -94,25 +94,38 @@ internal static class HudSkins {
             (int)MathF.Round(padV));
     }
 
-    // Grand modal frame (DeckInspectorModal) with weathered gunmetal bevel + antique bronze corner rivets
+    // Grand modal frame (DeckInspectorModal) with STS2 matte chiseled dark slate-teal stone
     public static StyleBox ModalFrame(float padH = 18, float padV = 14) =>
-        NinePatch(ModalFrameTex, 26, 26, 26, 26, padH, padV,
+        NinePatch(ModalFrameTex, 24, 24, 24, 24, padH, padV,
             new Color(1f, 1f, 1f, 0.98f), HudStyle.StsTealDeep, HudStyle.StsRim);
 
     // Primary tactical panel (CombatDock advice, RunHud panel, drawers)
     public static StyleBox Panel(float padH = 12, float padV = 9, float alpha = 0.96f) =>
-        NinePatch(PanelFrameTex, 18, 18, 18, 18, padH, padV,
+        NinePatch(PanelFrameTex, 16, 16, 16, 16, padH, padV,
             new Color(1f, 1f, 1f, alpha), HudStyle.StsTeal, HudStyle.StsRim);
 
-    // Highlighted / Lethal / Active panel with weathered antique gold bevel
+    // Highlighted / Lethal / Active panel with matte weathered antique-gold rim (22px chamfer -> 24px margin)
     public static StyleBox PanelGold(float padH = 12, float padV = 9, float alpha = 0.98f) =>
-        NinePatch(PanelGoldTex, 22, 22, 22, 22, padH, padV,
+        NinePatch(PanelGoldTex, 24, 24, 24, 24, padH, padV,
             new Color(1f, 1f, 1f, alpha), HudStyle.Warm, HudStyle.Gold);
 
-    // Danger / High-threat warning panel with muted crimson-iron bevel
+    // Danger / High-threat warning panel with matte oxblood-crimson iron rim (22px chamfer -> 24px margin)
     public static StyleBox PanelDanger(float padH = 10, float padV = 7, float alpha = 0.97f) =>
-        NinePatch(PanelDangerTex, 22, 22, 22, 22, padH, padV,
-            new Color(1f, 1f, 1f, alpha), new Color("#261517ee"), HudStyle.Danger);
+        NinePatch(PanelDangerTex, 24, 24, 24, 24, padH, padV,
+            new Color(1f, 1f, 1f, alpha), new Color("#1c181dee"), HudStyle.Danger);
+
+    // Compact chamfered overlay pills for card/reward/enemy marks (7-8px chamfer -> 10px margin fits 24px+ pills cleanly)
+    public static StyleBox PillSlate(float padH = 0, float padV = 0, float alpha = 0.96f) =>
+        NinePatch(ButtonSlateTex, 10, 10, 10, 10, padH, padV,
+            new Color(1f, 1f, 1f, alpha), HudStyle.StsTeal, HudStyle.StsRim);
+
+    public static StyleBox PillGold(float padH = 0, float padV = 0, float alpha = 0.98f) =>
+        NinePatch(ButtonGoldTex, 10, 10, 10, 10, padH, padV,
+            new Color(1f, 1f, 1f, alpha), HudStyle.Warm, HudStyle.Gold);
+
+    public static StyleBox PillDanger(float padH = 0, float padV = 0, float alpha = 0.96f) =>
+        NinePatch(ButtonCrimsonTex, 10, 10, 10, 10, padH, padV,
+            new Color(0.92f, 0.88f, 0.88f, alpha), new Color("#261517ee"), HudStyle.Danger);
 
     // Official STS2 hover_tip.png tooltip frame (exact game tooltip material!)
     public static StyleBox Tooltip(float padH = 14, float padV = 11, Color? tint = null) {
@@ -124,18 +137,18 @@ internal static class HudSkins {
         return Panel(padH, padV, 0.98f);
     }
 
-    // Crisp chamfered co-op party card frame (uses clean small-chamfer 9-patch — zero diagonal stretch artifacts!)
+    // Crisp chamfered co-op party card frame (uses small-chamfer 9-patch — zero diagonal stretch artifacts!)
     public static StyleBox PartyPlaque(bool selected, bool highlighted, bool ready, float padH = 11, float padV = 6) {
         if (selected)
-            return NinePatch(PanelGoldTex, 16, 16, 16, 16, padH, padV,
+            return NinePatch(ButtonGoldTex, 10, 10, 10, 10, padH, padV,
                 new Color(1f, 1f, 1f, 0.99f), HudStyle.Warm, HudStyle.Gold);
         if (highlighted)
-            return NinePatch(PanelGoldTex, 16, 16, 16, 16, padH, padV,
+            return NinePatch(ButtonGoldTex, 10, 10, 10, 10, padH, padV,
                 new Color(0.94f, 0.92f, 0.88f, 0.97f), HudStyle.Warm, HudStyle.Gold);
         if (ready)
-            return NinePatch(PanelFrameTex, 16, 16, 16, 16, padH, padV,
+            return NinePatch(PanelFrameTex, 14, 14, 14, 14, padH, padV,
                 new Color(0.86f, 1.08f, 0.96f, 0.97f), new Color("#132828ea"), HudStyle.Positive);
-        return NinePatch(PanelFrameTex, 16, 16, 16, 16, padH, padV,
+        return NinePatch(PanelFrameTex, 14, 14, 14, 14, padH, padV,
             new Color(1f, 1f, 1f, 0.96f), HudStyle.StsTeal, HudStyle.StsRim);
     }
 

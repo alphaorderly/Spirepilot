@@ -1,21 +1,16 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
   <defs>
     <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#FAF6EE"/>
-      <stop offset="65%" stop-color="#DFD7CA"/>
-      <stop offset="100%" stop-color="#A6B0BC"/>
+      <stop offset="0%" stop-color="#F2E9D4"/>
+      <stop offset="65%" stop-color="#D9CEB6"/>
+      <stop offset="100%" stop-color="#B0A38B"/>
     </linearGradient>
   </defs>
-  <g stroke="#0E161C" stroke-width="3.2" stroke-linejoin="round">
-    <rect x="7" y="7" width="21.5" height="21.5" rx="4" fill="url(#tile)"/>
-    <rect x="35.5" y="7" width="21.5" height="21.5" rx="4" fill="url(#tile)"/>
-    <rect x="7" y="35.5" width="21.5" height="21.5" rx="4" fill="url(#tile)"/>
-    <rect x="35.5" y="35.5" width="21.5" height="21.5" rx="4" fill="url(#tile)"/>
-  </g>
-  <g stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" opacity="0.75">
-    <line x1="11.5" y1="11.2" x2="24" y2="11.2"/>
-    <line x1="40" y1="11.2" x2="52.5" y2="11.2"/>
-    <line x1="11.5" y1="39.7" x2="24" y2="39.7"/>
-    <line x1="40" y1="39.7" x2="52.5" y2="39.7"/>
+  <!-- 4 subtly chamfered matte parchment-stone tiles (no glossy app highlight lines) -->
+  <g fill="url(#tile)" stroke="#11181D" stroke-width="3.4" stroke-linejoin="round">
+    <polygon points="10,7 25.5,7 28.5,10 28.5,25.5 25.5,28.5 10,28.5 7,25.5 7,10"/>
+    <polygon points="38.5,7 54,7 57,10 57,25.5 54,28.5 38.5,28.5 35.5,25.5 35.5,10"/>
+    <polygon points="10,35.5 25.5,35.5 28.5,38.5 28.5,54 25.5,57 10,57 7,54 7,38.5"/>
+    <polygon points="38.5,35.5 54,35.5 57,38.5 57,54 54,57 38.5,57 35.5,54 35.5,38.5"/>
   </g>
 </svg>
