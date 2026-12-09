@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 380" width="1200" height="380" role="img" aria-label="Spire Visor local-first system architecture diagram">
+  <defs>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Helvetica, Arial, sans-serif; }
+      .mono { font-family: "SF Mono", ui-monospace, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
+    </style>
+    <marker id="arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 2 L 8 5 L 1 8" fill="none" stroke="#6C7882" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="arrow-brass" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 2 L 8 5 L 1 8" fill="none" stroke="#D4A857" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+
+  <!-- Canvas matched to GitHub Dark -->
+  <rect width="1200" height="380" fill="#0D1117"/>
+
+  <!-- Outer container -->
+  <rect x="24" y="16" width="1152" height="348" rx="16" fill="#13191E" stroke="#ECEFF1" stroke-opacity="0.10" stroke-width="1"/>
+
+  <!-- Column 1: Slay the Spire 2 Game Process -->
+  <g transform="translate(56, 84)">
+    <rect width="264" height="128" rx="12" fill="#181F25" stroke="#ECEFF1" stroke-opacity="0.12" stroke-width="1"/>
+    <text x="20" y="34" class="sans" font-size="15" font-weight="500" fill="#ECEFF1">Slay the Spire 2</text>
+    <text x="20" y="56" class="mono" font-size="12" fill="#9BA6AE">SpireVisorBridge (C#)</text>
+    <line x1="20" y1="72" x2="244" y2="72" stroke="#ECEFF1" stroke-opacity="0.08" stroke-width="1"/>
+    <text x="20" y="94" class="sans" font-size="12" fill="#6C7882">Read-only HUD · Pile trackers</text>
+    <text x="20" y="112" class="sans" font-size="12" fill="#6C7882">SpireNetObs · affects_gameplay: false</text>
+  </g>
+
+  <!-- Game Asset Pack (bottom left) -->
+  <g transform="translate(56, 248)">
+    <rect width="264" height="76" rx="10" fill="#151B20" stroke="#ECEFF1" stroke-opacity="0.08" stroke-width="1"/>
+    <text x="20" y="32" class="sans" font-size="13.5" font-weight="500" fill="#9BA6AE">Local game pack</text>
+    <text x="20" y="54" class="mono" font-size="11" fill="#6C7882">SlayTheSpire2.pck · Art &amp; icons</text>
+  </g>
+
+  <!-- IPC Connector (Game <-> Desktop) -->
+  <line x1="324" y1="148" x2="436" y2="148" stroke="#D4A857" stroke-width="1.5" marker-start="url(#arrow-brass)" marker-end="url(#arrow-brass)"/>
+  <text x="380" y="132" text-anchor="middle" class="mono" font-size="11" fill="#D4A857">TCP NDJSON</text>
+  <text x="380" y="168" text-anchor="middle" class="mono" font-size="11" fill="#6C7882">File fallback</text>
+
+  <!-- PCK Connector (Pack -> Desktop) -->
+  <path d="M 320 286 L 380 286 L 380 200 L 436 200" fill="none" stroke="#6C7882" stroke-width="1.25" stroke-dasharray="4 4" marker-end="url(#arrow-muted)"/>
+
+  <!-- Column 2: Spire Visor Desktop App (Hub) -->
+  <g transform="translate(444, 68)">
+    <rect width="276" height="172" rx="12" fill="#181F25" stroke="#D4A857" stroke-opacity="0.45" stroke-width="1"/>
+    <text x="20" y="34" class="sans" font-size="16" font-weight="500" fill="#ECEFF1">Spire Visor Desktop</text>
+    <text x="20" y="56" class="mono" font-size="12" fill="#D4A857">Rust + egui · Native app</text>
+    <line x1="20" y1="74" x2="256" y2="74" stroke="#ECEFF1" stroke-opacity="0.08" stroke-width="1"/>
+    <text x="20" y="98" class="sans" font-size="12.5" fill="#9BA6AE">Coach orchestrator &amp; map routing</text>
+    <text x="20" y="120" class="sans" font-size="12.5" fill="#9BA6AE">SHA-256 weight sync &amp; app updater</text>
+    <text x="20" y="142" class="sans" font-size="12.5" fill="#9BA6AE">Custom tier packs &amp; live log viewer</text>
+  </g>
+
+  <!-- GitHub Releases (bottom center) -->
+  <g transform="translate(444, 272)">
+    <rect width="276" height="52" rx="10" fill="#151B20" stroke="#ECEFF1" stroke-opacity="0.08" stroke-width="1"/>
+    <text x="20" y="23" class="sans" font-size="13" font-weight="500" fill="#9BA6AE">GitHub Releases</text>
+    <text x="20" y="40" class="mono" font-size="11" fill="#6C7882">SHA-256 weights &amp; latest.json</text>
+  </g>
+  <line x1="582" y1="268" x2="582" y2="244" stroke="#6C7882" stroke-width="1.25" stroke-dasharray="4 4" marker-end="url(#arrow-muted)"/>
+
+  <!-- Connectors (Desktop -> Engines & Auxiliary) -->
+  <!-- To Spire Mentor (accent path) -->
+  <path d="M 720 116 L 780 116 L 780 76 L 836 76" fill="none" stroke="#D4A857" stroke-width="1.5" marker-end="url(#arrow-brass)"/>
+  <!-- To SpireNet v2.2 -->
+  <path d="M 720 144 L 836 144" fill="none" stroke="#6C7882" stroke-width="1.5" marker-end="url(#arrow-muted)"/>
+  <!-- To Spire Codex -->
+  <path d="M 720 172 L 780 172 L 780 220 L 836 220" fill="none" stroke="#6C7882" stroke-width="1.25" stroke-dasharray="4 4" marker-end="url(#arrow-muted)"/>
+  <!-- To Manual LLM -->
+  <path d="M 720 200 L 764 200 L 764 294 L 836 294" fill="none" stroke="#6C7882" stroke-width="1.25" stroke-dasharray="4 4" marker-end="url(#arrow-muted)"/>
+
+  <!-- Column 3: RL Engines & Optional Services -->
+  <!-- 1. Spire Mentor (Default, Brass accent) -->
+  <g transform="translate(844, 42)">
+    <rect width="300" height="64" rx="10" fill="#181F25" stroke="#D4A857" stroke-opacity="0.40" stroke-width="1"/>
+    <text x="16" y="26" class="sans" font-size="14" font-weight="500" fill="#ECEFF1">Spire Mentor RL</text>
+    <text x="284" y="26" text-anchor="end" class="mono" font-size="11.5" fill="#D4A857">3.7–13.4 ms</text>
+    <text x="16" y="48" class="sans" font-size="12" fill="#9BA6AE">In-process pure Rust · Instinct + PIMC MCTS</text>
+  </g>
+
+  <!-- 2. SpireNet v2.2 (Optional Sidecar) -->
+  <g transform="translate(844, 118)">
+    <rect width="300" height="64" rx="10" fill="#181F25" stroke="#ECEFF1" stroke-opacity="0.10" stroke-width="1"/>
+    <text x="16" y="26" class="sans" font-size="14" font-weight="500" fill="#ECEFF1">SpireNet v2.2</text>
+    <text x="284" y="26" text-anchor="end" class="mono" font-size="11.5" fill="#9BA6AE">24.3–30.9 ms</text>
+    <text x="16" y="48" class="sans" font-size="12" fill="#9BA6AE">Managed local TCP sidecar · CPU / CUDA / MPS</text>
+  </g>
+
+  <!-- 3. Spire Codex API -->
+  <g transform="translate(844, 194)">
+    <rect width="300" height="58" rx="10" fill="#151B20" stroke="#ECEFF1" stroke-opacity="0.08" stroke-width="1"/>
+    <text x="16" y="25" class="sans" font-size="13.5" font-weight="500" fill="#9BA6AE">Spire Codex API</text>
+    <text x="284" y="25" text-anchor="end" class="mono" font-size="11" fill="#6C7882">Auxiliary</text>
+    <text x="16" y="45" class="sans" font-size="12" fill="#6C7882">Public pick/win stats &amp; community tiers</text>
+  </g>
+
+  <!-- 4. Manual LLM -->
+  <g transform="translate(844, 264)">
+    <rect width="300" height="60" rx="10" fill="#151B20" stroke="#ECEFF1" stroke-opacity="0.08" stroke-width="1"/>
+    <text x="16" y="25" class="sans" font-size="13.5" font-weight="500" fill="#9BA6AE">User LLM profile</text>
+    <text x="284" y="25" text-anchor="end" class="mono" font-size="11" fill="#6C7882">Manual only</text>
+    <text x="16" y="46" class="sans" font-size="12" fill="#6C7882">Explain RL via Opt/Alt+Shift+R · Co-op fallback</text>
+  </g>
+</svg>

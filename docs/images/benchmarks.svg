@@ -1,0 +1,161 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 540" width="1200" height="540" role="img" aria-label="Inference latency and memory benchmark comparing Spire Mentor pure Rust and SpireNet v2.2 CPU and MPS on Apple M5 Pro">
+  <defs>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Helvetica, Arial, sans-serif; }
+      .mono { font-family: "SF Mono", ui-monospace, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
+    </style>
+  </defs>
+
+  <!-- Canvas matched to GitHub Dark -->
+  <rect width="1200" height="540" fill="#0D1117"/>
+
+  <!-- Outer panel -->
+  <rect x="24" y="20" width="1152" height="500" rx="16" fill="#13191E" stroke="#ECEFF1" stroke-opacity="0.10" stroke-width="1"/>
+
+  <!-- Header -->
+  <g transform="translate(52, 56)">
+    <text x="0" y="0" class="sans" font-size="18" font-weight="500" fill="#ECEFF1">Local RL inference benchmarks</text>
+    <text x="0" y="22" class="mono" font-size="12" fill="#6C7882">Apple M5 Pro · 18-core CPU · 24 GB RAM · macOS arm64 · batch size 1</text>
+
+    <!-- Legend (one accent + two neutral ramp steps) -->
+    <g transform="translate(650, -10)">
+      <rect x="0" y="2" width="10" height="10" rx="2" fill="#D4A857"/>
+      <text x="16" y="11" class="sans" font-size="12" fill="#ECEFF1">Spire Mentor (Rust)</text>
+
+      <rect x="156" y="2" width="10" height="10" rx="2" fill="#7C8D98"/>
+      <text x="172" y="11" class="sans" font-size="12" fill="#9BA6AE">SpireNet v2.2 (CPU)</text>
+
+      <rect x="316" y="2" width="10" height="10" rx="2" fill="#46545E"/>
+      <text x="332" y="11" class="sans" font-size="12" fill="#6C7882">SpireNet v2.2 (MPS)</text>
+    </g>
+  </g>
+
+  <line x1="52" y1="96" x2="1148" y2="96" stroke="#ECEFF1" stroke-opacity="0.08" stroke-width="1"/>
+
+  <!-- Left 66%: Primary Latency Bar Chart (scale: 0 to 55 ms => x=260..755, 9px per ms) -->
+  <g transform="translate(52, 124)">
+    <text x="0" y="0" class="sans" font-size="14" font-weight="500" fill="#ECEFF1">Mean decision latency (lower is faster)</text>
+    <text x="720" y="0" text-anchor="end" class="mono" font-size="11.5" fill="#6C7882">ms · E2E incl. TCP for SpireNet</text>
+
+    <!-- Vertical Gridlines (0, 10, 20, 30, 40, 50 ms) -->
+    <!-- Origin x=232, width=400 => 8.0 px/ms -->
+    <g transform="translate(0, 24)">
+      <line x1="232" y1="0" x2="232" y2="332" stroke="#ECEFF1" stroke-opacity="0.10" stroke-width="1"/>
+      <line x1="312" y1="0" x2="312" y2="332" stroke="#ECEFF1" stroke-opacity="0.06" stroke-width="1" stroke-dasharray="3 4"/>
+      <line x1="392" y1="0" x2="392" y2="332" stroke="#ECEFF1" stroke-opacity="0.06" stroke-width="1" stroke-dasharray="3 4"/>
+      <line x1="472" y1="0" x2="472" y2="332" stroke="#ECEFF1" stroke-opacity="0.06" stroke-width="1" stroke-dasharray="3 4"/>
+      <line x1="552" y1="0" x2="552" y2="332" stroke="#ECEFF1" stroke-opacity="0.06" stroke-width="1" stroke-dasharray="3 4"/>
+      <line x1="632" y1="0" x2="632" y2="332" stroke="#ECEFF1" stroke-opacity="0.06" stroke-width="1" stroke-dasharray="3 4"/>
+
+      <!-- X-axis tick labels -->
+      <text x="232" y="352" text-anchor="middle" class="mono" font-size="11" fill="#6C7882">0</text>
+      <text x="312" y="352" text-anchor="middle" class="mono" font-size="11" fill="#6C7882">10 ms</text>
+      <text x="392" y="352" text-anchor="middle" class="mono" font-size="11" fill="#6C7882">20 ms</text>
+      <text x="472" y="352" text-anchor="middle" class="mono" font-size="11" fill="#6C7882">30 ms</text>
+      <text x="552" y="352" text-anchor="middle" class="mono" font-size="11" fill="#6C7882">40 ms</text>
+      <text x="632" y="352" text-anchor="middle" class="mono" font-size="11" fill="#6C7882">50 ms</text>
+
+      <!-- Group 1: Spire Mentor (Pure Rust) — Brass Accent -->
+      <!-- Row 1: Map routing (Fast) 3.69 ms -> 29.5px -->
+      <text x="220" y="21" text-anchor="end" class="sans" font-size="12.5" fill="#ECEFF1">Map routing · Fast</text>
+      <rect x="232" y="9" width="29.5" height="16" rx="3" fill="#D4A857"/>
+      <text x="270" y="21" class="mono" font-size="12" font-weight="500" fill="#D4A857">3.69 ms</text>
+
+      <!-- Row 2: Card reward (Fast) 3.78 ms -> 30.2px -->
+      <text x="220" y="51" text-anchor="end" class="sans" font-size="12.5" fill="#ECEFF1">Card reward · Fast</text>
+      <rect x="232" y="39" width="30.2" height="16" rx="3" fill="#D4A857"/>
+      <text x="271" y="51" class="mono" font-size="12" font-weight="500" fill="#D4A857">3.78 ms</text>
+
+      <!-- Row 3: Combat (Fast · Instinct + PV) 6.76 ms -> 54.1px -->
+      <text x="220" y="81" text-anchor="end" class="sans" font-size="12.5" fill="#ECEFF1">Combat turn · Fast</text>
+      <rect x="232" y="69" width="54.1" height="16" rx="3" fill="#D4A857"/>
+      <text x="295" y="81" class="mono" font-size="12" font-weight="500" fill="#D4A857">6.76 ms</text>
+
+      <!-- Row 4: Combat (Deep · 240-sim MCTS) 13.42 ms -> 107.4px -->
+      <text x="220" y="111" text-anchor="end" class="sans" font-size="12.5" fill="#ECEFF1">Combat turn · Deep MCTS</text>
+      <rect x="232" y="99" width="107.4" height="16" rx="3" fill="#A68649"/>
+      <text x="348" y="111" class="mono" font-size="12" fill="#ECEFF1">13.42 ms</text>
+
+      <!-- Group divider -->
+      <line x1="0" y1="132" x2="720" y2="132" stroke="#ECEFF1" stroke-opacity="0.06" stroke-width="1"/>
+
+      <!-- Group 2: SpireNet v2.2 (CPU) — Mid Slate -->
+      <!-- Row 5: Combat turn 24.27 ms -> 194.2px -->
+      <text x="220" y="159" text-anchor="end" class="sans" font-size="12.5" fill="#9BA6AE">Combat turn · CPU</text>
+      <rect x="232" y="147" width="194.2" height="16" rx="3" fill="#7C8D98"/>
+      <text x="435" y="159" class="mono" font-size="12" fill="#ECEFF1">24.27 ms</text>
+
+      <!-- Row 6: Map routing 28.43 ms -> 227.4px -->
+      <text x="220" y="189" text-anchor="end" class="sans" font-size="12.5" fill="#9BA6AE">Map routing · CPU</text>
+      <rect x="232" y="177" width="227.4" height="16" rx="3" fill="#7C8D98"/>
+      <text x="468" y="189" class="mono" font-size="12" fill="#ECEFF1">28.43 ms</text>
+
+      <!-- Row 7: Card reward 30.88 ms -> 247.0px -->
+      <text x="220" y="219" text-anchor="end" class="sans" font-size="12.5" fill="#9BA6AE">Card reward · CPU</text>
+      <rect x="232" y="207" width="247.0" height="16" rx="3" fill="#7C8D98"/>
+      <text x="488" y="219" class="mono" font-size="12" fill="#ECEFF1">30.88 ms</text>
+
+      <!-- Group divider -->
+      <line x1="0" y1="240" x2="720" y2="240" stroke="#ECEFF1" stroke-opacity="0.06" stroke-width="1"/>
+
+      <!-- Group 3: SpireNet v2.2 (MPS GPU) — Deep Slate -->
+      <!-- Row 8: Combat turn 48.41 ms -> 387.3px -->
+      <text x="220" y="267" text-anchor="end" class="sans" font-size="12.5" fill="#6C7882">Combat turn · MPS</text>
+      <rect x="232" y="255" width="387.3" height="16" rx="3" fill="#46545E"/>
+      <text x="628" y="267" class="mono" font-size="12" fill="#9BA6AE">48.41 ms</text>
+
+      <!-- Row 9: Map routing 48.57 ms -> 388.6px -->
+      <text x="220" y="297" text-anchor="end" class="sans" font-size="12.5" fill="#6C7882">Map routing · MPS</text>
+      <rect x="232" y="285" width="388.6" height="16" rx="3" fill="#46545E"/>
+      <text x="629" y="297" class="mono" font-size="12" fill="#9BA6AE">48.57 ms</text>
+
+      <!-- Row 10: Card reward 48.79 ms -> 390.3px -->
+      <text x="220" y="327" text-anchor="end" class="sans" font-size="12.5" fill="#6C7882">Card reward · MPS</text>
+      <rect x="232" y="315" width="390.3" height="16" rx="3" fill="#46545E"/>
+      <text x="631" y="327" class="mono" font-size="12" fill="#9BA6AE">48.79 ms</text>
+    </g>
+  </g>
+
+  <!-- Vertical separator -->
+  <line x1="808" y1="120" x2="808" y2="496" stroke="#ECEFF1" stroke-opacity="0.08" stroke-width="1"/>
+
+  <!-- Right 34%: Secondary Compact Spec Table (different in kind, never a second same-size chart) -->
+  <g transform="translate(836, 124)">
+    <text x="0" y="0" class="sans" font-size="14" font-weight="500" fill="#ECEFF1">Memory &amp; cold start</text>
+    <text x="0" y="20" class="sans" font-size="12" fill="#6C7882">Measured RSS and startup weight load</text>
+
+    <!-- Block 1: Spire Mentor -->
+    <g transform="translate(0, 44)">
+      <rect width="312" height="92" rx="10" fill="#181F25" stroke="#D4A857" stroke-opacity="0.30" stroke-width="1"/>
+      <text x="16" y="24" class="sans" font-size="13" font-weight="500" fill="#D4A857">Spire Mentor · Pure Rust</text>
+      <text x="16" y="50" class="sans" font-size="12" fill="#9BA6AE">Process RSS</text>
+      <text x="296" y="50" text-anchor="end" class="mono" font-size="13" fill="#ECEFF1">59–84 MB</text>
+      <text x="16" y="74" class="sans" font-size="12" fill="#9BA6AE">Cold load · GPU</text>
+      <text x="296" y="74" text-anchor="end" class="mono" font-size="13" fill="#ECEFF1">21.7 ms · 0%</text>
+    </g>
+
+    <!-- Block 2: SpireNet v2.2 CPU -->
+    <g transform="translate(0, 148)">
+      <rect width="312" height="92" rx="10" fill="#181F25" stroke="#ECEFF1" stroke-opacity="0.08" stroke-width="1"/>
+      <text x="16" y="24" class="sans" font-size="13" font-weight="500" fill="#ECEFF1">SpireNet v2.2 · CPU sidecar</text>
+      <text x="16" y="50" class="sans" font-size="12" fill="#9BA6AE">Process RSS</text>
+      <text x="296" y="50" text-anchor="end" class="mono" font-size="13" fill="#ECEFF1">404 MB</text>
+      <text x="16" y="74" class="sans" font-size="12" fill="#9BA6AE">Cold load · TCP</text>
+      <text x="296" y="74" text-anchor="end" class="mono" font-size="13" fill="#ECEFF1">761 ms · 0.85 ms</text>
+    </g>
+
+    <!-- Block 3: SpireNet v2.2 MPS -->
+    <g transform="translate(0, 252)">
+      <rect width="312" height="92" rx="10" fill="#181F25" stroke="#ECEFF1" stroke-opacity="0.06" stroke-width="1"/>
+      <text x="16" y="24" class="sans" font-size="13" font-weight="500" fill="#9BA6AE">SpireNet v2.2 · MPS GPU</text>
+      <text x="16" y="50" class="sans" font-size="12" fill="#6C7882">Process RSS</text>
+      <text x="296" y="50" text-anchor="end" class="mono" font-size="13" fill="#9BA6AE">586–601 MB</text>
+      <text x="16" y="74" class="sans" font-size="12" fill="#6C7882">Cold load</text>
+      <text x="296" y="74" text-anchor="end" class="mono" font-size="13" fill="#9BA6AE">1,209 ms</text>
+    </g>
+
+    <!-- Finding footer -->
+    <text x="0" y="370" class="sans" font-size="12" fill="#9BA6AE">On Apple Silicon at batch size 1, SpireNet CPU</text>
+    <text x="0" y="388" class="sans" font-size="12" fill="#9BA6AE">runs 1.6–2.0× faster than MPS with ~190 MB less RSS.</text>
+  </g>
+</svg>
