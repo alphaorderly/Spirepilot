@@ -22,7 +22,10 @@ internal sealed class CompactEnergyBar {
     private const float SocketCenterXSrc = 55.8f;
     private const float SocketCenterYSrc = 55.6f;
     private const float OrbDiameterSrc = 98f;
-    private const float BackingRadiusSrc = 44f;
+    private const float SocketClipRadiusSrc = 47.2f;
+    private const float BezelInnerTopBottomXSrc = 97f;
+    private const float BezelInnerMidXSrc = 110f;
+    private const float BodyInnerPadYSrc = 24f;
 
     public readonly Control Root = new() {
         CustomMinimumSize = new Vector2(180f, BarHeight),
@@ -140,21 +143,24 @@ internal sealed class CompactEnergyBar {
         if (s.X < 60f || s.Y < 24f) return;
 
         float scale = s.Y / BarTexH;
-        var socketCenter = new Vector2(SocketCenterXSrc * scale, SocketCenterYSrc * scale);
+        float leftScaleX = Math.Min(scale, (s.X * 0.45f) / LeftCapSrc);
+        float rightCapW = Math.Min(RightCapSrc * scale, s.X * 0.45f);
+        var socketCenter = new Vector2(SocketCenterXSrc * leftScaleX, SocketCenterYSrc * scale);
+        float clipRx = SocketClipRadiusSrc * leftScaleX;
+        float clipRy = SocketClipRadiusSrc * scale;
         bool depleted = energy <= 0;
         Color accent = CharacterAccent(characterId);
 
         // 1. Dark octagonal backing behind the socket so transparent icon edges never leak bright terrain
-        DrawOctagonBacking(socketCenter, BackingRadiusSrc * scale, new Color("#0c141af2"));
+        DrawOctagonBacking(socketCenter, clipRx, clipRy, new Color("#0c141af2"));
 
-        // 2. Character energy orb drawn BEHIND the punched bronze bezel so it fills 100% edge-to-edge with zero gap
+        // 2. Character energy orb clipped to the socket octagon BEHIND the punched bronze bezel
+        //    so it fills 100% edge-to-edge with zero gap and never leaks outside the bezel's diagonal rims
         if (HudIcons.Safe(HudSkins.CombatOrbTex(characterId)) is { } orbTex) {
-            float orbSize = OrbDiameterSrc * scale;
-            var orbRect = new Rect2(socketCenter.X - orbSize * 0.5f, socketCenter.Y - orbSize * 0.5f, orbSize, orbSize);
             Color orbMod = depleted
                 ? new Color(0.58f, 0.58f, 0.64f, 0.88f)
                 : hovered ? new Color(1.08f, 1.08f, 1.08f, 1f) : Colors.White;
-            Root.DrawTextureRect(orbTex, orbRect, false, orbMod);
+            DrawOctagonOrb(orbTex, socketCenter, clipRx, clipRy, orbMod);
         }
 
         // 3. Hand-painted 3-slice Energy Bar frame ON TOP of the orb rim
@@ -169,23 +175,28 @@ internal sealed class CompactEnergyBar {
             Root.DrawRect(new Rect2(0.5f, s.Y * 0.14f + 0.5f, s.X - 1f, s.Y * 0.72f - 1f), HudStyle.StsRim, false, 1.5f);
         }
 
-        // 4. Subtle character-tinted inner sheen along the left half of the stone bar body
-        float bodyLeft = LeftCapSrc * scale - 4f;
-        float bodyRight = s.X - 8f;
-        float bodyTop = 19f * scale;
-        float bodyBottom = s.Y - 19f * scale;
-        if (!depleted && bodyRight > bodyLeft + 24f) {
-            float fadeEnd = bodyLeft + (bodyRight - bodyLeft) * 0.62f;
-            var tintStart = new Color(accent.R, accent.G, accent.B, 0.24f);
+        // 4. Subtle character-tinted inner sheen conforming to the right octagonal bezel edge and flat stone interior
+        float midY = s.Y * 0.5f;
+        float bodyTop = BodyInnerPadYSrc * scale;
+        float bodyBottom = s.Y - BodyInnerPadYSrc * scale;
+        float bodyRight = s.X - Math.Max(8f, rightCapW * 0.72f);
+        float leftEdgeX = barTex != null ? BezelInnerTopBottomXSrc * leftScaleX : 1.5f;
+        float leftPeakX = barTex != null ? BezelInnerMidXSrc * leftScaleX : 1.5f;
+        if (!depleted && bodyRight > leftPeakX + 20f) {
+            float fadeEnd = leftPeakX + (bodyRight - leftPeakX) * 0.62f;
+            var tintMid = new Color(accent.R, accent.G, accent.B, 0.22f);
+            var tintEdge = new Color(accent.R, accent.G, accent.B, 0.08f);
             var tintEnd = new Color(accent.R, accent.G, accent.B, 0f);
             Root.DrawPolygon(
-                new[] { new Vector2(bodyLeft, bodyTop), new Vector2(fadeEnd, bodyTop), new Vector2(fadeEnd, bodyBottom), new Vector2(bodyLeft, bodyBottom) },
-                new[] { tintStart, tintEnd, tintEnd, tintStart });
+                new[] { new Vector2(leftEdgeX, bodyTop), new Vector2(fadeEnd, bodyTop), new Vector2(fadeEnd, midY), new Vector2(leftPeakX, midY) },
+                new[] { tintEdge, tintEnd, tintEnd, tintMid });
+            Root.DrawPolygon(
+                new[] { new Vector2(leftPeakX, midY), new Vector2(fadeEnd, midY), new Vector2(fadeEnd, bodyBottom), new Vector2(leftEdgeX, bodyBottom) },
+                new[] { tintMid, tintEnd, tintEnd, tintEdge });
         }
 
         // 5. Numeric energy readout: bold current / max
-        float curX = LeftCapSrc * scale + 6f;
-        float midY = s.Y * 0.5f;
+        float curX = leftPeakX + 8f;
         int curPx = Math.Clamp(fontSize + 6, 17, 24);
         int maxPx = Math.Clamp(fontSize, 12, 18);
         string curStr = energy.ToString();
@@ -198,17 +209,17 @@ internal sealed class CompactEnergyBar {
 
         float curAscent = HudStyle.Bold.GetAscent(curPx);
         float curLineH = HudStyle.Bold.GetHeight(curPx);
-        float baseY = midY + (curAscent - curLineH * 0.5f) + 1f;
+        float baseY = midY + (curAscent - curLineH * 0.5f) - 1f;
         var curDim = HudStyle.Bold.GetStringSize(curStr, HorizontalAlignment.Left, -1, curPx);
         DrawShadowText(HudStyle.Bold, new Vector2(curX, baseY), curStr, curPx, curCol);
         curX += curDim.X + 2f;
 
         var sepDim = HudStyle.Bold.GetStringSize(sepStr, HorizontalAlignment.Left, -1, maxPx);
-        DrawShadowText(HudStyle.Bold, new Vector2(curX, baseY - 1f), sepStr, maxPx, HudStyle.Muted);
+        DrawShadowText(HudStyle.Bold, new Vector2(curX, baseY - 1.5f), sepStr, maxPx, HudStyle.Muted);
         curX += sepDim.X + 1.5f;
 
         var maxDim = HudStyle.Bold.GetStringSize(maxStr, HorizontalAlignment.Left, -1, maxPx);
-        DrawShadowText(HudStyle.Bold, new Vector2(curX, baseY - 1f), maxStr, maxPx, HudStyle.Ink.Darkened(.12f));
+        DrawShadowText(HudStyle.Bold, new Vector2(curX, baseY - 1.5f), maxStr, maxPx, HudStyle.Ink.Darkened(.12f));
         curX += maxDim.X + 8f;
 
         // 6. Right-side slot: Regent Stars OR Fool Melody pills OR subtle localized label
@@ -254,7 +265,7 @@ internal sealed class CompactEnergyBar {
             var tagDim = HudStyle.Regular.GetStringSize(tag, HorizontalAlignment.Left, -1, tagPx);
             float tagX = rightReservedX - tagDim.X - 2f;
             if (tagX > curX + 10f) {
-                float tBaseY = midY + (HudStyle.Regular.GetAscent(tagPx) - HudStyle.Regular.GetHeight(tagPx) * 0.5f);
+                float tBaseY = midY + (HudStyle.Regular.GetAscent(tagPx) - HudStyle.Regular.GetHeight(tagPx) * 0.5f) - 0.5f;
                 DrawShadowText(HudStyle.Regular, new Vector2(tagX, tBaseY), tag, tagPx,
                     depleted ? HudStyle.Danger.Darkened(.12f) : HudStyle.Muted.Darkened(.08f));
                 rightReservedX = tagX - 8f;
@@ -284,13 +295,29 @@ internal sealed class CompactEnergyBar {
         }
     }
 
-    private void DrawOctagonBacking(Vector2 center, float radius, Color color) {
+    private void DrawOctagonBacking(Vector2 center, float rx, float ry, Color color) {
         var pts = new Vector2[8];
         for (int i = 0; i < 8; i++) {
             float angle = i * (Mathf.Pi / 4f);
-            pts[i] = center + new Vector2(MathF.Cos(angle) * radius, MathF.Sin(angle) * radius);
+            pts[i] = center + new Vector2(MathF.Cos(angle) * rx, MathF.Sin(angle) * ry);
         }
         Root.DrawColoredPolygon(pts, color);
+    }
+
+    private void DrawOctagonOrb(Texture2D tex, Vector2 center, float rx, float ry, Color modulate) {
+        const float uvRadius = SocketClipRadiusSrc / OrbDiameterSrc;
+        var pts = new Vector2[8];
+        var uvs = new Vector2[8];
+        var cols = new Color[8];
+        for (int i = 0; i < 8; i++) {
+            float angle = i * (Mathf.Pi / 4f);
+            float cos = MathF.Cos(angle);
+            float sin = MathF.Sin(angle);
+            pts[i] = center + new Vector2(cos * rx, sin * ry);
+            uvs[i] = new Vector2(0.5f + cos * uvRadius, 0.5f + sin * uvRadius);
+            cols[i] = modulate;
+        }
+        Root.DrawPolygon(pts, cols, uvs, tex);
     }
 
     private void DrawShadowText(Font font, Vector2 pos, string text, int px, Color color) {
