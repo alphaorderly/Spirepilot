@@ -12,28 +12,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  prepare:
-    name: Resolve release version
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    outputs:
-      version: ${{ steps.version.outputs.version }}
-      tag: ${{ steps.version.outputs.tag }}
-      already_published: ${{ steps.version.outputs.already_published }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - name: Compute next release version
-        id: version
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/publish-release.py --resolve-version
-
   package-windows:
     name: Spirepilot-Windows-x64-Setup.exe
-    needs: prepare
     runs-on: windows-2022
     timeout-minutes: 45
     steps:
@@ -60,7 +40,6 @@ jobs:
           }
       - name: Build native package
         env:
-          SPIREPILOT_APP_VERSION: ${{ needs.prepare.outputs.version }}
           SPIREPILOT_BUILD_SHA: ${{ github.sha }}
         run: python scripts/package-native.py
       - name: Provide software OpenGL on the Windows CI runner
@@ -88,7 +67,6 @@ jobs:
 
   package-macos:
     name: Spirepilot-macOS-arm64.zip
-    needs: prepare
     runs-on: macos-26
     timeout-minutes: 45
     outputs:
@@ -114,7 +92,6 @@ jobs:
           cache-on-failure: true
       - name: Build native package
         env:
-          SPIREPILOT_APP_VERSION: ${{ needs.prepare.outputs.version }}
           SPIREPILOT_BUILD_SHA: ${{ github.sha }}
           MACOSX_DEPLOYMENT_TARGET: '11.0'
         run: python scripts/package-native.py
@@ -130,10 +107,9 @@ jobs:
 
   package-macos-fallback:
     name: Spirepilot-macOS-arm64.zip (macos-15 fallback)
-    needs: [prepare, package-macos]
+    needs: [package-macos]
     if: >-
       ${{ !cancelled()
-          && needs.prepare.result == 'success'
           && (needs.package-macos.result == 'cancelled' || needs.package-macos.result == 'failure')
           && needs.package-macos.outputs.started != 'true' }}
     runs-on: macos-15
@@ -156,7 +132,6 @@ jobs:
           cache-on-failure: true
       - name: Build native package
         env:
-          SPIREPILOT_APP_VERSION: ${{ needs.prepare.outputs.version }}
           SPIREPILOT_BUILD_SHA: ${{ github.sha }}
           MACOSX_DEPLOYMENT_TARGET: '11.0'
         run: python scripts/package-native.py
@@ -174,11 +149,9 @@ jobs:
     if: >-
       ${{ !cancelled()
           && github.ref == 'refs/heads/main'
-          && needs.prepare.result == 'success'
-          && needs.prepare.outputs.already_published != 'true'
           && needs.package-windows.result == 'success'
           && (needs.package-macos.result == 'success' || needs.package-macos-fallback.result == 'success') }}
-    needs: [prepare, package-windows, package-macos, package-macos-fallback]
+    needs: [package-windows, package-macos, package-macos-fallback]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -190,5 +163,4 @@ jobs:
       - name: Publish versioned release
         env:
           GH_TOKEN: ${{ github.token }}
-          SPIREPILOT_APP_VERSION: ${{ needs.prepare.outputs.version }}
         run: python3 scripts/publish-release.py

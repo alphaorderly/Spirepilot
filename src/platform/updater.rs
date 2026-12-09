@@ -18,7 +18,7 @@ use std::{
     time::Duration,
 };
 
-pub const APP_VERSION: &str = env!("SPIREPILOT_APP_VERSION");
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const BUILD_SHA: &str = env!("SPIREPILOT_BUILD_SHA");
 pub const REPO: &str = "alphaorderly/Spirepilot";
 pub const DEFAULT_MANIFEST_URL: &str =

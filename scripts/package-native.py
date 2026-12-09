@@ -93,10 +93,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=ROOT / "out")
     args = parser.parse_args()
-    version = os.environ.get("SPIREPILOT_APP_VERSION", "").strip()
-    if not version:
-        with (ROOT / "Cargo.toml").open("rb") as file:
-            version = tomllib.load(file)["package"]["version"]
+    with (ROOT / "Cargo.toml").open("rb") as file:
+        version = tomllib.load(file)["package"]["version"]
     if not re.fullmatch(r"\d+\.\d+\.\d+", version):
         parser.error("Expected a numeric major.minor.patch version")
     if sys.platform not in ("win32", "darwin"):

@@ -1,5 +1,4 @@
-"""Resolve the next release version and publish validated GitHub Actions packages."""
-import argparse
+"""Publish validated GitHub Actions packages using the version from Cargo.toml."""
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -35,13 +34,6 @@ def read_cargo_version(cargo_toml: Path = Path("Cargo.toml")) -> str:
     return version
 
 
-def parse_version_tuple(version: str) -> tuple[int, int, int]:
-    match = VERSION_RE.fullmatch(version.strip())
-    if not match:
-        raise ValueError(f"Invalid version: {version!r}")
-    return int(match.group(1)), int(match.group(2)), int(match.group(3))
-
-
 def parse_tag_tuple(tag: str) -> tuple[int, int, int] | None:
     match = TAG_RE.fullmatch(tag.strip())
     if not match:
@@ -49,64 +41,9 @@ def parse_tag_tuple(tag: str) -> tuple[int, int, int] | None:
     return int(match.group(1)), int(match.group(2)), int(match.group(3))
 
 
-def fetch_releases_and_tags(repo: str) -> tuple[list[dict], list[dict]]:
+def fetch_releases(repo: str) -> list[dict]:
     release_pages = api(f"repos/{repo}/releases?per_page=100", "--paginate", "--slurp")
-    releases = [r for page in release_pages for r in page]
-    tag_pages = api(f"repos/{repo}/tags?per_page=100", "--paginate", "--slurp")
-    tags = [t for page in tag_pages for t in page]
-    return releases, tags
-
-
-def resolve_next_version(
-    base_version: str,
-    releases: list[dict],
-    tags: list[dict],
-    sha: str = "",
-) -> tuple[str, bool]:
-    """Return (next_version, already_published_for_sha).
-
-    - Reuses an existing draft release targeting the same commit SHA (same major.minor).
-    - If a published release already points to the exact same commit SHA and already includes
-      `latest.json`, returns that version with already_published_for_sha=True.
-    - Uses `base_version` if its tag does not exist yet; otherwise increments the highest
-      existing patch number for the same major.minor series.
-    """
-    base_major, base_minor, base_patch = parse_version_tuple(base_version)
-    tag_shas = {
-        t.get("name", ""): (t.get("commit") or {}).get("sha", "")
-        for t in tags
-    }
-
-    if sha:
-        for rel in releases:
-            rel_tag = rel.get("tag_name") or ""
-            parsed = parse_tag_tuple(rel_tag)
-            if not parsed or parsed[:2] != (base_major, base_minor):
-                continue
-            if rel.get("draft") and rel.get("target_commitish") == sha:
-                return f"{parsed[0]}.{parsed[1]}.{parsed[2]}", False
-            if not rel.get("draft"):
-                rel_sha = tag_shas.get(rel_tag) or rel.get("target_commitish", "")
-                asset_names = {a.get("name", "") for a in (rel.get("assets") or [])}
-                if rel_sha == sha and "latest.json" in asset_names:
-                    return f"{parsed[0]}.{parsed[1]}.{parsed[2]}", True
-
-    existing: set[tuple[int, int, int]] = set()
-    for rel in releases:
-        parsed = parse_tag_tuple(rel.get("tag_name") or "")
-        if parsed:
-            existing.add(parsed)
-    for tag in tags:
-        parsed = parse_tag_tuple(tag.get("name") or "")
-        if parsed:
-            existing.add(parsed)
-
-    if (base_major, base_minor, base_patch) not in existing:
-        return f"{base_major}.{base_minor}.{base_patch}", False
-
-    same_series = [p for (ma, mi, p) in existing if ma == base_major and mi == base_minor]
-    next_patch = max(same_series + [base_patch]) + 1
-    return f"{base_major}.{base_minor}.{next_patch}", False
+    return [r for page in release_pages for r in page]
 
 
 def latest_published_tag(releases: list[dict], exclude_tag: str = "") -> str | None:
@@ -173,37 +110,14 @@ def build_checksums(asset_records: list[tuple[str, str, str, int]]) -> str:
     return "".join(f"{digest_hex}  {name}\n" for _, name, digest_hex, _ in asset_records)
 
 
-def resolve_version_command() -> None:
-    repo = os.environ["GITHUB_REPOSITORY"]
-    sha = os.environ.get("GITHUB_SHA", "")
-    base_version = read_cargo_version()
-    releases, tags = fetch_releases_and_tags(repo)
-    version, already_published = resolve_next_version(base_version, releases, tags, sha)
-    tag = f"v{version}"
-    print(f"Resolved release version: {version} ({tag}), already_published={already_published}")
-    github_output = os.environ.get("GITHUB_OUTPUT")
-    if github_output:
-        with Path(github_output).open("a", encoding="utf-8") as out:
-            out.write(f"version={version}\n")
-            out.write(f"tag={tag}\n")
-            out.write(f"already_published={'true' if already_published else 'false'}\n")
-
-
-def publish_command() -> None:
+def main() -> None:
     repo = os.environ["GITHUB_REPOSITORY"]
     sha = os.environ["GITHUB_SHA"]
     run = os.environ["GITHUB_RUN_ID"]
-    releases, tags = fetch_releases_and_tags(repo)
-
-    override_version = os.environ.get("SPIREPILOT_APP_VERSION", "").strip()
-    if override_version:
-        parse_version_tuple(override_version)
-        version = override_version
-    else:
-        base_version = read_cargo_version()
-        version, _ = resolve_next_version(base_version, releases, tags, sha)
-
+    version = read_cargo_version()
     tag = "v" + version
+    releases = fetch_releases(repo)
+
     release = next((r for r in releases if r["tag_name"] == tag), None)
     if release and not release["draft"]:
         print(f"Release {tag} already published.")
@@ -293,20 +207,6 @@ def publish_command() -> None:
                 cmd.append("--generate-notes")
             subprocess.run(cmd, check=True)
         print(f"Published release {tag} with {len(paths)} assets.")
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--resolve-version",
-        action="store_true",
-        help="Resolve and output the next release version for GitHub Actions",
-    )
-    args = parser.parse_args()
-    if args.resolve_version:
-        resolve_version_command()
-    else:
-        publish_command()
 
 
 if __name__ == "__main__":
