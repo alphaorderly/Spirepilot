@@ -94,37 +94,37 @@ internal static class HudSkins {
             (int)MathF.Round(padV));
     }
 
-    // Grand modal frame (DeckInspectorModal) with STS2 matte chiseled dark slate-teal stone
+    // Grand modal frame (DeckInspectorModal) with sleek 5.5px STS2 matte slate-teal stone border
     public static StyleBox ModalFrame(float padH = 18, float padV = 14) =>
-        NinePatch(ModalFrameTex, 24, 24, 24, 24, padH, padV,
+        NinePatch(ModalFrameTex, 14, 14, 14, 14, padH, padV,
             new Color(1f, 1f, 1f, 0.98f), HudStyle.StsTealDeep, HudStyle.StsRim);
 
-    // Primary tactical panel (CombatDock advice, RunHud panel, drawers)
+    // Primary tactical panel (CombatDock advice, RunHud panel, drawers, pile bars: 4px rim -> 10px margin)
     public static StyleBox Panel(float padH = 12, float padV = 9, float alpha = 0.96f) =>
-        NinePatch(PanelFrameTex, 16, 16, 16, 16, padH, padV,
+        NinePatch(PanelFrameTex, 10, 10, 10, 10, padH, padV,
             new Color(1f, 1f, 1f, alpha), HudStyle.StsTeal, HudStyle.StsRim);
 
-    // Highlighted / Lethal / Active panel with matte weathered antique-gold rim (22px chamfer -> 24px margin)
+    // Highlighted / Lethal / Active panel with refined 4.5px matte antique-gold rim (6px chamfer -> 12px margin)
     public static StyleBox PanelGold(float padH = 12, float padV = 9, float alpha = 0.98f) =>
-        NinePatch(PanelGoldTex, 24, 24, 24, 24, padH, padV,
+        NinePatch(PanelGoldTex, 12, 12, 12, 12, padH, padV,
             new Color(1f, 1f, 1f, alpha), HudStyle.Warm, HudStyle.Gold);
 
-    // Danger / High-threat warning panel with matte oxblood-crimson iron rim (22px chamfer -> 24px margin)
+    // Danger / High-threat warning panel with refined 4.5px matte oxblood-crimson rim (6px chamfer -> 12px margin)
     public static StyleBox PanelDanger(float padH = 10, float padV = 7, float alpha = 0.97f) =>
-        NinePatch(PanelDangerTex, 24, 24, 24, 24, padH, padV,
-            new Color(1f, 1f, 1f, alpha), new Color("#1c181dee"), HudStyle.Danger);
+        NinePatch(PanelDangerTex, 12, 12, 12, 12, padH, padV,
+            new Color(1f, 1f, 1f, alpha), new Color("#1c171cee"), HudStyle.Danger);
 
-    // Compact chamfered overlay pills for card/reward/enemy marks (7-8px chamfer -> 10px margin fits 24px+ pills cleanly)
+    // Compact chamfered overlay pills for card/reward/enemy marks (4.5px chamfer -> 8px margin fits 22px+ cleanly)
     public static StyleBox PillSlate(float padH = 0, float padV = 0, float alpha = 0.96f) =>
-        NinePatch(ButtonSlateTex, 10, 10, 10, 10, padH, padV,
+        NinePatch(ButtonSlateTex, 8, 8, 8, 8, padH, padV,
             new Color(1f, 1f, 1f, alpha), HudStyle.StsTeal, HudStyle.StsRim);
 
     public static StyleBox PillGold(float padH = 0, float padV = 0, float alpha = 0.98f) =>
-        NinePatch(ButtonGoldTex, 10, 10, 10, 10, padH, padV,
+        NinePatch(ButtonGoldTex, 8, 8, 8, 8, padH, padV,
             new Color(1f, 1f, 1f, alpha), HudStyle.Warm, HudStyle.Gold);
 
     public static StyleBox PillDanger(float padH = 0, float padV = 0, float alpha = 0.96f) =>
-        NinePatch(ButtonCrimsonTex, 10, 10, 10, 10, padH, padV,
+        NinePatch(ButtonCrimsonTex, 8, 8, 8, 8, padH, padV,
             new Color(0.92f, 0.88f, 0.88f, alpha), new Color("#261517ee"), HudStyle.Danger);
 
     // Official STS2 hover_tip.png tooltip frame (exact game tooltip material!)
@@ -140,45 +140,45 @@ internal static class HudSkins {
     // Crisp chamfered co-op party card frame (uses small-chamfer 9-patch — zero diagonal stretch artifacts!)
     public static StyleBox PartyPlaque(bool selected, bool highlighted, bool ready, float padH = 11, float padV = 6) {
         if (selected)
-            return NinePatch(ButtonGoldTex, 10, 10, 10, 10, padH, padV,
+            return NinePatch(ButtonGoldTex, 8, 8, 8, 8, padH, padV,
                 new Color(1f, 1f, 1f, 0.99f), HudStyle.Warm, HudStyle.Gold);
         if (highlighted)
-            return NinePatch(ButtonGoldTex, 10, 10, 10, 10, padH, padV,
+            return NinePatch(ButtonGoldTex, 8, 8, 8, 8, padH, padV,
                 new Color(0.94f, 0.92f, 0.88f, 0.97f), HudStyle.Warm, HudStyle.Gold);
         if (ready)
-            return NinePatch(PanelFrameTex, 14, 14, 14, 14, padH, padV,
+            return NinePatch(PanelFrameTex, 10, 10, 10, 10, padH, padV,
                 new Color(0.86f, 1.08f, 0.96f, 0.97f), new Color("#132828ea"), HudStyle.Positive);
-        return NinePatch(PanelFrameTex, 14, 14, 14, 14, padH, padV,
+        return NinePatch(PanelFrameTex, 10, 10, 10, 10, padH, padV,
             new Color(1f, 1f, 1f, 0.96f), HudStyle.StsTeal, HudStyle.StsRim);
     }
 
-    // Crisp chamfered player switcher tab (216x48 button_slate/button_gold: 8px corner bevel -> 10px margins, zero mipmap smear)
+    // Crisp chamfered player switcher tab (216x48 button_slate/button_gold: 4.5px chamfer -> 8px margins)
     public static StyleBox SwitcherTab(bool active, bool hovered, float padH = 12, float padV = 5) {
         if (active)
-            return NinePatch(ButtonGoldTex, 10, 10, 10, 10, padH, padV,
+            return NinePatch(ButtonGoldTex, 8, 8, 8, 8, padH, padV,
                 new Color(1f, 1f, 1f, 0.99f), HudStyle.Warm, HudStyle.Gold);
         if (hovered)
-            return NinePatch(ButtonSlateTex, 10, 10, 10, 10, padH, padV,
+            return NinePatch(ButtonSlateTex, 8, 8, 8, 8, padH, padV,
                 new Color(1.20f, 1.18f, 1.08f, 1f), new Color("#223a48ee"), HudStyle.Gold);
-        return NinePatch(ButtonSlateTex, 10, 10, 10, 10, padH, padV,
+        return NinePatch(ButtonSlateTex, 8, 8, 8, 8, padH, padV,
             new Color(0.95f, 0.98f, 1f, 0.96f), HudStyle.StsTealDeep, HudStyle.StsRim);
     }
 
-    // Tactile chamfered slate/gold buttons (216x48 with 10x10 margins: 20px total fits 26-44px buttons with zero overlap)
+    // Tactile chamfered slate/gold buttons (216x48 with 8x8 margins: 16px total fits 22-44px buttons with zero overlap)
     public static StyleBox ButtonNormal(float padH = 10, float padV = 4) =>
-        NinePatch(ButtonSlateTex, 10, 10, 10, 10, padH, padV,
+        NinePatch(ButtonSlateTex, 8, 8, 8, 8, padH, padV,
             new Color(0.96f, 0.98f, 1f, 0.96f), HudStyle.StsTealDeep, HudStyle.StsRim);
 
     public static StyleBox ButtonHover(float padH = 10, float padV = 4) =>
-        NinePatch(ButtonSlateTex, 10, 10, 10, 10, padH, padV,
+        NinePatch(ButtonSlateTex, 8, 8, 8, 8, padH, padV,
             new Color(1.22f, 1.18f, 1.06f, 1f), new Color("#223a48ee"), HudStyle.Gold);
 
     public static StyleBox ButtonActive(float padH = 10, float padV = 4) =>
-        NinePatch(ButtonGoldTex, 10, 10, 10, 10, padH, padV,
+        NinePatch(ButtonGoldTex, 8, 8, 8, 8, padH, padV,
             new Color(1f, 1f, 1f, 0.99f), HudStyle.Warm, HudStyle.Gold);
 
     public static StyleBox ButtonDisabled(float padH = 10, float padV = 4) =>
-        NinePatch(ButtonSlateTex, 10, 10, 10, 10, padH, padV,
+        NinePatch(ButtonSlateTex, 8, 8, 8, 8, padH, padV,
             new Color(0.60f, 0.65f, 0.69f, 0.65f), HudStyle.StsTealDeep, HudStyle.StsBorder);
 
     // Subtle borderless tab button (for sitting cleanly ON TOP of official color_tab_bar.png without clashing boxes!)
@@ -244,9 +244,9 @@ internal static class HudSkins {
     public static void StyleOfficialBackButton(Button btn, float padH = 16, float padV = 6) {
         var crimson = HudIcons.Safe(ButtonCrimsonTex);
         if (crimson != null) {
-            btn.AddThemeStyleboxOverride("normal", NinePatch(crimson, 10, 10, 10, 10, padH, padV, new Color(0.98f, 0.96f, 0.95f, 0.98f)));
-            btn.AddThemeStyleboxOverride("hover", NinePatch(crimson, 10, 10, 10, 10, padH, padV, new Color(1.18f, 1.13f, 1.06f, 1f)));
-            btn.AddThemeStyleboxOverride("pressed", NinePatch(crimson, 10, 10, 10, 10, padH, padV, new Color(0.84f, 0.80f, 0.78f, 1f)));
+            btn.AddThemeStyleboxOverride("normal", NinePatch(crimson, 8, 8, 8, 8, padH, padV, new Color(0.98f, 0.96f, 0.95f, 0.98f)));
+            btn.AddThemeStyleboxOverride("hover", NinePatch(crimson, 8, 8, 8, 8, padH, padV, new Color(1.18f, 1.13f, 1.06f, 1f)));
+            btn.AddThemeStyleboxOverride("pressed", NinePatch(crimson, 8, 8, 8, 8, padH, padV, new Color(0.84f, 0.80f, 0.78f, 1f)));
         } else {
             StyleButton(btn, padH, padV);
         }

@@ -45,8 +45,9 @@ pub fn run(replay_file: Option<std::path::PathBuf>) -> eframe::Result<()> {
     let viewport = ViewportBuilder::default()
         .with_title("Spire Visor")
         .with_inner_size([1160., 680.])
-        .with_min_inner_size([780., 540.])
-        .with_icon(theme::icon());
+        .with_min_inner_size([780., 540.]);
+    #[cfg(not(target_os = "macos"))]
+    let viewport = viewport.with_icon(theme::icon());
     #[cfg(target_os = "macos")]
     let viewport = viewport
         .with_fullsize_content_view(true)
