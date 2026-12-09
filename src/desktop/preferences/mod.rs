@@ -421,8 +421,8 @@ impl Preferences {
                 ui.collapsing(
                     RichText::new(tr(
                         en,
-                        "이전 Spiresmith / Spirepilot 설정 가져오기",
-                        "Import previous Spiresmith / Spirepilot settings",
+                        "이전 Spirepilot / Spiresmith 설정 가져오기",
+                        "Import previous Spirepilot / Spiresmith settings",
                     ))
                     .font(bold_font(13.5))
                     .color(INK),
@@ -440,14 +440,14 @@ impl Preferences {
                         let hint = if cfg!(target_os = "macos") {
                             tr(
                                 en,
-                                "예: ~/Library/Application Support/Spiresmith",
-                                "e.g. ~/Library/Application Support/Spiresmith",
+                                "예: ~/Library/Application Support/spirepilot",
+                                "e.g. ~/Library/Application Support/spirepilot",
                             )
                         } else {
                             tr(
                                 en,
-                                "예: C:\\Users\\...\\AppData\\Roaming\\Spiresmith",
-                                "e.g. C:\\Users\\...\\AppData\\Roaming\\Spiresmith",
+                                "예: C:\\Users\\...\\AppData\\Roaming\\spirepilot",
+                                "e.g. C:\\Users\\...\\AppData\\Roaming\\spirepilot",
                             )
                         };
                         ui.horizontal(|ui| {
@@ -604,7 +604,7 @@ impl Preferences {
                     UpdateState::UpToDate { latest } => {
                         ui.label(
                             RichText::new(if en {
-                                format!("Spirepilot is up to date (v{latest}).")
+                                format!("Spire Visor is up to date (v{latest}).")
                             } else {
                                 format!("최신 버전입니다 (v{latest}).")
                             })

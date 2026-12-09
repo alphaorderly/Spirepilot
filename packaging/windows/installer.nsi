@@ -1,6 +1,6 @@
-; Spirepilot Windows installer. Running a newer installer over an existing
+; Spire Visor Windows installer. Running a newer installer over an existing
 ; install replaces the program files in place; settings in %APPDATA% stay.
-; makensis /DVERSION=1.0.0 /DSOURCE=<staged Spirepilot dir> /DOUTFILE=<setup.exe> installer.nsi
+; makensis /DVERSION=1.0.0 /DSOURCE=<staged Spire Visor dir> /DOUTFILE=<setup.exe> installer.nsi
 Unicode true
 ManifestDPIAware true
 RequestExecutionLevel user
@@ -16,8 +16,8 @@ SetCompressor /SOLID lzma
   !error "Define OUTFILE"
 !endif
 
-!define APP "Spirepilot"
-!define EXE "Spirepilot.exe"
+!define APP "Spire Visor"
+!define EXE "SpireVisor.exe"
 !define REG "Software\${APP}"
 !define UNINST "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP}"
 
@@ -34,8 +34,8 @@ VIAddVersionKey /LANG=0 "FileDescription" "${APP} Setup"
 VIAddVersionKey /LANG=0 "LegalCopyright" "${APP}"
 
 !include "MUI2.nsh"
-!define MUI_ICON "spirepilot.ico"
-!define MUI_UNICON "spirepilot.ico"
+!define MUI_ICON "spire-visor.ico"
+!define MUI_UNICON "spire-visor.ico"
 !define MUI_ABORTWARNING
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${EXE}"
 !insertmacro MUI_PAGE_DIRECTORY

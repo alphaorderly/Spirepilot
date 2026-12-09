@@ -5,7 +5,7 @@
 //! - On Windows, binds the child process tree to a Win32 Job Object (`KILL_ON_JOB_CLOSE`) AND passes
 //!   `--parent-pid` so the Python server is guaranteed to exit even on crash or Task Manager kill.
 //! - Passes `PYTHONUTF8=1` and UTF-8 safe arguments for Korean/non-ASCII Windows user paths.
-//! - Passes Spirepilot's models dir + optional read-only SpireAdvisor shared models dir (`-ExtraModelsDirs`).
+//! - Passes Spire Visor's models dir + optional read-only SpireAdvisor shared models dir (`-ExtraModelsDirs`).
 
 use super::spirenet::SpireNetClient;
 use super::spirenet_weights::{
@@ -127,7 +127,9 @@ mod win_job {
 
 /// Locate the bundled `spirenet-server` root directory containing `server/` and `vocab/`.
 pub fn locate_server_root() -> Option<PathBuf> {
-    if let Some(env_dir) = std::env::var_os("SPIREPILOT_SPIRENET_SERVER_DIR") {
+    if let Some(env_dir) = std::env::var_os("SPIRE_VISOR_SPIRENET_SERVER_DIR")
+        .or_else(|| std::env::var_os("SPIREPILOT_SPIRENET_SERVER_DIR"))
+    {
         let p = PathBuf::from(env_dir);
         if p.join("server").join("advisor_server.py").is_file() {
             return Some(p);
@@ -138,7 +140,7 @@ pub fn locate_server_root() -> Option<PathBuf> {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join("spirenet-server"));
             candidates.push(dir.join("../Resources/spirenet-server"));
-            // Dev builds: target/release/spirepilot.exe -> repo root/vendor/spirenet-server
+            // Dev builds: target/release/spire-visor.exe -> repo root/vendor/spirenet-server
             if let Some(repo) = dir.parent().and_then(|p| p.parent()) {
                 candidates.push(repo.join("vendor").join("spirenet-server"));
             }

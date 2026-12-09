@@ -151,13 +151,13 @@ impl RlCoverage {
     }
 }
 
-/// One step in the RL model's planned combat sequence (mapped to Spirepilot keys).
+/// One step in the RL model's planned combat sequence (mapped to Spire Visor keys).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RlStep {
-    /// Spirepilot option key (`hand:...`, `potion:...`, `END_TURN`).
+    /// Spire Visor option key (`hand:...`, `potion:...`, `END_TURN`).
     pub key: String,
-    /// Target enemy/ally Spirepilot ID, empty if untargeted.
+    /// Target enemy/ally Spire Visor ID, empty if untargeted.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub target: String,
     /// Display label (card/potion/End Turn name).
@@ -168,11 +168,11 @@ pub struct RlStep {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RlCandidate {
-    /// Spirepilot option key (`reward:...`, `shop:...`, `col,row`, `hand:...`, `END_TURN`, etc.).
+    /// Spire Visor option key (`reward:...`, `shop:...`, `col,row`, `hand:...`, `END_TURN`, etc.).
     pub key: String,
     /// Display label.
     pub label: String,
-    /// Optional target enemy/ally Spirepilot ID for combat actions.
+    /// Optional target enemy/ally Spire Visor ID for combat actions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
     /// Policy probability (0.0..=1.0) or MCTS visit share.
@@ -203,10 +203,10 @@ pub struct RlRecommendation {
     pub brain: String,
     /// Coverage classification for this frame.
     pub coverage: RlCoverage,
-    /// Selected Spirepilot option key (if supported and actionable).
+    /// Selected Spire Visor option key (if supported and actionable).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub choice: Option<String>,
-    /// Ordered list of all selected Spirepilot option keys on non-combat multi-select screens
+    /// Ordered list of all selected Spire Visor option keys on non-combat multi-select screens
     /// (`maxSelect > 1`). Always empty on combat / in-combat / single-select screens.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<String>,

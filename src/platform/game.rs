@@ -5,12 +5,26 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 const GAME_ID: &str = "2868840";
-const MOD_ID: &str = "SpirepilotBridge";
-const LEGACY_MOD_ID: &str = "SpiresmithBridge";
-const LIBRARY: &[u8] = include_bytes!("../../mods/SpirepilotBridge/dist/SpirepilotBridge.dll");
-const MANIFEST: &[u8] = include_bytes!("../../mods/SpirepilotBridge/dist/SpirepilotBridge.json");
-const RECEIPT: &str = ".spirepilot-install.json";
-const LEGACY_RECEIPT: &str = ".spiresmith-install.json";
+const MOD_ID: &str = "SpireVisorBridge";
+const LEGACY_MODS: [(&str, &str, &str, &str, &str); 2] = [
+    (
+        "SpirepilotBridge",
+        ".spirepilot-install.json",
+        ".spirepilot-bridge-previous",
+        ".spirepilot-install.lock",
+        "SpirepilotBridge",
+    ),
+    (
+        "SpiresmithBridge",
+        ".spiresmith-install.json",
+        ".spiresmith-bridge-previous",
+        ".spiresmith-install.lock",
+        "SpiresmithBridge",
+    ),
+];
+const LIBRARY: &[u8] = include_bytes!("../../mods/SpireVisorBridge/dist/SpireVisorBridge.dll");
+const MANIFEST: &[u8] = include_bytes!("../../mods/SpireVisorBridge/dist/SpireVisorBridge.json");
+const RECEIPT: &str = ".spire-visor-install.json";
 
 pub fn home_dir() -> PathBuf {
     env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
@@ -34,15 +48,21 @@ fn config_root() -> PathBuf {
 }
 
 pub fn default_data_dir() -> PathBuf {
-    config_root().join("spirepilot")
+    config_root().join("spire-visor")
 }
 
-pub fn legacy_data_dir() -> PathBuf {
-    config_root().join("spiresmith")
+pub fn legacy_data_dirs() -> [PathBuf; 2] {
+    [
+        config_root().join("spirepilot"),
+        config_root().join("spiresmith"),
+    ]
 }
 
 pub fn data_dir() -> PathBuf {
-    if let Some(path) = env::var_os("SPIREPILOT_DATA_DIR").or_else(|| env::var_os("SPIRESMITH_DATA_DIR")) {
+    if let Some(path) = env::var_os("SPIRE_VISOR_DATA_DIR")
+        .or_else(|| env::var_os("SPIREPILOT_DATA_DIR"))
+        .or_else(|| env::var_os("SPIRESMITH_DATA_DIR"))
+    {
         return path.into();
     }
     default_data_dir()
@@ -71,11 +91,17 @@ fn vdf_values<'a>(text: &'a str, key: &'a str) -> impl Iterator<Item = String> +
 }
 
 pub fn game_dir() -> Option<PathBuf> {
-    if let Some(root) = env::var_os("SPIREPILOT_GAME_DIR").or_else(|| env::var_os("SPIRESMITH_GAME_DIR")) {
+    if let Some(root) = env::var_os("SPIRE_VISOR_GAME_DIR")
+        .or_else(|| env::var_os("SPIREPILOT_GAME_DIR"))
+        .or_else(|| env::var_os("SPIRESMITH_GAME_DIR"))
+    {
         let path = PathBuf::from(root);
         return path.is_dir().then_some(path);
     }
-    if let Some(manifest) = env::var_os("SPIREPILOT_STS2_MANIFEST").or_else(|| env::var_os("SPIRESMITH_STS2_MANIFEST")) {
+    if let Some(manifest) = env::var_os("SPIRE_VISOR_STS2_MANIFEST")
+        .or_else(|| env::var_os("SPIREPILOT_STS2_MANIFEST"))
+        .or_else(|| env::var_os("SPIRESMITH_STS2_MANIFEST"))
+    {
         return manifest_game(Path::new(&manifest));
     }
     let mut roots = Vec::new();
@@ -153,8 +179,8 @@ fn digest(data: &[u8]) -> String {
 
 fn shipped() -> [(&'static str, &'static [u8]); 2] {
     [
-        ("SpirepilotBridge.dll", LIBRARY),
-        ("SpirepilotBridge.json", MANIFEST),
+        ("SpireVisorBridge.dll", LIBRARY),
+        ("SpireVisorBridge.json", MANIFEST),
     ]
 }
 
@@ -197,8 +223,8 @@ fn is_bridge_backup_dir(dir: &Path) -> bool {
         e.is_ok_and(|e| {
             e.file_type().is_ok_and(|t| t.is_file())
                 && (e.file_name() == RECEIPT
-                    || e.file_name() == "SpirepilotBridge.dll"
-                    || e.file_name() == "SpirepilotBridge.json")
+                    || e.file_name() == "SpireVisorBridge.dll"
+                    || e.file_name() == "SpireVisorBridge.json")
         })
     })
 }
@@ -206,7 +232,7 @@ fn is_bridge_backup_dir(dir: &Path) -> bool {
 fn remove_backup_dir(backup: &Path) -> io::Result<()> {
     // Delete the DLL first so a Windows file lock from a running game fails
     // before removing the receipt/manifest, avoiding half-deleted backups.
-    let dll = backup.join("SpirepilotBridge.dll");
+    let dll = backup.join("SpireVisorBridge.dll");
     if dll.exists() {
         fs::remove_file(&dll)?;
     }
@@ -214,27 +240,24 @@ fn remove_backup_dir(backup: &Path) -> io::Result<()> {
 }
 
 fn owned_install(dir: &Path) -> bool {
-    owned_install_with(dir, RECEIPT, &["SpirepilotBridge.dll", "SpirepilotBridge.json"])
-}
-
-fn owned_legacy_install(dir: &Path) -> bool {
-    owned_install_with(
-        dir,
-        LEGACY_RECEIPT,
-        &["SpiresmithBridge.dll", "SpiresmithBridge.json"],
-    )
+    owned_install_with(dir, RECEIPT, &["SpireVisorBridge.dll", "SpireVisorBridge.json"])
 }
 
 fn cleanup_legacy_bridge(base: &Path) {
-    let legacy_mod = base.join("mods").join(LEGACY_MOD_ID);
-    if owned_legacy_install(&legacy_mod) {
-        let _ = fs::remove_dir_all(&legacy_mod);
+    for (mod_id, receipt, backup_name, lock_name, file_stem) in LEGACY_MODS {
+        let dll_name = format!("{file_stem}.dll");
+        let json_name = format!("{file_stem}.json");
+        let expected = [dll_name.as_str(), json_name.as_str()];
+        let legacy_mod = base.join("mods").join(mod_id);
+        if owned_install_with(&legacy_mod, receipt, &expected) {
+            let _ = fs::remove_dir_all(&legacy_mod);
+        }
+        let legacy_backup = base.join(backup_name);
+        if owned_install_with(&legacy_backup, receipt, &expected) {
+            let _ = fs::remove_dir_all(&legacy_backup);
+        }
+        let _ = fs::remove_file(base.join(lock_name));
     }
-    let legacy_backup = base.join(".spiresmith-bridge-previous");
-    if owned_legacy_install(&legacy_backup) {
-        let _ = fs::remove_dir_all(&legacy_backup);
-    }
-    let _ = fs::remove_file(base.join(".spiresmith-install.lock"));
 }
 
 pub fn install_bridge() -> Result<String, String> {
@@ -242,7 +265,7 @@ pub fn install_bridge() -> Result<String, String> {
     install_at(&mod_dir(&root)).map_err(|e| e.to_string())
 }
 
-/// Returns `true` when SpirepilotBridge is already installed in the Steam game folder
+/// Returns `true` when SpireVisorBridge is already installed in the Steam game folder
 /// but differs from the bridge bundled in this app version (e.g. after an app update).
 pub fn bridge_update_needed() -> bool {
     let Some(root) = game_dir() else {
@@ -259,11 +282,11 @@ fn install_at(base: &Path) -> io::Result<String> {
         .create(true)
         .truncate(false)
         .write(true)
-        .open(base.join(".spirepilot-install.lock"))?;
+        .open(base.join(".spire-visor-install.lock"))?;
     lock.try_lock()
         .map_err(|e| io::Error::other(e.to_string()))?;
     let dest = mods.join(MOD_ID);
-    let backup = base.join(".spirepilot-bridge-previous");
+    let backup = base.join(".spire-visor-bridge-previous");
     if backup.exists() {
         if !is_bridge_backup_dir(&backup) {
             return Err(io::Error::other(format!(
@@ -304,7 +327,7 @@ fn install_at(base: &Path) -> io::Result<String> {
         )));
     }
     let stage = tempfile::Builder::new()
-        .prefix(".spirepilot-bridge-")
+        .prefix(".spire-visor-bridge-")
         .tempdir_in(base)?;
     let mut files = serde_json::Map::new();
     for (name, bytes) in shipped() {
@@ -334,7 +357,7 @@ fn install_at(base: &Path) -> io::Result<String> {
 
 pub fn diagnose() -> Result<String, String> {
     let root = game_dir().ok_or(
-        "Game installation not found. Set SPIREPILOT_GAME_DIR to the installed game directory.",
+        "Game installation not found. Set SPIRE_VISOR_GAME_DIR to the installed game directory.",
     )?;
     let res = game_resources(&root);
     let release = [
@@ -369,55 +392,61 @@ mod tests {
     use super::*;
 
     #[test]
-    fn install_cleans_up_owned_legacy_bridge() {
+    fn install_cleans_up_owned_legacy_bridges() {
         let base = tempfile::tempdir().unwrap();
-        let legacy = base.path().join("mods").join(LEGACY_MOD_ID);
-        fs::create_dir_all(&legacy).unwrap();
-        let dll = b"old-dll";
-        let manifest = b"{\"id\":\"SpiresmithBridge\"}";
-        fs::write(legacy.join("SpiresmithBridge.dll"), dll).unwrap();
-        fs::write(legacy.join("SpiresmithBridge.json"), manifest).unwrap();
-        fs::write(
-            legacy.join(LEGACY_RECEIPT),
-            json!({
-                "files": {
-                    "SpiresmithBridge.dll": digest(dll),
-                    "SpiresmithBridge.json": digest(manifest),
-                }
-            })
-            .to_string(),
-        )
-        .unwrap();
+        for (mod_id, receipt, _, _, stem) in LEGACY_MODS {
+            let legacy = base.path().join("mods").join(mod_id);
+            fs::create_dir_all(&legacy).unwrap();
+            let dll = b"old-dll";
+            let manifest = format!("{{\"id\":\"{mod_id}\"}}");
+            let dll_name = format!("{stem}.dll");
+            let json_name = format!("{stem}.json");
+            fs::write(legacy.join(&dll_name), dll).unwrap();
+            fs::write(legacy.join(&json_name), manifest.as_bytes()).unwrap();
+            fs::write(
+                legacy.join(receipt),
+                json!({
+                    "files": {
+                        dll_name: digest(dll),
+                        json_name: digest(manifest.as_bytes()),
+                    }
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
 
         install_at(base.path()).unwrap();
 
-        assert!(base.path().join("mods").join(MOD_ID).join("SpirepilotBridge.dll").is_file());
-        assert!(!legacy.exists());
+        assert!(base.path().join("mods").join(MOD_ID).join("SpireVisorBridge.dll").is_file());
+        for (mod_id, _, _, _, _) in LEGACY_MODS {
+            assert!(!base.path().join("mods").join(mod_id).exists());
+        }
     }
 
     #[test]
     fn install_preserves_unowned_legacy_bridge() {
         let base = tempfile::tempdir().unwrap();
-        let legacy = base.path().join("mods").join(LEGACY_MOD_ID);
+        let legacy = base.path().join("mods").join("SpirepilotBridge");
         fs::create_dir_all(&legacy).unwrap();
         fs::write(legacy.join("custom.txt"), b"user-file").unwrap();
 
         install_at(base.path()).unwrap();
 
-        assert!(base.path().join("mods").join(MOD_ID).join("SpirepilotBridge.dll").is_file());
+        assert!(base.path().join("mods").join(MOD_ID).join("SpireVisorBridge.dll").is_file());
         assert!(legacy.join("custom.txt").is_file());
     }
 
     fn write_owned_bridge(dir: &Path, dll: &[u8], manifest: &[u8]) {
         fs::create_dir_all(dir).unwrap();
-        fs::write(dir.join("SpirepilotBridge.dll"), dll).unwrap();
-        fs::write(dir.join("SpirepilotBridge.json"), manifest).unwrap();
+        fs::write(dir.join("SpireVisorBridge.dll"), dll).unwrap();
+        fs::write(dir.join("SpireVisorBridge.json"), manifest).unwrap();
         fs::write(
             dir.join(RECEIPT),
             json!({
                 "files": {
-                    "SpirepilotBridge.dll": digest(dll),
-                    "SpirepilotBridge.json": digest(manifest),
+                    "SpireVisorBridge.dll": digest(dll),
+                    "SpireVisorBridge.json": digest(manifest),
                 }
             })
             .to_string(),
@@ -429,12 +458,12 @@ mod tests {
     fn install_cleans_up_partial_bridge_backup() {
         let base = tempfile::tempdir().unwrap();
         let dest = base.path().join("mods").join(MOD_ID);
-        write_owned_bridge(&dest, b"older-dll", b"{\"id\":\"SpirepilotBridge\"}");
+        write_owned_bridge(&dest, b"older-dll", b"{\"id\":\"SpireVisorBridge\"}");
 
         // Simulate Windows partial remove_dir_all leaving only the locked DLL in backup.
-        let backup = base.path().join(".spirepilot-bridge-previous");
+        let backup = base.path().join(".spire-visor-bridge-previous");
         fs::create_dir_all(&backup).unwrap();
-        fs::write(backup.join("SpirepilotBridge.dll"), b"oldest-dll").unwrap();
+        fs::write(backup.join("SpireVisorBridge.dll"), b"oldest-dll").unwrap();
 
         install_at(base.path()).unwrap();
 
@@ -443,7 +472,7 @@ mod tests {
 
         // Also succeed when dest already matches release and a partial backup lingers.
         fs::create_dir_all(&backup).unwrap();
-        fs::write(backup.join("SpirepilotBridge.dll"), b"oldest-dll").unwrap();
+        fs::write(backup.join("SpireVisorBridge.dll"), b"oldest-dll").unwrap();
 
         install_at(base.path()).unwrap();
 
@@ -455,9 +484,9 @@ mod tests {
     fn install_cleans_up_stale_owned_backup_when_upgrading_owned_dest() {
         let base = tempfile::tempdir().unwrap();
         let dest = base.path().join("mods").join(MOD_ID);
-        let backup = base.path().join(".spirepilot-bridge-previous");
-        write_owned_bridge(&dest, b"v2-dll", b"{\"id\":\"SpirepilotBridge\"}");
-        write_owned_bridge(&backup, b"v1-dll", b"{\"id\":\"SpirepilotBridge\"}");
+        let backup = base.path().join(".spire-visor-bridge-previous");
+        write_owned_bridge(&dest, b"v2-dll", b"{\"id\":\"SpireVisorBridge\"}");
+        write_owned_bridge(&backup, b"v1-dll", b"{\"id\":\"SpireVisorBridge\"}");
 
         install_at(base.path()).unwrap();
 
@@ -468,7 +497,7 @@ mod tests {
     #[test]
     fn install_rejects_unrecognized_backup_with_foreign_file() {
         let base = tempfile::tempdir().unwrap();
-        let backup = base.path().join(".spirepilot-bridge-previous");
+        let backup = base.path().join(".spire-visor-bridge-previous");
         fs::create_dir_all(&backup).unwrap();
         fs::write(backup.join("notes.txt"), b"keep-me").unwrap();
 

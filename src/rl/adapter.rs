@@ -1,6 +1,6 @@
-//! Translates Spirepilot `bridge-v1` snapshots into `sts2-advisor` wire JSON (with `"seedless": true`
+//! Translates Spire Visor `bridge-v1` snapshots into `sts2-advisor` wire JSON (with `"seedless": true`
 //! and unordered `PileSummary` expansion so draw order / RNG seeds are never peeked), and maps
-//! `sts2-advisor` responses back to Spirepilot option keys, enemy target IDs, and map routes.
+//! `sts2-advisor` responses back to Spire Visor option keys, enemy target IDs, and map routes.
 
 use super::types::{RlCandidate, RlCoverage, RlRecommendation, RlStep};
 use serde_json::{json, Map, Value};
@@ -13,28 +13,28 @@ pub struct TranslatedRequest {
     pub mapping: KeyMap,
 }
 
-/// Maps `sts2-advisor` indices/slots back onto Spirepilot's wire keys.
+/// Maps `sts2-advisor` indices/slots back onto Spire Visor's wire keys.
 #[derive(Clone, Debug, Default)]
 pub struct KeyMap {
-    /// Combat hand card index -> Spirepilot `hand:...` key.
+    /// Combat hand card index -> Spire Visor `hand:...` key.
     pub hand_keys: Vec<String>,
     /// Combat hand card index -> display label.
     pub hand_labels: Vec<String>,
-    /// Combat potion belt slot -> Spirepilot `potion:...` key.
+    /// Combat potion belt slot -> Spire Visor `potion:...` key.
     pub potion_keys: Vec<Option<String>>,
     /// Combat potion belt slot -> display label.
     pub potion_labels: Vec<Option<String>>,
-    /// Combat enemy index -> Spirepilot enemy `id` (e.g. `JAW_WORM:2`).
+    /// Combat enemy index -> Spire Visor enemy `id` (e.g. `JAW_WORM:2`).
     pub enemy_ids: Vec<String>,
-    /// Combat end-turn Spirepilot key (usually `END_TURN`).
+    /// Combat end-turn Spire Visor key (usually `END_TURN`).
     pub end_turn_key: String,
-    /// Non-combat option index -> `(spirepilot_key, label)`.
+    /// Non-combat option index -> `(spire_visor_key, label)`.
     pub option_keys: Vec<(String, String)>,
     /// Non-combat skip option key (if present on reward/selection screens).
     pub skip_key: Option<(String, String)>,
-    /// Non-combat alternative option index -> `(spirepilot_key, label)`.
+    /// Non-combat alternative option index -> `(spire_visor_key, label)`.
     pub alt_keys: Vec<(String, String)>,
-    /// Map `(col, row)` -> Spirepilot option key (`"col,row"`).
+    /// Map `(col, row)` -> Spire Visor option key (`"col,row"`).
     pub map_coord_keys: Vec<((i32, i32), String, String)>,
 }
 
@@ -94,7 +94,7 @@ fn has_keyword(card: &Value, kw: &str) -> bool {
         .any(|v| v.as_str().is_some_and(|k| k.eq_ignore_ascii_case(kw)))
 }
 
-/// Translate a Spirepilot card object into `spire-mentor`'s Card schema.
+/// Translate a Spire Visor card object into `spire-mentor`'s Card schema.
 fn translate_card(card: &Value, enemy_ids: Option<&[String]>) -> Value {
     let id = {
         let m = s(card, "modelId");
@@ -703,7 +703,7 @@ fn infer_selection_prompt_key(frame: &Value) -> Option<String> {
     }
 }
 
-/// Convert a Spirepilot `bridge-v1` frame into a `sts2-advisor` request, or return a clear
+/// Convert a Spire Visor `bridge-v1` frame into a `sts2-advisor` request, or return a clear
 /// `Unsupported` reason when RL should defer to manual LLM fallback.
 pub fn translate_frame(frame: &Value, en: bool) -> Result<TranslatedRequest, String> {
     let tr = |ko: &'static str, eng: &'static str| if en { eng } else { ko };
@@ -1677,7 +1677,7 @@ pub fn with_multi_choices(
     rec
 }
 
-/// Convert a raw `sts2-advisor` JSON `advice` reply back into Spirepilot's `RlRecommendation`.
+/// Convert a raw `sts2-advisor` JSON `advice` reply back into Spire Visor's `RlRecommendation`.
 pub fn parse_advice(
     advice: &Value,
     advice_for: &str,

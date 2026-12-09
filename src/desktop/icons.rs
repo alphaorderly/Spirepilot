@@ -3,6 +3,8 @@ use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UiIcon {
+    // App brand icon
+    BrandMark,
     // High-res image-cli hand-painted STS2 emblems
     AiStrategist,
     CoopCrest,
@@ -20,6 +22,7 @@ pub enum UiIcon {
 impl UiIcon {
     fn png_bytes(self) -> &'static [u8] {
         match self {
+            Self::BrandMark => include_bytes!("../../packaging/icon.png"),
             Self::AiStrategist => include_bytes!("../../assets/icons/emblems/ai_strategist.png"),
             Self::CoopCrest => include_bytes!("../../assets/icons/emblems/coop_crest.png"),
             Self::LethalEmblem => include_bytes!("../../assets/icons/emblems/lethal_emblem.png"),
@@ -35,6 +38,7 @@ impl UiIcon {
 
     fn key(self) -> &'static str {
         match self {
+            Self::BrandMark => "ui_icon:brand_mark",
             Self::AiStrategist => "ui_icon:ai_strategist",
             Self::CoopCrest => "ui_icon:coop_crest",
             Self::LethalEmblem => "ui_icon:lethal_emblem",
@@ -49,9 +53,9 @@ impl UiIcon {
     }
 }
 
-/// Lazily uploads bundled Spirepilot icons into egui textures (cached on the egui Context).
+/// Lazily uploads bundled Spire Visor icons into egui textures (cached on the egui Context).
 pub fn texture(ctx: &egui::Context, icon: UiIcon) -> Option<TextureHandle> {
-    let id = egui::Id::new("spirepilot_ui_icons");
+    let id = egui::Id::new("spire_visor_ui_icons");
     let existing = ctx.data(|d| {
         d.get_temp::<HashMap<UiIcon, TextureHandle>>(id)
             .and_then(|m| m.get(&icon).cloned())

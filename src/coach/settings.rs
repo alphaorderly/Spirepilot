@@ -26,7 +26,7 @@ fn unique() -> String {
 pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), String> {
     let directory = path.parent().ok_or("Invalid storage directory")?;
     fs::create_dir_all(directory).map_err(|e| e.to_string())?;
-    let temp = directory.join(format!(".spirepilot-{}.tmp", unique()));
+    let temp = directory.join(format!(".spire-visor-{}.tmp", unique()));
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -342,7 +342,7 @@ pub struct Settings {
     pub show_detailed_metrics: bool,
     /// Automatically check and download updated `.e2ew` RL weights in the background.
     pub rl_auto_update_weights: bool,
-    /// Automatically check for new Spirepilot releases on startup.
+    /// Automatically check for new Spire Visor releases on startup.
     pub app_auto_update: bool,
     /// Enable manual AI natural-language explanations (never called automatically).
     pub ai_enabled: bool,
@@ -572,7 +572,7 @@ fn optional_named_key(dir: &Path, name: &str) -> Result<Option<String>, String> 
     if !safe_id(name) {
         return Err("Invalid credential reference".into());
     }
-    for sub in ["spirepilot-keys", "spiresmith-keys"] {
+    for sub in ["spire-visor-keys", "spirepilot-keys", "spiresmith-keys"] {
         match fs::read_to_string(dir.join(sub).join(format!("{name}.txt"))) {
             Ok(s) => {
                 if let Some(key) = s
@@ -598,11 +598,11 @@ fn write_named_key(dir: &Path, name: &str, key: &str) -> Result<(), String> {
     if !safe_id(name) {
         return Err("Invalid credential reference".into());
     }
-    let folder = dir.join("spirepilot-keys");
+    let folder = dir.join("spire-visor-keys");
     let path = folder.join(format!("{name}.txt"));
     let key = key.trim();
     if key.is_empty() {
-        for sub in ["spirepilot-keys", "spiresmith-keys"] {
+        for sub in ["spire-visor-keys", "spirepilot-keys", "spiresmith-keys"] {
             let p = dir.join(sub).join(format!("{name}.txt"));
             match fs::remove_file(p) {
                 Ok(()) => {}

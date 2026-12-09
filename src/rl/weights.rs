@@ -12,11 +12,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use sts2_e2e::net::E2eNet;
 
-/// Upstream manifest URL (`tfriedel/spire-mentor`). Overridable via `SPIREPILOT_WEIGHTS_MANIFEST_URL`.
+/// Upstream manifest URL (`tfriedel/spire-mentor`). Overridable via `SPIRE_VISOR_WEIGHTS_MANIFEST_URL`.
 pub const DEFAULT_MANIFEST_URL: &str =
     "https://raw.githubusercontent.com/tfriedel/spire-mentor/main/weights/weights.json";
 
-/// Release download base URL (`<base>/<tag>/<name>`). Overridable via `SPIREPILOT_WEIGHTS_BASE_URL`.
+/// Release download base URL (`<base>/<tag>/<name>`). Overridable via `SPIRE_VISOR_WEIGHTS_BASE_URL`.
 pub const DEFAULT_RELEASE_BASE: &str =
     "https://github.com/tfriedel/spire-mentor/releases/download";
 
@@ -59,7 +59,7 @@ const EMBEDDED_MANIFEST: &str = r#"{
   ]
 }"#;
 
-/// Active net IDs Spirepilot downloads and serves by default.
+/// Active net IDs Spire Visor downloads and serves by default.
 pub const REQUIRED_NETS: [&str; 2] = ["allchar", "fool-v0114"];
 /// Optional fallback net for older v0.113.0 The Fool games.
 pub const OPTIONAL_FOOL_V0113: &str = "fool";
@@ -332,8 +332,12 @@ pub fn sync_weights(
     let dir = models_dir(data_dir);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
 
-    let env_manifest = std::env::var("SPIREPILOT_WEIGHTS_MANIFEST_URL").ok();
-    let env_base = std::env::var("SPIREPILOT_WEIGHTS_BASE_URL").ok();
+    let env_manifest = std::env::var("SPIRE_VISOR_WEIGHTS_MANIFEST_URL")
+        .or_else(|_| std::env::var("SPIREPILOT_WEIGHTS_MANIFEST_URL"))
+        .ok();
+    let env_base = std::env::var("SPIRE_VISOR_WEIGHTS_BASE_URL")
+        .or_else(|_| std::env::var("SPIREPILOT_WEIGHTS_BASE_URL"))
+        .ok();
     let manifest_url = manifest_url
         .or(env_manifest.as_deref())
         .unwrap_or(DEFAULT_MANIFEST_URL);
@@ -345,7 +349,7 @@ pub fn sync_weights(
     let http = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(180))
-        .user_agent("Spirepilot/2.0")
+        .user_agent("SpireVisor/3.0")
         .build()
         .map_err(|e| e.to_string())?;
 

@@ -3677,8 +3677,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "spirepilot"
-version = "2.1.0"
+name = "spire-visor"
+version = "3.0.0"
 dependencies = [
  "bcdec_rs",
  "eframe",

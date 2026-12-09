@@ -1,4 +1,4 @@
-# Spirepilot 에이전트 지침
+# Spire Visor 에이전트 지침
 
 ## 필수: 변경 시 버전 올리기 (마이너 / 패치 구분)
 
@@ -10,36 +10,36 @@
   - **마이너 증가 (`X.(Y+1).0`)**: 새 기능 추가, UI/UX 개편, AI/RL 엔진 추가·교체, 브리지/프로토콜 확장 등 사용자 체감 기능이나 구조가 확장되는 변경 (`feat` 성격). 마이너를 올릴 때 패치는 `0`으로 초기화합니다.
   - **패치 증가 (`X.Y.(Z+1)`)**: 버그 수정, 안정화, 성능·지연 개선, 리팩터링, 문구·스타일 미세 조정, 빌드·CI·문서·지침 수정 등 기존 기능 범위 내 변경 (`fix`, `perf`, `refactor`, `chore`, `docs` 성격).
   - **메이저 증가 (`(X+1).0.0`)**: 사용자가 명시적으로 요청하거나 대규모 호환성 변경이 있을 때만 올립니다.
-- `Cargo.toml` 수정 후에는 `cargo check` 등으로 `Cargo.lock`의 `spirepilot` 버전을 동기화해 `cargo build --release --locked`가 실패하지 않도록 합니다.
+- `Cargo.toml` 수정 후에는 `cargo check` 등으로 `Cargo.lock`의 `spire-visor` 버전을 동기화해 `cargo build --release --locked`가 실패하지 않도록 합니다.
 - 완료 보고에는 **변경 전 버전 → 변경 후 버전**과 마이너/패치 선택 이유를 반드시 명시합니다.
 
 ## 작업 완료 전 필수: 앱 재빌드
 
 코드나 리소스를 바꾼 작업은 끝났다고 보고하기 전에 반드시 앱을 새로 빌드합니다. 빌드가 실패하면 완료로 보고하지 않습니다.
 
-1. `mods/SpirepilotBridge/src/`를 바꿨다면 먼저 모드 DLL을 다시 만듭니다. 앱이 `dist/SpirepilotBridge.dll`을 내장해 게임에 설치하므로 이 단계를 건너뛰면 게임에는 예전 모드가 남습니다.
+1. `mods/SpireVisorBridge/src/`를 바꿨다면 먼저 모드 DLL을 다시 만듭니다. 앱이 `dist/SpireVisorBridge.dll`을 내장해 게임에 설치하므로 이 단계를 건너뛰면 게임에는 예전 모드가 남습니다.
 
    ```sh
-   python3 mods/SpirepilotBridge/build.py "$HOME/Library/Application Support/Steam/steamapps/common/Slay the Spire 2"
+   python3 mods/SpireVisorBridge/build.py "$HOME/Library/Application Support/Steam/steamapps/common/Slay the Spire 2"
    ```
 
-2. 앱을 릴리스로 빌드하고 패키징합니다. `out/Spirepilot-macOS-arm64.zip` (Windows에서는 `out/Spirepilot-Windows-x64-Setup.exe`)이 갱신됩니다.
+2. 앱을 릴리스로 빌드하고 패키징합니다. `out/SpireVisor-macOS-arm64.zip` (Windows에서는 `out/SpireVisor-Windows-x64-Setup.exe`)이 갱신됩니다.
 
    ```sh
    python3 scripts/package-native.py
    ```
 
-3. macOS 실행용 `out/Spirepilot.app`을 새 패키지로 교체합니다.
+3. macOS 실행용 `out/Spire Visor.app`을 새 패키지로 교체합니다.
 
    ```sh
-   rm -rf out/Spirepilot.app && ditto -x -k out/Spirepilot-macOS-arm64.zip out
+   rm -rf "out/Spire Visor.app" && ditto -x -k out/SpireVisor-macOS-arm64.zip out
    ```
 
 4. 새 앱으로 게임에 모드를 설치하고, 설치된 DLL이 빌드 결과와 같은지 확인합니다. 게임은 재시작해야 새 모드를 불러옵니다.
 
    ```sh
-   out/Spirepilot.app/Contents/MacOS/Spirepilot --install-bridge
-   cmp mods/SpirepilotBridge/dist/SpirepilotBridge.dll "$HOME/Library/Application Support/Steam/steamapps/common/Slay the Spire 2/SlayTheSpire2.app/Contents/MacOS/mods/SpirepilotBridge/SpirepilotBridge.dll"
+   "out/Spire Visor.app/Contents/MacOS/Spire Visor" --install-bridge
+   cmp mods/SpireVisorBridge/dist/SpireVisorBridge.dll "$HOME/Library/Application Support/Steam/steamapps/common/Slay the Spire 2/SlayTheSpire2.app/Contents/MacOS/mods/SpireVisorBridge/SpireVisorBridge.dll"
    ```
 
 완료 보고에는 실행한 명령과 결과(성공 여부, 실패 시 출력)를 포함합니다.

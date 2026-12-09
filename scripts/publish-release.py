@@ -10,16 +10,16 @@ import tempfile
 import tomllib
 
 ASSETS = (
-    ("windows-x64", "Spirepilot-Windows-x64-Setup.exe"),
-    ("macos-arm64", "Spirepilot-macOS-arm64.zip"),
+    ("windows-x64", "SpireVisor-Windows-x64-Setup.exe"),
+    ("macos-arm64", "SpireVisor-macOS-arm64.zip"),
 )
 VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 TAG_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
-NOTES = """Windows에서는 설치용 EXE를 실행하세요. Apple Silicon Mac에서는 ZIP을 풀고 Spirepilot.app을 여세요.
+NOTES = """Windows에서는 설치용 EXE를 실행하세요. Apple Silicon Mac에서는 ZIP을 풀고 Spire Visor.app을 여세요.
 
 두 앱 모두 게임 브리지를 내장합니다. 게임을 종료하고 앱의 **설정 → Steam 게임에 브리지 설치 / 갱신**을 선택한 뒤 게임을 다시 시작하세요.
 
-이미 Spirepilot을 사용 중이라면 앱 내 자동 업데이트로 새 버전을 바로 설치할 수 있습니다."""
+이미 Spire Visor를 사용 중이라면 앱 내 자동 업데이트로 새 버전을 바로 설치할 수 있습니다."""
 
 
 def api(path, *args):
@@ -187,7 +187,7 @@ def main() -> None:
                 [
                     "gh", "release", "edit", tag,
                     "--repo", repo,
-                    "--title", f"Spirepilot {tag}",
+                    "--title", f"Spire Visor {tag}",
                     "--notes-file", str(notes_path),
                     "--draft=false",
                     "--latest",
@@ -199,7 +199,7 @@ def main() -> None:
                 "gh", "release", "create", tag, *paths,
                 "--repo", repo,
                 "--target", sha,
-                "--title", f"Spirepilot {tag}",
+                "--title", f"Spire Visor {tag}",
                 "--notes-file", str(notes_path),
                 "--latest",
             ]

@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("Spirepilot: {error}");
+        eprintln!("Spire Visor: {error}");
         std::process::exit(1);
     }
 }
@@ -33,7 +33,7 @@ fn run() -> Result<(), String> {
                 platform::bridge::read_snapshot(&path)?;
                 replay_file = Some(path);
             }
-            _ => return Err("Usage: spirepilot [--install-bridge | --diagnose | --replay SNAPSHOT.json]".into()),
+            _ => return Err("Usage: spire-visor [--install-bridge | --diagnose | --replay SNAPSHOT.json]".into()),
         }
     }
     desktop::run(replay_file).map_err(|e| e.to_string())

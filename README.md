@@ -4,12 +4,12 @@
   <b>English</b> · <a href="docs/README.ko.md">한국어</a>
 </p>
 
-![Spirepilot — Real-Time Run Coach & In-Game Overlay for Slay the Spire 2](docs/images/banner.webp)
+![Spire Visor — Real-Time Run Coach & In-Game Overlay for Slay the Spire 2](docs/images/banner.webp)
 
 <br>
 
-[![Latest Release](https://img.shields.io/github/v/release/alphaorderly/Spirepilot?style=flat-square&color=E5B769&labelColor=0D2729&label=Release)](https://github.com/alphaorderly/Spirepilot/releases/latest)
-[![Build](https://img.shields.io/github/actions/workflow/status/alphaorderly/Spirepilot/build.yml?branch=main&style=flat-square&labelColor=0D2729&label=Build)](https://github.com/alphaorderly/Spirepilot/actions/workflows/build.yml)
+[![Latest Release](https://img.shields.io/github/v/release/spire-visor/spire-visor?style=flat-square&color=E5B769&labelColor=0D2729&label=Release)](https://github.com/spire-visor/spire-visor/releases/latest)
+[![Build](https://img.shields.io/github/actions/workflow/status/spire-visor/spire-visor/build.yml?branch=main&style=flat-square&labelColor=0D2729&label=Build)](https://github.com/spire-visor/spire-visor/actions/workflows/build.yml)
 ![Platforms](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20macOS%20arm64-95D5B2?style=flat-square&labelColor=0D2729)
 ![Stack](https://img.shields.io/badge/Built%20with-Rust%20%2B%20Spire%20Mentor%20RL%20%7C%20C%23%20Bridge-7FB7BE?style=flat-square&labelColor=0D2729)
 
@@ -19,7 +19,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/alphaorderly/Spirepilot/releases/latest"><b>Download Latest Release</b></a> ·
+  <a href="https://github.com/spire-visor/spire-visor/releases/latest"><b>Download Latest Release</b></a> ·
   <a href="#preview">Preview</a> ·
   <a href="#features">Features</a> ·
   <a href="#inference-resource-benchmarks">Benchmarks</a> ·
@@ -47,7 +47,7 @@ As soon as your turn or decision screen opens, the embedded **Spire Mentor RL** 
 <table>
   <tr>
     <th width="50%">Card Reward RL &amp; Codex Stats → Map Routing</th>
-    <th width="50%">Spirepilot Desktop App (Live View · Settings)</th>
+    <th width="50%">Spire Visor Desktop App (Live View · Settings)</th>
   </tr>
   <tr>
     <td align="center">
@@ -55,7 +55,7 @@ As soon as your turn or decision screen opens, the embedded **Spire Mentor RL** 
       <sub>Non-combat screens instantly show local RL picks (<code>RL %</code>) alongside auxiliary Spire Codex stats, while the map highlights recommended paths.</sub>
     </td>
     <td align="center">
-      <img src="docs/images/demo-desktop-app.webp" alt="Spirepilot desktop app combat plan, card reward, map graph, and settings tour" width="100%">
+      <img src="docs/images/demo-desktop-app.webp" alt="Spire Visor desktop app combat plan, card reward, map graph, and settings tour" width="100%">
       <sub>Loads card art and relic icons straight from your local game files for live RL recommendations, manual AI explanations, interactive map routing, and weight update management.</sub>
     </td>
   </tr>
@@ -90,7 +90,7 @@ As soon as your turn or decision screen opens, the embedded **Spire Mentor RL** 
 
 ## Features
 
-| Area | What Spirepilot Does |
+| Area | What Spire Visor Does |
 | --- | --- |
 | **Embedded Local RL Engine (`Spire Mentor`)** | Runs pure-Rust neural network inference (**Instinct**) and optional honest **PIMC MCTS** (`Fast` / `Balanced` / `Deep`) directly in-process with **zero Python/ONNX runtime and zero API cost**. Respects strict no-peek fairness (no RNG seed or draw-pile order peeking). |
 | **Manual-Only AI Explanations** | LLMs are **never called automatically**. Press **AI Explain** (or `Alt/Option + Shift + R`) on any combat or non-combat screen to get a natural-language breakdown of *why* the RL engine picked its line (without overriding the RL choice). On RL-unsupported screens (e.g. co-op multiplayer), the same manual button falls back to direct LLM advice. |
@@ -127,21 +127,21 @@ Measured on **Apple M5 Pro** (18-core CPU, 24 GB RAM, macOS arm64, `cargo test -
 
 | Platform | Package |
 | --- | --- |
-| **Windows x64** | `Spirepilot-Windows-x64-Setup.exe` |
-| **Apple Silicon Mac** | `Spirepilot.app` inside `Spirepilot-macOS-arm64.zip` |
+| **Windows x64** | `SpireVisor-Windows-x64-Setup.exe` |
+| **Apple Silicon Mac** | `Spire Visor.app` inside `SpireVisor-macOS-arm64.zip` |
 
 > [!NOTE]
 > The read-only bridge DLL and manifest are embedded inside both Windows and macOS executables.  
-> Pretrained RL weights are either bundled or automatically downloaded into `~/.spirepilot/models/` on first launch.
+> Pretrained RL weights are either bundled or automatically downloaded into `~/.spire-visor/models/` on first launch.
 
 ### 2. Install the Bridge Mod
 
-1. **Close Slay the Spire 2** and launch Spirepilot.
+1. **Close Slay the Spire 2** and launch Spire Visor.
 2. Open **Settings → Install / Update Bridge in Steam Game**.
 3. Restart the game and accept the in-game mod prompt. Connection status appears live in the **Live** tab.
 
 > [!TIP]
-> To specify a custom Steam installation folder, set the `SPIREPILOT_GAME_DIR` environment variable to your Slay the Spire 2 directory.
+> To specify a custom Steam installation folder, set the `SPIRE_VISOR_GAME_DIR` environment variable to your Slay the Spire 2 directory.
 
 ### 3. Configure Optional Manual AI Explanations
 
@@ -169,7 +169,7 @@ While the Slay the Spire 2 window is focused, hold `Alt + Shift` on Windows or `
 
 ```mermaid
 flowchart LR
-    Game["Slay the Spire 2 (Read-Only C# SpirepilotBridge)"] <-->|"Low-Latency TCP NDJSON IPC (File Fallback)"| App["Spirepilot Desktop App (Rust + egui)"]
+    Game["Slay the Spire 2 (Read-Only C# SpireVisorBridge)"] <-->|"Low-Latency TCP NDJSON IPC (File Fallback)"| App["Spire Visor Desktop App (Rust + egui)"]
     App <-->|"~4–13 ms Local Inference (0% GPU)"| RL["Embedded Spire Mentor RL (sts2-advisor + sts2-e2e)"]
     App -.->|"Auto Weight Sync (SHA-256 Verified)"| Weights["spire-mentor Releases (.e2ew)"]
     App -->|"Auxiliary Stats & Tiers"| Codex["Spire Codex API"]
@@ -201,9 +201,9 @@ cargo run --release --locked
 
 | Area | Location |
 | --- | --- |
-| Game internal types, screen readers & IL inspection | `mods/SpirepilotBridge/src/Readers/` |
-| Bridge entrypoint, TCP/file IPC channel & scene index | `mods/SpirepilotBridge/src/Core/` |
-| In-game HUD views, combat dock, deck modal & widgets | `mods/SpirepilotBridge/src/{Views,Combat,Modal,Widgets,Theme}/` |
+| Game internal types, screen readers & IL inspection | `mods/SpireVisorBridge/src/Readers/` |
+| Bridge entrypoint, TCP/file IPC channel & scene index | `mods/SpireVisorBridge/src/Core/` |
+| In-game HUD views, combat dock, deck modal & widgets | `mods/SpireVisorBridge/src/{Views,Combat,Modal,Widgets,Theme}/` |
 | Embedded Spire Mentor RL engine, adapter & weight updater | `src/rl/` (`mod.rs`, `adapter.rs`, `weights.rs`, `types.rs`) |
 | Game installation detection, PCK resources & TCP/file IPC | `src/platform/` (`game.rs`, `art.rs`, `bridge.rs`) |
 | Bridge ↔ HUD wire protocol & presentation formatting | `src/protocol/` (`hud.rs`, `hud_presentation.rs`, `format.rs`) |

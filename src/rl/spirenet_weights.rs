@@ -1,7 +1,7 @@
 //! SpireNet `.pt` checkpoint discovery, shared SpireAdvisor model reuse, and SHA-256 verified downloads.
 //!
 //! Search order (read-only sharing avoids duplicate ~500 MB downloads when SpireAdvisor is installed):
-//! 1. `<data_dir>/models/spirenet/` (Spirepilot-managed checkpoints)
+//! 1. `<data_dir>/models/spirenet/` (Spire Visor-managed checkpoints)
 //! 2. Shared SpireAdvisor models directory (`%LOCALAPPDATA%/SpireAdvisor/models` on Windows,
 //!    `~/Library/Application Support/SpireAdvisor/models` on macOS, `~/.local/share/SpireAdvisor/models` on Linux)
 
@@ -113,7 +113,9 @@ pub fn models_dir(data_dir: &Path) -> PathBuf {
 
 /// Locate an existing SpireAdvisor models folder if present on this machine (for read-only reuse).
 pub fn discover_spireadvisor_models_dir() -> Option<PathBuf> {
-    if let Some(custom) = std::env::var_os("SPIREPILOT_SPIREADVISOR_MODELS_DIR") {
+    if let Some(custom) = std::env::var_os("SPIRE_VISOR_SPIREADVISOR_MODELS_DIR")
+        .or_else(|| std::env::var_os("SPIREPILOT_SPIREADVISOR_MODELS_DIR"))
+    {
         let p = PathBuf::from(custom);
         if p.is_dir() {
             return Some(p);
@@ -206,7 +208,7 @@ fn scan_dir(dir: &Path, source: ModelSource, out: &mut Vec<DiscoveredModel>) {
     }
 }
 
-/// Discover all usable `.pt` checkpoints across Spirepilot's own directory and (optionally) SpireAdvisor's.
+/// Discover all usable `.pt` checkpoints across Spire Visor's own directory and (optionally) SpireAdvisor's.
 pub fn discover_models(data_dir: &Path, share_spireadvisor: bool) -> Vec<DiscoveredModel> {
     let mut out = Vec::new();
     scan_dir(&models_dir(data_dir), ModelSource::Owned, &mut out);
@@ -278,7 +280,8 @@ pub fn download_character_model(
         let _ = fs::remove_file(&dest);
     }
 
-    let base = std::env::var("SPIREPILOT_SPIRENET_RELEASE_BASE")
+    let base = std::env::var("SPIRE_VISOR_SPIRENET_RELEASE_BASE")
+        .or_else(|_| std::env::var("SPIREPILOT_SPIRENET_RELEASE_BASE"))
         .unwrap_or_else(|_| DEFAULT_RELEASE_BASE.to_owned());
     let url = format!("{}/{}/{}", base.trim_end_matches('/'), entry.tag, entry.file);
 
@@ -290,7 +293,7 @@ pub fn download_character_model(
     let tmp = dir.join(format!(".{}.part", entry.file));
     let got_sha = rt.block_on(async {
         let client = reqwest::Client::builder()
-            .user_agent("Spirepilot/2.0")
+            .user_agent("SpireVisor/3.0")
             .connect_timeout(Duration::from_secs(20))
             .timeout(Duration::from_secs(600))
             .build()

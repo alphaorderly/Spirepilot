@@ -2,7 +2,7 @@
 //!
 //! Checks `latest.json` from the latest GitHub Release (rate-limit free static redirect)
 //! with automatic fallback to the GitHub Releases REST API, verifies SHA-256 checksums,
-//! and launches a detached OS-native update helper that replaces and restarts Spirepilot.
+//! and launches a detached OS-native update helper that replaces and restarts Spire Visor.
 
 use eframe::egui::{self, ViewportId};
 use serde::{Deserialize, Serialize};
@@ -19,16 +19,17 @@ use std::{
 };
 
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const BUILD_SHA: &str = env!("SPIREPILOT_BUILD_SHA");
-pub const REPO: &str = "alphaorderly/Spirepilot";
+pub const BUILD_SHA: &str = env!("SPIRE_VISOR_BUILD_SHA");
+pub const REPO: &str = "spire-visor/spire-visor";
 pub const DEFAULT_MANIFEST_URL: &str =
-    "https://github.com/alphaorderly/Spirepilot/releases/latest/download/latest.json";
+    "https://github.com/spire-visor/spire-visor/releases/latest/download/latest.json";
 pub const DEFAULT_GITHUB_API_URL: &str =
-    "https://api.github.com/repos/alphaorderly/Spirepilot/releases/latest";
+    "https://api.github.com/repos/spire-visor/spire-visor/releases/latest";
 
-/// Current running app version (overridable via `SPIREPILOT_UPDATE_CURRENT_VERSION` for testing).
+/// Current running app version (overridable via `SPIRE_VISOR_UPDATE_CURRENT_VERSION` for testing).
 pub fn current_version() -> String {
-    std::env::var("SPIREPILOT_UPDATE_CURRENT_VERSION")
+    std::env::var("SPIRE_VISOR_UPDATE_CURRENT_VERSION")
+        .or_else(|_| std::env::var("SPIREPILOT_UPDATE_CURRENT_VERSION"))
         .ok()
         .map(|s| s.trim().trim_start_matches('v').to_owned())
         .filter(|s| !s.is_empty())
@@ -182,11 +183,11 @@ struct GitHubAsset {
 pub fn platform_asset_spec() -> Option<(&'static str, &'static str)> {
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     {
-        Some(("windows-x64", "Spirepilot-Windows-x64-Setup.exe"))
+        Some(("windows-x64", "SpireVisor-Windows-x64-Setup.exe"))
     }
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
-        Some(("macos-arm64", "Spirepilot-macOS-arm64.zip"))
+        Some(("macos-arm64", "SpireVisor-macOS-arm64.zip"))
     }
     #[cfg(not(any(
         all(target_os = "windows", target_arch = "x86_64"),
@@ -301,10 +302,12 @@ fn validate_download_url(url: &str, allow_custom_origin: bool) -> Result<(), Str
 }
 
 fn custom_endpoint_configured() -> bool {
-    std::env::var("SPIREPILOT_UPDATE_MANIFEST_URL")
+    std::env::var("SPIRE_VISOR_UPDATE_MANIFEST_URL")
+        .or_else(|_| std::env::var("SPIREPILOT_UPDATE_MANIFEST_URL"))
         .ok()
         .is_some_and(|s| !s.trim().is_empty())
-        || std::env::var("SPIREPILOT_UPDATE_API_URL")
+        || std::env::var("SPIRE_VISOR_UPDATE_API_URL")
+            .or_else(|_| std::env::var("SPIREPILOT_UPDATE_API_URL"))
             .ok()
             .is_some_and(|s| !s.trim().is_empty())
 }
@@ -313,17 +316,19 @@ fn build_http_client(timeout: Duration) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(timeout)
-        .user_agent(format!("Spirepilot/{}", current_version()))
+        .user_agent(format!("SpireVisor/{}", current_version()))
         .build()
         .map_err(|e| e.to_string())
 }
 
 /// Check the latest GitHub Release against `current_version()`.
 pub fn check_for_update() -> Result<CheckOutcome, String> {
-    let manifest_url = std::env::var("SPIREPILOT_UPDATE_MANIFEST_URL")
+    let manifest_url = std::env::var("SPIRE_VISOR_UPDATE_MANIFEST_URL")
+        .or_else(|_| std::env::var("SPIREPILOT_UPDATE_MANIFEST_URL"))
         .ok()
         .filter(|s| !s.trim().is_empty());
-    let api_url = std::env::var("SPIREPILOT_UPDATE_API_URL")
+    let api_url = std::env::var("SPIRE_VISOR_UPDATE_API_URL")
+        .or_else(|_| std::env::var("SPIREPILOT_UPDATE_API_URL"))
         .ok()
         .filter(|s| !s.trim().is_empty());
     check_for_update_with_urls(
@@ -649,13 +654,13 @@ try {{\r\n\
     $proc = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru\r\n\
     if ($proc.ExitCode -eq 0) {{\r\n\
         $targetExe = $null\r\n\
-        $regDir = (Get-ItemProperty -Path 'HKCU:\\Software\\Spirepilot' -Name 'InstallDir' -ErrorAction SilentlyContinue).InstallDir\r\n\
+        $regDir = (Get-ItemProperty -Path 'HKCU:\\Software\\Spire Visor' -Name 'InstallDir' -ErrorAction SilentlyContinue).InstallDir\r\n\
         if ($regDir) {{\r\n\
-            $candidate = Join-Path $regDir 'Spirepilot.exe'\r\n\
+            $candidate = Join-Path $regDir 'SpireVisor.exe'\r\n\
             if (Test-Path -LiteralPath $candidate) {{ $targetExe = $candidate }}\r\n\
         }}\r\n\
         if (-not $targetExe -and $env:LOCALAPPDATA) {{\r\n\
-            $candidate = Join-Path $env:LOCALAPPDATA 'Programs\\Spirepilot\\Spirepilot.exe'\r\n\
+            $candidate = Join-Path $env:LOCALAPPDATA 'Programs\\Spire Visor\\SpireVisor.exe'\r\n\
             if (Test-Path -LiteralPath $candidate) {{ $targetExe = $candidate }}\r\n\
         }}\r\n\
         if (-not $targetExe -and $fallbackExe -and (Test-Path -LiteralPath $fallbackExe)) {{\r\n\
@@ -673,7 +678,7 @@ try {{\r\n\
         fallback = ps_single_quote(&fallback_exe),
     );
 
-    let script_path = std::env::temp_dir().join(format!("spirepilot-update-{pid}.ps1"));
+    let script_path = std::env::temp_dir().join(format!("spire-visor-update-{pid}.ps1"));
     fs::write(&script_path, script.as_bytes()).map_err(|e| e.to_string())?;
 
     Command::new("powershell.exe")
@@ -731,7 +736,7 @@ fn launch_macos_updater(zip_path: &Path) -> Result<InstallAction, String> {
     };
 
     // Probe write permission in the bundle's parent directory before starting swap.
-    let probe = parent_dir.join(format!(".spirepilot-update-probe-{}", std::process::id()));
+    let probe = parent_dir.join(format!(".spire-visor-update-probe-{}", std::process::id()));
     if fs::write(&probe, b"").is_err() {
         let _ = Command::new("open").args(["-R"]).arg(zip_path).spawn();
         return Ok(InstallAction::ManualReveal(zip_path.to_path_buf()));
@@ -756,14 +761,14 @@ fn launch_macos_updater(zip_path: &Path) -> Result<InstallAction, String> {
         return Err("Failed to extract macOS update archive".into());
     }
 
-    let staged_app = stage_dir.join("Spirepilot.app");
-    if !staged_app.join("Contents/MacOS/Spirepilot").is_file() {
+    let staged_app = stage_dir.join("Spire Visor.app");
+    if !staged_app.join("Contents/MacOS/Spire Visor").is_file() {
         let _ = fs::remove_dir_all(&stage_dir);
-        return Err("Extracted archive does not contain Spirepilot.app".into());
+        return Err("Extracted archive does not contain Spire Visor.app".into());
     }
 
     let pid = std::process::id();
-    let backup_app = parent_dir.join(format!(".Spirepilot.app.prev.{pid}"));
+    let backup_app = parent_dir.join(format!(".Spire Visor.app.prev.{pid}"));
     let script = format!(
         "#!/bin/sh\n\
 OLD_PID={pid}\n\
@@ -796,7 +801,7 @@ rm -f \"$0\"\n",
         stage_dir = sh_single_quote(&stage_dir.to_string_lossy()),
     );
 
-    let script_path = std::env::temp_dir().join(format!("spirepilot-update-{pid}.sh"));
+    let script_path = std::env::temp_dir().join(format!("spire-visor-update-{pid}.sh"));
     fs::write(&script_path, script.as_bytes()).map_err(|e| e.to_string())?;
 
     Command::new("/bin/sh")
@@ -1073,18 +1078,18 @@ mod tests {
             "tag": "v2.0.3",
             "sha": "abcdef1234567890",
             "published_at": "2026-12-07T14:00:00Z",
-            "release_url": "https://github.com/alphaorderly/Spirepilot/releases/tag/v2.0.3",
+            "release_url": "https://github.com/spire-visor/spire-visor/releases/tag/v3.0.3",
             "notes": "- Fix bug\n- Add feature",
             "assets": {
                 "windows-x64": {
-                    "name": "Spirepilot-Windows-x64-Setup.exe",
-                    "url": "https://github.com/alphaorderly/Spirepilot/releases/download/v2.0.3/Spirepilot-Windows-x64-Setup.exe",
+                    "name": "SpireVisor-Windows-x64-Setup.exe",
+                    "url": "https://github.com/spire-visor/spire-visor/releases/download/v3.0.3/SpireVisor-Windows-x64-Setup.exe",
                     "sha256": "deadbeef",
                     "size": 12345
                 },
                 "macos-arm64": {
-                    "name": "Spirepilot-macOS-arm64.zip",
-                    "url": "https://github.com/alphaorderly/Spirepilot/releases/download/v2.0.3/Spirepilot-macOS-arm64.zip",
+                    "name": "SpireVisor-macOS-arm64.zip",
+                    "url": "https://github.com/spire-visor/spire-visor/releases/download/v3.0.3/SpireVisor-macOS-arm64.zip",
                     "sha256": "cafebabe",
                     "size": 67890
                 }
@@ -1093,7 +1098,7 @@ mod tests {
         let manifest: ReleaseManifest = serde_json::from_str(json).unwrap();
         let win = parse_manifest_for_platform(
             manifest.clone(),
-            Some(("windows-x64", "Spirepilot-Windows-x64-Setup.exe")),
+            Some(("windows-x64", "SpireVisor-Windows-x64-Setup.exe")),
         )
         .unwrap();
         assert_eq!(win.version, "2.0.3");
@@ -1102,7 +1107,7 @@ mod tests {
 
         let mac = parse_manifest_for_platform(
             manifest,
-            Some(("macos-arm64", "Spirepilot-macOS-arm64.zip")),
+            Some(("macos-arm64", "SpireVisor-macOS-arm64.zip")),
         )
         .unwrap();
         assert_eq!(mac.asset.as_ref().unwrap().sha256, "cafebabe");
@@ -1114,14 +1119,14 @@ mod tests {
             "tag_name": "v2.0.5",
             "target_commitish": "main",
             "published_at": "2026-12-07T15:00:00Z",
-            "html_url": "https://github.com/alphaorderly/Spirepilot/releases/tag/v2.0.5",
+            "html_url": "https://github.com/spire-visor/spire-visor/releases/tag/v2.0.5",
             "body": "Release notes",
             "draft": false,
             "prerelease": false,
             "assets": [
                 {
-                    "name": "Spirepilot-Windows-x64-Setup.exe",
-                    "browser_download_url": "https://github.com/alphaorderly/Spirepilot/releases/download/v2.0.5/Spirepilot-Windows-x64-Setup.exe",
+                    "name": "SpireVisor-Windows-x64-Setup.exe",
+                    "browser_download_url": "https://github.com/spire-visor/spire-visor/releases/download/v2.0.5/SpireVisor-Windows-x64-Setup.exe",
                     "size": 4096,
                     "digest": "sha256:0123456789abcdef"
                 }
@@ -1130,7 +1135,7 @@ mod tests {
         let rel: GitHubRelease = serde_json::from_str(json).unwrap();
         let info = parse_github_release_for_platform(
             rel,
-            Some(("windows-x64", "Spirepilot-Windows-x64-Setup.exe")),
+            Some(("windows-x64", "SpireVisor-Windows-x64-Setup.exe")),
         )
         .unwrap();
         assert_eq!(info.version, "2.0.5");
@@ -1140,19 +1145,19 @@ mod tests {
     #[test]
     fn download_url_policy_enforces_official_repo_by_default() {
         assert!(validate_download_url(
-            "https://github.com/alphaorderly/Spirepilot/releases/download/v2.0.1/Spirepilot-Windows-x64-Setup.exe",
+            "https://github.com/spire-visor/spire-visor/releases/download/v3.0.1/SpireVisor-Windows-x64-Setup.exe",
             false
         )
         .is_ok());
         assert!(validate_download_url("https://evil.example.com/Setup.exe", false).is_err());
-        assert!(validate_download_url("http://github.com/alphaorderly/Spirepilot/Setup.exe", false)
+        assert!(validate_download_url("http://github.com/spire-visor/spire-visor/Setup.exe", false)
             .is_err());
         assert!(validate_download_url("http://127.0.0.1:8080/Setup.exe", true).is_ok());
     }
 
     #[test]
     fn check_and_download_verifies_sha256_and_rejects_tampered_payload() {
-        let payload = b"MZfake-spirepilot-installer-bytes".to_vec();
+        let payload = b"MZfake-spire-visor-installer-bytes".to_vec();
         let good_sha = format!("{:x}", Sha256::digest(&payload));
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1172,7 +1177,7 @@ mod tests {
                 let (status, content_type, body): (&str, &str, Vec<u8>) = match path {
                     "/latest.json" => {
                         let body = format!(
-                            r#"{{"schema":1,"version":"2.0.9","tag":"v2.0.9","notes":"Test release","assets":{{"windows-x64":{{"name":"Spirepilot-Windows-x64-Setup.exe","url":"http://{addr}/setup.exe","sha256":"{good_sha_srv}","size":{}}}}}}}"#,
+                            r#"{{"schema":1,"version":"2.0.9","tag":"v2.0.9","notes":"Test release","assets":{{"windows-x64":{{"name":"SpireVisor-Windows-x64-Setup.exe","url":"http://{addr}/setup.exe","sha256":"{good_sha_srv}","size":{}}}}}}}"#,
                             payload_srv.len()
                         );
                         ("200 OK", "application/json", body.into_bytes())
@@ -1194,7 +1199,7 @@ mod tests {
             &format!("http://{addr}/latest.json"),
             &format!("http://{addr}/api"),
             "2.0.0",
-            Some(("windows-x64", "Spirepilot-Windows-x64-Setup.exe")),
+            Some(("windows-x64", "SpireVisor-Windows-x64-Setup.exe")),
         )
         .unwrap();
 
@@ -1243,7 +1248,7 @@ mod tests {
                     "/api" => (
                         "200 OK",
                         "application/json",
-                        r#"{"tag_name":"v2.1.0","body":"Fallback notes","draft":false,"prerelease":false,"assets":[{"name":"Spirepilot-Windows-x64-Setup.exe","browser_download_url":"https://github.com/alphaorderly/Spirepilot/releases/download/v2.1.0/Spirepilot-Windows-x64-Setup.exe","size":100,"digest":"sha256:abcd"}]}"#,
+                        r#"{"tag_name":"v2.1.0","body":"Fallback notes","draft":false,"prerelease":false,"assets":[{"name":"SpireVisor-Windows-x64-Setup.exe","browser_download_url":"https://github.com/spire-visor/spire-visor/releases/download/v2.1.0/SpireVisor-Windows-x64-Setup.exe","size":100,"digest":"sha256:abcd"}]}"#,
                     ),
                     _ => ("404 Not Found", "text/plain", "missing"),
                 };
@@ -1260,7 +1265,7 @@ mod tests {
             &format!("http://{addr}/latest.json"),
             &format!("http://{addr}/api"),
             "2.0.0",
-            Some(("windows-x64", "Spirepilot-Windows-x64-Setup.exe")),
+            Some(("windows-x64", "SpireVisor-Windows-x64-Setup.exe")),
         )
         .unwrap();
 

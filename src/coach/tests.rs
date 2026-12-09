@@ -233,7 +233,7 @@ fn legacy_import_migrates_native_spiresmith_settings_and_keys() {
         settings::optional_codex_key(dir.path()).unwrap().as_deref(),
         Some("sk-codex-old-key")
     );
-    assert!(dir.path().join("spirepilot-keys/spire-codex.txt").is_file());
+    assert!(dir.path().join("spire-visor-keys/spire-codex.txt").is_file());
 }
 
 #[test]

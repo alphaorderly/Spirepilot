@@ -164,7 +164,7 @@ pub(crate) fn generate(
             json!({"model":p.model,"max_tokens":p.max_tokens,"response_format":{"type":"json_object"},"messages":[{"role":"system","content":format!("{system}\nReturn JSON matching {schema}")},{"role":"user","content":user}]})
         }
         _ => {
-            json!({"model":p.model,"instructions":system,"input":user,"max_output_tokens":p.max_tokens,"store":false,"text":{"format":{"type":"json_schema","name":"spirepilot_guide","strict":true,"schema":schema}}})
+            json!({"model":p.model,"instructions":system,"input":user,"max_output_tokens":p.max_tokens,"store":false,"text":{"format":{"type":"json_schema","name":"spire_visor_guide","strict":true,"schema":schema}}})
         }
     };
     if !p.effort.is_empty() {

@@ -49,14 +49,16 @@ pub struct BridgeFeed {
 }
 
 pub fn live_snapshot_path() -> PathBuf {
-    std::env::var_os("SPIREPILOT_BRIDGE_FILE")
+    std::env::var_os("SPIRE_VISOR_BRIDGE_FILE")
+        .or_else(|| std::env::var_os("SPIREPILOT_BRIDGE_FILE"))
         .or_else(|| std::env::var_os("SPIRESMITH_BRIDGE_FILE"))
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            std::env::var_os("SPIREPILOT_BRIDGE_DIR")
+            std::env::var_os("SPIRE_VISOR_BRIDGE_DIR")
+                .or_else(|| std::env::var_os("SPIREPILOT_BRIDGE_DIR"))
                 .or_else(|| std::env::var_os("SPIRESMITH_BRIDGE_DIR"))
                 .map(PathBuf::from)
-                .unwrap_or_else(|| super::game::home_dir().join(".spirepilot"))
+                .unwrap_or_else(|| super::game::home_dir().join(".spire-visor"))
                 .join("bridge-v1.json")
         })
 }
@@ -64,7 +66,8 @@ pub fn live_snapshot_path() -> PathBuf {
 impl BridgeFeed {
     pub fn open(replay_file: Option<PathBuf>) -> Self {
         let replay = replay_file.or_else(|| {
-            std::env::var_os("SPIREPILOT_REPLAY_FILE")
+            std::env::var_os("SPIRE_VISOR_REPLAY_FILE")
+                .or_else(|| std::env::var_os("SPIREPILOT_REPLAY_FILE"))
                 .or_else(|| std::env::var_os("SPIRESMITH_REPLAY_FILE"))
                 .map(PathBuf::from)
         });
@@ -266,7 +269,7 @@ impl IpcServer {
                                                         }
                                                         Err(err) => {
                                                             eprintln!(
-                                                                "[spirepilot] failed to parse spirenet_obs IPC packet: {err}"
+                                                                "[spire-visor] failed to parse spirenet_obs IPC packet: {err}"
                                                             );
                                                         }
                                                     }
@@ -274,7 +277,7 @@ impl IpcServer {
                                             }
                                             Err(err) => {
                                                 eprintln!(
-                                                    "[spirepilot] failed to parse IPC JSON line ({} bytes): {err}",
+                                                    "[spire-visor] failed to parse IPC JSON line ({} bytes): {err}",
                                                     trimmed.len()
                                                 );
                                             }

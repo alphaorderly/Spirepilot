@@ -4,12 +4,12 @@
   <a href="../README.md">English</a> · <b>한국어</b>
 </p>
 
-![Spirepilot — Slay the Spire 2 실시간 런 코치 & 인게임 오버레이](images/banner-ko.webp)
+![Spire Visor — Slay the Spire 2 실시간 런 코치 & 인게임 오버레이](images/banner-ko.webp)
 
 <br>
 
-[![Latest Release](https://img.shields.io/github/v/release/alphaorderly/Spirepilot?style=flat-square&color=E5B769&labelColor=0D2729&label=Release)](https://github.com/alphaorderly/Spirepilot/releases/latest)
-[![Build](https://img.shields.io/github/actions/workflow/status/alphaorderly/Spirepilot/build.yml?branch=main&style=flat-square&labelColor=0D2729&label=Build)](https://github.com/alphaorderly/Spirepilot/actions/workflows/build.yml)
+[![Latest Release](https://img.shields.io/github/v/release/spire-visor/spire-visor?style=flat-square&color=E5B769&labelColor=0D2729&label=Release)](https://github.com/spire-visor/spire-visor/releases/latest)
+[![Build](https://img.shields.io/github/actions/workflow/status/spire-visor/spire-visor/build.yml?branch=main&style=flat-square&labelColor=0D2729&label=Build)](https://github.com/spire-visor/spire-visor/actions/workflows/build.yml)
 ![Platforms](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20macOS%20arm64-95D5B2?style=flat-square&labelColor=0D2729)
 ![Stack](https://img.shields.io/badge/Built%20with-Rust%20%2B%20Spire%20Mentor%20RL%20%7C%20C%23%20Bridge-7FB7BE?style=flat-square&labelColor=0D2729)
 
@@ -20,7 +20,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/alphaorderly/Spirepilot/releases/latest"><b>최신 릴리스 다운로드</b></a> ·
+  <a href="https://github.com/spire-visor/spire-visor/releases/latest"><b>최신 릴리스 다운로드</b></a> ·
   <a href="#미리보기">미리보기</a> ·
   <a href="#주요-기능">주요 기능</a> ·
   <a href="#추론-자원-벤치마크">자원 벤치마크</a> ·
@@ -48,7 +48,7 @@
 <table>
   <tr>
     <th width="50%">카드 보상 RL · Spire Codex 통계 → 지도 경로</th>
-    <th width="50%">Spirepilot 데스크톱 앱 (실시간 판단 · 설정)</th>
+    <th width="50%">Spire Visor 데스크톱 앱 (실시간 판단 · 설정)</th>
   </tr>
   <tr>
     <td align="center">
@@ -56,7 +56,7 @@
       <sub>비전투 화면이 열리면 로컬 RL 추천(<code>RL %</code>)과 보조 자료인 Spire Codex 통계가 자동 표시되며, 지도에서는 추천 동선을 그려줍니다.</sub>
     </td>
     <td align="center">
-      <img src="images/demo-desktop-app.webp" alt="Spirepilot 데스크톱 앱 전투 플랜, 카드 보상, 지도 그래프, 설정 화면" width="100%">
+      <img src="images/demo-desktop-app.webp" alt="Spire Visor 데스크톱 앱 전투 플랜, 카드 보상, 지도 그래프, 설정 화면" width="100%">
       <sub>실제 게임 파일의 카드 아트·유물 아이콘을 불러와 RL 추천, 수동 AI 설명, 지도 그래프, 가중치 자동 업데이트 상태를 한눈에 볼 수 있습니다.</sub>
     </td>
   </tr>
@@ -128,21 +128,21 @@
 
 | 환경 | 배포 파일 |
 | --- | --- |
-| **Windows x64** | `Spirepilot-Windows-x64-Setup.exe` |
-| **Apple Silicon Mac** | `Spirepilot-macOS-arm64.zip` 안의 `Spirepilot.app` |
+| **Windows x64** | `SpireVisor-Windows-x64-Setup.exe` |
+| **Apple Silicon Mac** | `SpireVisor-macOS-arm64.zip` 안의 `Spire Visor.app` |
 
 > [!NOTE]
 > 읽기 전용 브리지 DLL과 매니페스트는 Windows와 macOS 실행 파일에 내장되어 있습니다.  
-> RL 모델 가중치는 앱 번들에 포함되거나 첫 실행 시 `~/.spirepilot/models/`로 자동 다운로드됩니다.
+> RL 모델 가중치는 앱 번들에 포함되거나 첫 실행 시 `~/.spire-visor/models/`로 자동 다운로드됩니다.
 
 ### 2. 브리지 설치 및 실행
 
-1. **Slay the Spire 2를 종료**한 상태에서 Spirepilot을 실행합니다.
+1. **Slay the Spire 2를 종료**한 상태에서 Spire Visor를 실행합니다.
 2. **설정 → Steam 게임에 브리지 설치 / 갱신**을 누릅니다.
 3. 게임을 다시 실행하고 게임의 모드 사용 안내를 확인합니다. 앱의 **실시간 판단** 화면에서 연결 상태를 확인할 수 있습니다.
 
 > [!TIP]
-> Steam 게임 폴더가 자동 탐지되지 않으면 환경 변수 `SPIREPILOT_GAME_DIR`에 게임 설치 경로를 지정하세요.
+> Steam 게임 폴더가 자동 탐지되지 않으면 환경 변수 `SPIRE_VISOR_GAME_DIR`에 게임 설치 경로를 지정하세요.
 
 ### 3. 수동 AI 설명 프로필 설정 (선택)
 
@@ -170,7 +170,7 @@ RL 선택에 대한 자연어 해설이나 RL 미지원 화면(협동전 등) �
 
 ```mermaid
 flowchart LR
-    Game["Slay the Spire 2 (읽기 전용 C# SpirepilotBridge)"] <-->|"저지연 TCP NDJSON IPC (파일 폴링 폴백)"| App["Spirepilot 데스크톱 앱 (Rust + egui)"]
+    Game["Slay the Spire 2 (읽기 전용 C# SpireVisorBridge)"] <-->|"저지연 TCP NDJSON IPC (파일 폴링 폴백)"| App["Spire Visor 데스크톱 앱 (Rust + egui)"]
     App <-->|"~4–13 ms 로컬 추론 (GPU 0%)"| RL["내장 Spire Mentor RL (sts2-advisor + sts2-e2e)"]
     App -.->|"가중치 자동 동기화 (SHA-256 검증)"| Weights["spire-mentor 릴리스 (.e2ew)"]
     App -->|"보조 통계 · 티어 조회"| Codex["Spire Codex API"]
@@ -202,9 +202,9 @@ cargo run --release --locked
 
 | 수정 대상 | 위치 |
 | --- | --- |
-| 게임 내부 타입과 화면별 수집 · IL 분석 | `mods/SpirepilotBridge/src/Readers/` |
-| 브리지 진입점, TCP/파일 IPC 채널, 씬 인덱스 | `mods/SpirepilotBridge/src/Core/` |
-| 게임 화면별 HUD · 전투 도크 · 덱 모달 · 위젯 | `mods/SpirepilotBridge/src/{Views,Combat,Modal,Widgets,Theme}/` |
+| 게임 내부 타입과 화면별 수집 · IL 분석 | `mods/SpireVisorBridge/src/Readers/` |
+| 브리지 진입점, TCP/파일 IPC 채널, 씬 인덱스 | `mods/SpireVisorBridge/src/Core/` |
+| 게임 화면별 HUD · 전투 도크 · 덱 모달 · 위젯 | `mods/SpireVisorBridge/src/{Views,Combat,Modal,Widgets,Theme}/` |
 | 내장 Spire Mentor RL 엔진, 어댑터, 가중치 자동 업데이터 | `src/rl/` (`mod.rs`, `adapter.rs`, `weights.rs`, `types.rs`) |
 | 게임 설치 탐지, PCK 리소스, TCP/파일 IPC | `src/platform/` (`game.rs`, `art.rs`, `bridge.rs`) |
 | 브리지↔HUD 와이어 프로토콜 및 표시 포맷 | `src/protocol/` (`hud.rs`, `hud_presentation.rs`, `format.rs`) |

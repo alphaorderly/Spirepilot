@@ -47,7 +47,7 @@
         let draft = render(vec![Event::Paste("sk-codex-ui-test".into())]);
         let preview = render(click(draft["Test without saving"]));
         assert!(preview.contains_key("Connection testing is unavailable in offline mode."));
-        let path = dir.path().join("spirepilot-keys/spire-codex.txt");
+        let path = dir.path().join("spire-visor-keys/spire-codex.txt");
         assert!(!path.exists());
         render(click(preview["Save key and test"]));
         let saved = render(vec![]);
@@ -105,7 +105,7 @@
         coach.settings.language = "en".into();
         coach.set_offline(true);
         let mut prefs = Preferences::new(&coach.settings);
-        prefs.bridge_notice = Some(Ok("Installed — restart the game · /game/mods/SpirepilotBridge".into()));
+        prefs.bridge_notice = Some(Ok("Installed — restart the game · /game/mods/SpireVisorBridge".into()));
         let ctx = egui::Context::default();
         let mut updater = AppUpdater::new(ctx.clone(), dir.path().to_path_buf(), true);
         let mut bridge_outdated = false;
@@ -137,7 +137,7 @@
             .collect();
 
         let btn_y = shapes["Install / update bridge in Steam game"].y;
-        let notice_y = shapes["Installed — restart the game · /game/mods/SpirepilotBridge"].y;
+        let notice_y = shapes["Installed — restart the game · /game/mods/SpireVisorBridge"].y;
         let hint_y = shapes["Install while the game is closed, then enable mods in the game."].y;
         assert!(btn_y < notice_y && notice_y < hint_y);
         assert!(prefs.notice.is_empty());

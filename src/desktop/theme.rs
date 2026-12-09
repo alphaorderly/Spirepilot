@@ -10,7 +10,7 @@ pub const DIM: Color32 = Color32::from_rgb(120, 132, 142);
 pub const GOLD: Color32 = Color32::from_rgb(230, 180, 96);
 pub const GOLD_DIM: Color32 = Color32::from_rgb(142, 110, 58);
 pub const GOLD_DARK: Color32 = Color32::from_rgb(44, 36, 24);
-// Calm deep slate-ink neutral ramp tinted softly toward the Spirepilot world
+// Calm deep slate-ink neutral ramp tinted softly toward the Spire Visor world
 pub const BG: Color32 = Color32::from_rgb(16, 21, 26);
 pub const SIDEBAR: Color32 = Color32::from_rgb(12, 16, 20);
 pub const SURFACE: Color32 = Color32::from_rgb(22, 29, 35);
@@ -143,7 +143,7 @@ pub fn setup(ctx: &egui::Context) {
 
 pub fn icon() -> egui::IconData {
     eframe::icon_data::from_png_bytes(include_bytes!("../../packaging/icon.png"))
-        .expect("bundled Spirepilot icon must be a valid PNG")
+        .expect("bundled Spire Visor icon must be a valid PNG")
 }
 
 pub(crate) use crate::coach::screen_name;

@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVER_DEST = ROOT / "vendor" / "spirenet-server"
-OBS_DEST = ROOT / "mods" / "SpirepilotBridge" / "src" / "SpireNetObs"
+OBS_DEST = ROOT / "mods" / "SpireVisorBridge" / "src" / "SpireNetObs"
 
 SERVER_FILES = [
     "advisor_server.py",
@@ -68,8 +68,8 @@ def copy_text_normalized(src: Path, dst: Path, transforms=None) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def write_spirepilot_shims(obs_dest: Path):
-    """Write minimal Spirepilot-owned shims (logging + Godot tree helper + RunContext provider)."""
+def write_spire_visor_shims(obs_dest: Path):
+    """Write minimal Spire Visor-owned shims (logging + Godot tree helper + RunContext provider)."""
     shim_code = """using System;
 using System.Collections.Generic;
 using Godot;
@@ -77,7 +77,7 @@ using SpireHost.Driver;
 
 namespace SpireAdvisor
 {
-    /// <summary>Redirects vendored SpireAdvisor diagnostics to SpirepilotBridge's logger.</summary>
+    /// <summary>Redirects vendored SpireAdvisor diagnostics to SpireVisorBridge's logger.</summary>
     public static class Log
     {
         public static string Dir = "";
@@ -86,12 +86,12 @@ namespace SpireAdvisor
 
         public static void Info(string s)
         {
-            try { Console.WriteLine("[Spirepilot][SpireNetObs] " + s); } catch { }
+            try { Console.WriteLine("[SpireVisor][SpireNetObs] " + s); } catch { }
         }
 
-        public static void Warn(string s) => SpirepilotBridge.Diagnostics.Warn("spirenet-obs", s);
+        public static void Warn(string s) => SpireVisorBridge.Diagnostics.Warn("spirenet-obs", s);
 
-        public static void Error(string s) => SpirepilotBridge.Diagnostics.Warn("spirenet-obs-err", s);
+        public static void Error(string s) => SpireVisorBridge.Diagnostics.Warn("spirenet-obs-err", s);
     }
 }
 
@@ -124,14 +124,14 @@ namespace SpireAdvisor.Game
         }
     }
 
-    /// <summary>Hook bridge so DrawKnowledgeTracker queries SpirepilotBridge's active RunContext.</summary>
-    public static class SpirepilotRunContextBridge
+    /// <summary>Hook bridge so DrawKnowledgeTracker queries SpireVisorBridge's active RunContext.</summary>
+    public static class SpireVisorRunContextBridge
     {
         public static Func<bool, RunContext?>? Provider;
     }
 }
 """
-    shim_path = obs_dest / "SpirepilotShims.cs"
+    shim_path = obs_dest / "SpireVisorShims.cs"
     shim_path.write_text(shim_code, encoding="utf-8", newline="\n")
 
 
@@ -194,7 +194,7 @@ def sync_from_dir(upstream: Path):
         newline="\n",
     )
 
-    # 2. Sync mods/SpirepilotBridge/src/SpireNetObs/ (read-only C# observation pipeline)
+    # 2. Sync mods/SpireVisorBridge/src/SpireNetObs/ (read-only C# observation pipeline)
     if OBS_DEST.exists():
         shutil.rmtree(OBS_DEST)
     OBS_DEST.mkdir(parents=True, exist_ok=True)
@@ -215,21 +215,21 @@ def sync_from_dir(upstream: Path):
             transforms = [
                 (
                     'private const string HarmonyId = "yuuluo.spireadvisor.drawknowledge";',
-                    'private const string HarmonyId = "com.spirepilot.bridge.spirenet.drawknowledge";',
+                    'private const string HarmonyId = "com.spirevisor.bridge.spirenet.drawknowledge";',
                 ),
                 (
                     "try { Entry.Loop?.CurrentRunContext?.DrawKnowledge.Clear(); } catch { }",
-                    "try { SpirepilotRunContextBridge.Provider?.Invoke(false)?.DrawKnowledge.Clear(); } catch { }",
+                    "try { SpireVisorRunContextBridge.Provider?.Invoke(false)?.DrawKnowledge.Clear(); } catch { }",
                 ),
                 (
                     "private static RunContext? CurrentCtx() => IsFullyInstalled ? Entry.Loop?.CurrentRunContextFromHook : null;",
-                    "private static RunContext? CurrentCtx() => IsFullyInstalled ? SpirepilotRunContextBridge.Provider?.Invoke(true) : null;",
+                    "private static RunContext? CurrentCtx() => IsFullyInstalled ? SpireVisorRunContextBridge.Provider?.Invoke(true) : null;",
                 ),
             ]
         h = copy_text_normalized(src, dst, transforms=transforms)
         obs_hashes.append((rel, h))
 
-    write_spirepilot_shims(OBS_DEST)
+    write_spire_visor_shims(OBS_DEST)
     (OBS_DEST / "SOURCES.sha256").write_text(
         f"# synced from YuuLuo/spire-advisor@{rev}\n"
         + "".join(f"{h}  {p}\n" for p, h in sorted(obs_hashes)),

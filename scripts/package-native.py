@@ -52,39 +52,39 @@ def bundle_spirenet_server(dest_dir: Path):
 
 
 def windows(work, out, binary, version):
-    app = work / "Spirepilot"
+    app = work / "Spire Visor"
     app.mkdir()
-    shutil.copy2(binary, app / "Spirepilot.exe")
+    shutil.copy2(binary, app / "SpireVisor.exe")
     bundle_local_weights(app / "models")
     bundle_spirenet_server(app / "spirenet-server")
     nsis = os.environ.get("MAKENSIS") or shutil.which("makensis") or Path(os.environ["ProgramFiles(x86)"]) / "NSIS/makensis.exe"
-    setup = work / "Spirepilot-Windows-x64-Setup.exe"
+    setup = work / "SpireVisor-Windows-x64-Setup.exe"
     subprocess.run([str(nsis), "/V2", f"/DVERSION={version}", f"/DSOURCE={app}",
                     f"/DOUTFILE={setup}", str(ROOT / "packaging/windows/installer.nsi")], check=True)
     publish(setup, out)
 
 
 def macos(work, out, binary, version, min_os="11.0"):
-    app = work / "Spirepilot.app"
+    app = work / "Spire Visor.app"
     contents = app / "Contents"
     (contents / "MacOS").mkdir(parents=True)
     (contents / "Resources").mkdir()
-    shutil.copy2(binary, contents / "MacOS/Spirepilot")
-    shutil.copy2(ROOT / "packaging/macos/spirepilot.icns", contents / "Resources/Spirepilot.icns")
+    shutil.copy2(binary, contents / "MacOS/Spire Visor")
+    shutil.copy2(ROOT / "packaging/macos/spire-visor.icns", contents / "Resources/SpireVisor.icns")
     bundle_local_weights(contents / "Resources/models")
     bundle_spirenet_server(contents / "Resources/spirenet-server")
     with (contents / "Info.plist").open("wb") as file:
         plistlib.dump({
-            "CFBundlePackageType": "APPL", "CFBundleExecutable": "Spirepilot",
-            "CFBundleName": "Spirepilot", "CFBundleDisplayName": "Spirepilot",
-            "CFBundleIdentifier": "app.spirepilot.coach", "CFBundleIconFile": "Spirepilot",
+            "CFBundlePackageType": "APPL", "CFBundleExecutable": "Spire Visor",
+            "CFBundleName": "Spire Visor", "CFBundleDisplayName": "Spire Visor",
+            "CFBundleIdentifier": "app.spirevisor.coach", "CFBundleIconFile": "SpireVisor",
             "CFBundleVersion": version, "CFBundleShortVersionString": version,
             "LSMinimumSystemVersion": min_os,
             "NSHighResolutionCapable": True,
         }, file)
     subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)
     subprocess.run(["codesign", "--verify", "--strict", str(app)], check=True)
-    archive = work / "Spirepilot-macOS-arm64.zip"
+    archive = work / "SpireVisor-macOS-arm64.zip"
     subprocess.run(["ditto", "-c", "-k", "--keepParent", str(app), str(archive)], check=True)
     publish(archive, out)
 
@@ -112,7 +112,7 @@ def main():
         build_env["MACOSX_DEPLOYMENT_TARGET"] = macos_min_os
     subprocess.run(["cargo", "build", "--release", "--locked"], cwd=ROOT, env=build_env, check=True)
     target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
-    binary = ROOT / target / (requested or "") / "release" / ("spirepilot.exe" if sys.platform == "win32" else "spirepilot")
+    binary = ROOT / target / (requested or "") / "release" / ("spire-visor.exe" if sys.platform == "win32" else "spire-visor")
     out = args.output.resolve()
     out.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=out, prefix=".package-") as temp:

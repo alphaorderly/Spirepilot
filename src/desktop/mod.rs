@@ -32,7 +32,7 @@ use std::{
     time::{Duration, Instant},
 };
 use style_kit::{
-    bevel_box, paint_brand_emblem, ui_divider, ui_ledger_row, ui_nav_item, FrameTone,
+    bevel_box, ui_divider, ui_ledger_row, ui_nav_item, FrameTone,
 };
 use theme::{
     bold_font, tr, BG, CAUTION, DIM, GOLD, INK, MUTED, POSITIVE, SIDEBAR, SURFACE_ALT,
@@ -42,7 +42,7 @@ pub fn run(replay_file: Option<std::path::PathBuf>) -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
         viewport: ViewportBuilder::default()
-            .with_title("Spirepilot")
+            .with_title("Spire Visor")
             .with_inner_size([1000., 700.])
             .with_min_inner_size([720., 500.])
             .with_icon(theme::icon()),
@@ -50,7 +50,7 @@ pub fn run(replay_file: Option<std::path::PathBuf>) -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "Spirepilot",
+        "Spire Visor",
         options,
         Box::new(move |cc| Ok(Box::new(Desktop::new(&cc.egui_ctx, replay_file)))),
     )
@@ -237,10 +237,12 @@ impl Desktop {
     fn new(ctx: &egui::Context, replay_file: Option<std::path::PathBuf>) -> Self {
         theme::setup(ctx);
         let replay = replay_file.is_some()
-            || std::env::var_os("SPIREPILOT_REPLAY_FILE")
+            || std::env::var_os("SPIRE_VISOR_REPLAY_FILE")
+                .or_else(|| std::env::var_os("SPIREPILOT_REPLAY_FILE"))
                 .or_else(|| std::env::var_os("SPIRESMITH_REPLAY_FILE"))
                 .is_some();
-        let smoke = std::env::var_os("SPIREPILOT_SMOKE")
+        let smoke = std::env::var_os("SPIRE_VISOR_SMOKE")
+            .or_else(|| std::env::var_os("SPIREPILOT_SMOKE"))
             .or_else(|| std::env::var_os("SPIRESMITH_SMOKE"))
             .is_some();
         let sandbox = if replay || smoke {
@@ -383,16 +385,14 @@ impl Desktop {
             .resizable(false)
             .frame(Frame::new().fill(SIDEBAR).inner_margin(Margin::symmetric(16, 20)))
             .show(ctx, |ui| {
-                // Brand header with Guiding Card emblem
+                // Brand header with Spire Visor emblem
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
-                    let (emblem_rect, _) =
-                        ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::hover());
-                    paint_brand_emblem(ui.painter(), emblem_rect);
+                    icons::show(ui, icons::UiIcon::BrandMark, 28.0);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         ui.label(
-                            RichText::new("Spirepilot")
+                            RichText::new("Spire Visor")
                                 .font(bold_font(18.0))
                                 .color(INK),
                         );
@@ -1404,7 +1404,8 @@ impl eframe::App for Desktop {
                 && (!self.replay || self.rendered_reward_options > 0))
                 || waited > Duration::from_secs(8)
             {
-                if let Some(path) = std::env::var_os("SPIREPILOT_SMOKE_REPORT")
+                if let Some(path) = std::env::var_os("SPIRE_VISOR_SMOKE_REPORT")
+                    .or_else(|| std::env::var_os("SPIREPILOT_SMOKE_REPORT"))
                     .or_else(|| std::env::var_os("SPIRESMITH_SMOKE_REPORT"))
                 {
                     let korean_font = ctx

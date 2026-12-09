@@ -512,12 +512,14 @@ impl Coach {
             let existing = self.dir.clone();
             self.import_legacy(&existing)?;
         } else if self.dir == crate::platform::game::default_data_dir() {
-            let legacy = crate::platform::game::legacy_data_dir();
-            if [PREFS, "spiresmith-guide.json", "config.json"]
-                .iter()
-                .any(|file| legacy.join(file).is_file())
-            {
-                self.import_legacy(&legacy)?;
+            for legacy in crate::platform::game::legacy_data_dirs() {
+                if [PREFS, "spiresmith-guide.json", "config.json"]
+                    .iter()
+                    .any(|file| legacy.join(file).is_file())
+                {
+                    self.import_legacy(&legacy)?;
+                    break;
+                }
             }
         }
         Ok(())
@@ -547,7 +549,7 @@ impl Coach {
                             || cfg.keys().any(|key| key == "sts2" || key.starts_with("sts2."))
                     });
                     if !has_settings {
-                        return Err("Previous Spiresmith / Spirepilot settings were not found".into());
+                        return Err("Previous Spirepilot / Spiresmith settings were not found".into());
                     }
                 }
                 Settings::from_legacy(
@@ -741,7 +743,7 @@ impl Coach {
     }
 
     pub fn key_storage_display(&self, filename: &str) -> String {
-        let full = self.dir.join("spirepilot-keys").join(filename);
+        let full = self.dir.join("spire-visor-keys").join(filename);
         let raw = full.display().to_string();
         if let Ok(home) = std::env::var("HOME") {
             if !home.is_empty() {

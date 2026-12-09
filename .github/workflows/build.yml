@@ -1,4 +1,4 @@
-name: Build Spirepilot
+name: Build Spire Visor
 on:
   push:
     branches: [main]
@@ -8,12 +8,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: spirepilot-release-${{ github.ref }}
+  group: spire-visor-release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   package-windows:
-    name: Spirepilot-Windows-x64-Setup.exe
+    name: SpireVisor-Windows-x64-Setup.exe
     runs-on: blacksmith-4vcpu-windows-2025
     timeout-minutes: 45
     steps:
@@ -40,7 +40,7 @@ jobs:
           }
       - name: Build native package
         env:
-          SPIREPILOT_BUILD_SHA: ${{ github.sha }}
+          SPIRE_VISOR_BUILD_SHA: ${{ github.sha }}
         run: python scripts/package-native.py
       - name: Provide software OpenGL on the Windows CI runner
         shell: pwsh
@@ -53,20 +53,20 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Mesa extraction failed' }
           $gl = (Resolve-Path -LiteralPath (Join-Path $driver 'x64/opengl32.dll')).Path
           (Split-Path -Parent $gl) >> $env:GITHUB_PATH
-          "SPIREPILOT_CI_GL_DIRECTORY=$(Split-Path -Parent $gl)" >> $env:GITHUB_ENV
+          "SPIRE_VISOR_CI_GL_DIRECTORY=$(Split-Path -Parent $gl)" >> $env:GITHUB_ENV
           'GALLIUM_DRIVER=llvmpipe' >> $env:GITHUB_ENV
       - name: Verify packaged offline reward screen
-        run: python scripts/smoke-native.py out/Spirepilot-Windows-x64-Setup.exe
+        run: python scripts/smoke-native.py out/SpireVisor-Windows-x64-Setup.exe
       - name: Upload tested package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          path: out/Spirepilot-Windows-x64-Setup.exe
+          path: out/SpireVisor-Windows-x64-Setup.exe
           archive: false
           overwrite: true
           if-no-files-found: error
 
   package-macos:
-    name: Spirepilot-macOS-arm64.zip
+    name: SpireVisor-macOS-arm64.zip
     runs-on: blacksmith-6vcpu-macos-26
     timeout-minutes: 45
     outputs:
@@ -92,21 +92,21 @@ jobs:
           cache-on-failure: true
       - name: Build native package
         env:
-          SPIREPILOT_BUILD_SHA: ${{ github.sha }}
+          SPIRE_VISOR_BUILD_SHA: ${{ github.sha }}
           MACOSX_DEPLOYMENT_TARGET: '11.0'
         run: python scripts/package-native.py
       - name: Verify packaged offline reward screen
-        run: python scripts/smoke-native.py out/Spirepilot-macOS-arm64.zip
+        run: python scripts/smoke-native.py out/SpireVisor-macOS-arm64.zip
       - name: Upload tested package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          path: out/Spirepilot-macOS-arm64.zip
+          path: out/SpireVisor-macOS-arm64.zip
           archive: false
           overwrite: true
           if-no-files-found: error
 
   package-macos-fallback:
-    name: Spirepilot-macOS-arm64.zip (macos-15 fallback)
+    name: SpireVisor-macOS-arm64.zip (macos-15 fallback)
     needs: [package-macos]
     if: >-
       ${{ !cancelled()
@@ -132,15 +132,15 @@ jobs:
           cache-on-failure: true
       - name: Build native package
         env:
-          SPIREPILOT_BUILD_SHA: ${{ github.sha }}
+          SPIRE_VISOR_BUILD_SHA: ${{ github.sha }}
           MACOSX_DEPLOYMENT_TARGET: '11.0'
         run: python scripts/package-native.py
       - name: Verify packaged offline reward screen
-        run: python scripts/smoke-native.py out/Spirepilot-macOS-arm64.zip
+        run: python scripts/smoke-native.py out/SpireVisor-macOS-arm64.zip
       - name: Upload tested package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          path: out/Spirepilot-macOS-arm64.zip
+          path: out/SpireVisor-macOS-arm64.zip
           archive: false
           overwrite: true
           if-no-files-found: error

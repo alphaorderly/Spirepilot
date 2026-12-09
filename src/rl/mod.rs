@@ -106,7 +106,7 @@ impl RlEngine {
         self.last_session_id.clear();
     }
 
-    /// Evaluate a Spirepilot `bridge-v1` frame with the local RL engine.
+    /// Evaluate a Spire Visor `bridge-v1` frame with the local RL engine.
     /// Never fails with a panic; unsupported screens or missing weights yield
     /// `RlRecommendation::unsupported(...)` so the UI and manual LLM fallback handle it cleanly.
     pub fn evaluate(

@@ -1,0 +1,11 @@
+{
+  "id": "SpireVisorBridge",
+  "name": "Spire Visor Bridge",
+  "author": "Spire Visor",
+  "description": "Shows the in-game run coach HUD and connects to the Spire Visor desktop coach on this computer.",
+  "version": "2.0.0",
+  "min_game_version": "0.111.0",
+  "has_pck": false,
+  "has_dll": true,
+  "affects_gameplay": false
+}

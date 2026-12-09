@@ -4,10 +4,11 @@ mod map;
 
 use super::{
     art_cache::{art_key, option_key, ArtCache},
+    icons::{self, UiIcon},
     metrics::{card_cost, details_toggle_button, option_thumbnail, scope_widened_banner},
     style_kit::{
         bevel_box, choice_rate_label, format_pct, observed_win_label,
-        paint_brand_emblem, ui_bar_note, ui_button, ui_cost_emblem, ui_divider,
+        ui_bar_note, ui_button, ui_cost_emblem, ui_divider,
         ui_stat_bar, wr_color, FrameTone,
     },
     theme::{
@@ -16,7 +17,7 @@ use super::{
     },
 };
 use crate::coach::{map_entry_label_in_context, plain, Advice, OptionInsight};
-use eframe::egui::{self, vec2, Align, FontId, Layout, Margin, RichText, Sense, TextureHandle, Ui};
+use eframe::egui::{self, vec2, Align, FontId, Layout, Margin, RichText, TextureHandle, Ui};
 use serde_json::Value;
 
 use combat::show_combat;
@@ -49,8 +50,7 @@ pub fn show_waiting(ui: &mut Ui, en: bool) -> bool {
         None,
         |ui| {
             ui.horizontal(|ui| {
-                let (emblem, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
-                paint_brand_emblem(ui.painter(), emblem);
+                icons::show(ui, UiIcon::BrandMark, 34.0);
                 ui.add_space(8.0);
                 ui.vertical(|ui| {
                     ui.label(
@@ -61,8 +61,8 @@ pub fn show_waiting(ui: &mut Ui, en: bool) -> bool {
                     ui.label(
                         RichText::new(tr(
                             en,
-                            "Spirepilot 브리지를 설치하고 게임을 실행하면 현재 게임 상태를 볼 수 있습니다.",
-                            "Install the Spirepilot bridge and start the game to view its current state.",
+                            "Spire Visor 브리지를 설치하고 게임을 실행하면 현재 게임 상태를 볼 수 있습니다.",
+                            "Install the Spire Visor bridge and start the game to view its current state.",
                         ))
                         .size(13.5)
                         .color(MUTED),

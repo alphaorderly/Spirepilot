@@ -1,9 +1,9 @@
 # /// script
 # requires-python = ">=3.10"
 # ///
-"""Summarize the dev combat trace written by the SpirepilotBridge mod.
+"""Summarize the dev combat trace written by the SpireVisorBridge mod.
 
-Enable tracing with `touch ~/.spirepilot/combat-trace.enabled`, play a few fights, then run
+Enable tracing with `touch ~/.spire-visor/combat-trace.enabled`, play a few fights, then run
 `uv run scripts/combat-trace-report.py`. Each card play in `combat-trace.jsonl` holds the per-hit damage
 the coach predicted before the play and the damage/power entries the game recorded; this report lists the
 plays where they disagree and the cards whose effects the IL scan could not place.
@@ -20,8 +20,8 @@ from pathlib import Path
 
 def bridge_dir() -> Path:
     """Same directory resolution as the mod's Publisher."""
-    env = os.environ.get("SPIREPILOT_BRIDGE_DIR")
-    return Path(env) if env else Path.home() / ".spirepilot"
+    env = os.environ.get("SPIRE_VISOR_BRIDGE_DIR") or os.environ.get("SPIREPILOT_BRIDGE_DIR")
+    return Path(env) if env else Path.home() / ".spire-visor"
 
 
 def damage_mismatches(play: dict) -> list[str]:

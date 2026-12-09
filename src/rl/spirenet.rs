@@ -24,16 +24,16 @@ where
     Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
 }
 
-/// One legal action entry mapped on the C# side from live CLR game objects to Spirepilot keys.
+/// One legal action entry mapped on the C# side from live CLR game objects to Spire Visor keys.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MappedAction {
     /// Zero-based action row index matching `ObsEncoder` / SpireNet `actions[].row`.
     pub row: usize,
-    /// Spirepilot option key (`hand:...`, `potion:...`, `END_TURN`, `reward:...`, `shop:...`, `col,row`, etc.).
+    /// Spire Visor option key (`hand:...`, `potion:...`, `END_TURN`, `reward:...`, `shop:...`, `col,row`, etc.).
     #[serde(default, deserialize_with = "null_as_empty_string")]
     pub key: String,
-    /// Optional combat target Spirepilot creature ID.
+    /// Optional combat target Spire Visor creature ID.
     #[serde(default)]
     pub target: Option<String>,
     /// Human-readable display label (localized).
@@ -44,7 +44,7 @@ pub struct MappedAction {
     pub verb: String,
 }
 
-/// Decision-driven SpireNet OBS packet pushed from `SpirepilotBridge` over a dedicated IPC message
+/// Decision-driven SpireNet OBS packet pushed from `SpireVisorBridge` over a dedicated IPC message
 /// (never written into `bridge-v1.json`).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
