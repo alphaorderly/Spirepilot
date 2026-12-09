@@ -23,6 +23,9 @@ internal static class HudSkins {
     public static Texture2D? ButtonCrimsonTex => LoadUi("button_crimson");
     public static Texture2D? SlotSocketTex => LoadUi("slot_socket");
     public static Texture2D? OrnateDividerTex => LoadUi("ornate_divider");
+    public static Texture2D? ToolbarBarTex => LoadUi("toolbar_bar");
+    public static Texture2D? ListRowTex => LoadUi("list_row");
+    public static Texture2D? ListRowHoverTex => LoadUi("list_row_hover");
 
     // Official STS2 res:// UI textures
     public static Texture2D? OfficialHoverTip => HudIcons.LoadGame("res://images/ui/hover_tip.png");
@@ -181,7 +184,7 @@ internal static class HudSkins {
         NinePatch(ButtonSlateTex, 8, 8, 8, 8, padH, padV,
             new Color(0.60f, 0.65f, 0.69f, 0.65f), HudStyle.StsTealDeep, HudStyle.StsBorder);
 
-    // Subtle borderless tab button (for sitting cleanly ON TOP of official color_tab_bar.png without clashing boxes!)
+    // Subtle borderless tab button (for sitting cleanly ON TOP of dark slate-bronze toolbar without clashing boxes!)
     public static StyleBox TabOnBarNormal(float padH = 10, float padV = 4) =>
         new StyleBoxEmpty { ContentMarginLeft = padH, ContentMarginRight = padH, ContentMarginTop = padV, ContentMarginBottom = padV };
 
@@ -192,6 +195,19 @@ internal static class HudSkins {
     public static StyleBox TabOnBarActive(float padH = 10, float padV = 4) =>
         NinePatch(OfficialTinyNinePatch, 14, 14, 14, 14, padH, padV,
             new Color(0.08f, 0.13f, 0.16f, 0.56f), new Color("#0c151a99"), HudStyle.Gold);
+
+    // High-contrast dark slate-bronze unified toolbar frame (256x48 with 10x10 margins)
+    public static StyleBox ToolbarBar(float padH = 12, float padV = 4) =>
+        NinePatch(ToolbarBarTex, 10, 10, 10, 10, padH, padV,
+            new Color(1f, 1f, 1f, 0.98f), new Color("#101b22f2"), new Color("#6b5636"));
+
+    // Sleek detailed list row frame (256x48 with 8x8 margins)
+    public static StyleBox ListRow(bool hovered, float padH = 10, float padV = 4) =>
+        hovered
+            ? NinePatch(ListRowHoverTex, 8, 8, 8, 8, padH, padV,
+                new Color(1f, 1f, 1f, 0.99f), new Color("#262f33f2"), HudStyle.Gold)
+            : NinePatch(ListRowTex, 8, 8, 8, 8, padH, padV,
+                new Color(1f, 1f, 1f, 0.96f), new Color("#132028ea"), HudStyle.StsRim.Darkened(.25f));
 
     // Hand-inked octagonal chip using official STS2 tiny_nine_patch.png (48x48; 8px margins fit 18px+ badges cleanly)
     public static StyleBox OctaChip(Color tint, float padH = 7, float padV = 2) =>

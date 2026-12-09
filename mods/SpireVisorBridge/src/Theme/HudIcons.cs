@@ -46,6 +46,7 @@ internal static class HudIcons {
     public static Texture2D? StatusDiamond => Svg("status_diamond");
     public static Texture2D? FocusTarget => Svg("focus_target");
     public static Texture2D? ViewGrid => Svg("view_grid");
+    public static Texture2D? ViewCompact => Svg("view_compact");
     public static Texture2D? ViewList => Svg("view_list");
 
     public static Texture2D? Energy(string? characterId = null) {
