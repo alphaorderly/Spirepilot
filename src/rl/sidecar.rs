@@ -437,18 +437,21 @@ impl ManagedSidecar {
                 if let Ok(hello) = client.hello() {
                     if hello["ok"].as_bool() == Some(true) {
                         let model_file = hello
-                            .pointer("/model/file")
+                            .get("model_file")
                             .and_then(|v| v.as_str())
+                            .or_else(|| hello.pointer("/model/file").and_then(|v| v.as_str()))
                             .unwrap_or("")
                             .to_owned();
                         let character = hello
-                            .pointer("/model/character")
+                            .get("model_character")
                             .and_then(|v| v.as_str())
+                            .or_else(|| hello.pointer("/model/character").and_then(|v| v.as_str()))
                             .unwrap_or("")
                             .to_owned();
                         let device = hello
-                            .pointer("/model/device")
+                            .get("device")
                             .and_then(|v| v.as_str())
+                            .or_else(|| hello.pointer("/model/device").and_then(|v| v.as_str()))
                             .unwrap_or(self.config.device.as_cli_arg())
                             .to_owned();
                         let reset_flags =

@@ -25,7 +25,8 @@ pub use types::{
 };
 
 use crate::rl::{
-    RlEngineKind, RlRecommendation, SpireNetObsPacket, SpireNetStatus, WeightPaths, WeightStatus,
+    RlEngineKind, RlRecommendation, SpireNetEvalKey, SpireNetObsPacket, SpireNetStatus,
+    WeightPaths, WeightStatus,
 };
 use decision::{items, s};
 use serde_json::Value;
@@ -69,7 +70,8 @@ pub struct Coach {
     weight_paths: WeightPaths,
     weight_sync_running: bool,
     latest_spirenet_obs: Option<SpireNetObsPacket>,
-    last_eval_spirenet_key: Option<(String, u64, i32)>,
+    spirenet_in_flight: Option<SpireNetEvalKey>,
+    spirenet_cache: Option<(SpireNetEvalKey, RlRecommendation)>,
     last_win_rate: Option<(String, String, f64)>,
     last_win_rate_delta: Option<f64>,
     tier_packs: Vec<TierPackSummary>,
@@ -172,7 +174,8 @@ impl Coach {
             weight_paths,
             weight_sync_running: false,
             latest_spirenet_obs: None,
-            last_eval_spirenet_key: None,
+            spirenet_in_flight: None,
+            spirenet_cache: None,
             last_win_rate: None,
             last_win_rate_delta: None,
             tier_packs: vec![],
@@ -227,11 +230,15 @@ impl Coach {
         if !enabled {
             self.spirenet_status = SpireNetStatus::Stopped;
             self.latest_spirenet_obs = None;
+            self.spirenet_in_flight = None;
+            self.spirenet_cache = None;
         }
     }
 
     pub fn restart_spirenet(&mut self) {
         if self.settings.rl_engine == RlEngineKind::SpireNet && !self.offline {
+            self.spirenet_in_flight = None;
+            self.spirenet_cache = None;
             let _ = self.rl_tx.send(RlJob::RestartSpireNet);
         }
     }
@@ -332,6 +339,19 @@ impl Coach {
         });
     }
 
+    fn spirenet_screen_matches(pkt: &SpireNetObsPacket, screen: &str) -> bool {
+        if pkt.screen.is_empty() || pkt.screen == screen {
+            return true;
+        }
+        matches!(
+            (pkt.screen.as_str(), screen),
+            ("event" | "ancient", "event" | "ancient")
+                | ("selection" | "upgrade", "selection" | "upgrade")
+                | ("reward" | "potion_swap", "reward" | "potion_swap")
+                | ("treasure" | "relic", "treasure" | "relic")
+        )
+    }
+
     /// Store a freshly arrived SpireNet OBS packet right before `update(frame)` runs in the same tick,
     /// avoiding a redundant stale-packet inference followed by an immediate re-inference.
     pub fn stage_spirenet_obs(&mut self, pkt: SpireNetObsPacket) {
@@ -341,11 +361,13 @@ impl Coach {
         }
         if pkt.state == "no_run" {
             self.latest_spirenet_obs = None;
-            self.last_eval_spirenet_key = None;
+            self.spirenet_in_flight = None;
+            self.spirenet_cache = None;
             self.last_win_rate = None;
             self.last_win_rate_delta = None;
+            let key = pkt.eval_key();
             let _ = self.rl_tx.send(RlJob::EvaluateSpireNet {
-                rev: self.rev.load(Ordering::Acquire),
+                key,
                 packet: pkt,
                 en: self.settings.language == "en",
             });
@@ -356,47 +378,98 @@ impl Coach {
 
     /// Ingest a decision-driven SpireNet binary OBS packet pushed over the dedicated IPC side-channel.
     pub fn observe_spirenet_obs(&mut self, pkt: SpireNetObsPacket) {
-        self.spireadvisor_conflict = pkt.spireadvisor_conflict;
-        if self.settings.rl_engine != RlEngineKind::SpireNet {
+        self.stage_spirenet_obs(pkt);
+        self.ensure_spirenet_evaluated();
+    }
+
+    /// Ensure the latest staged SpireNet OBS packet is either applied from cache, already in flight,
+    /// or dispatched for inference on the active decision screen.
+    pub fn ensure_spirenet_evaluated(&mut self) {
+        if self.offline
+            || !self.settings.show_guide
+            || self.settings.rl_engine != RlEngineKind::SpireNet
+        {
             return;
         }
-        if pkt.state == "no_run" {
-            self.latest_spirenet_obs = None;
-            self.last_eval_spirenet_key = None;
-            self.last_win_rate = None;
-            self.last_win_rate_delta = None;
-            let _ = self.rl_tx.send(RlJob::EvaluateSpireNet {
-                rev: self.rev.load(Ordering::Acquire),
-                packet: pkt,
-                en: self.settings.language == "en",
-            });
+        let Some(frame) = self.current.as_ref() else {
+            return;
+        };
+        if decision::is_multiplayer(frame) {
             return;
         }
-        let should_eval = self.settings.rl_active_for(pkt.is_combat)
-            || (self.settings.show_topbar_winrate && !pkt.multiplayer);
-        let key = (pkt.game.clone(), pkt.decision_hash, pkt.reset_flags);
-        let changed = self.latest_spirenet_obs.as_ref().is_none_or(|old| {
-            old.game != pkt.game
-                || old.decision_hash != pkt.decision_hash
-                || old.reset_flags != pkt.reset_flags
-                || old.state != pkt.state
-        }) || self.last_eval_spirenet_key.as_ref() != Some(&key);
-        self.latest_spirenet_obs = Some(pkt.clone());
-        if !should_eval || !changed || pkt.state == "busy" {
+        let screen = s(frame, "screen");
+        let is_decision = matches!(
+            screen,
+            "combat"
+                | "reward"
+                | "shop"
+                | "map"
+                | "event"
+                | "ancient"
+                | "rest"
+                | "upgrade"
+                | "selection"
+                | "relic"
+                | "treasure"
+                | "potion_swap"
+        ) && !items(frame, "options").is_empty();
+        if !is_decision {
             return;
+        }
+        let combat = screen == "combat";
+        let turn = &frame["combatTurn"];
+        let actionable = !combat
+            || turn.is_null()
+            || (turn["ready"] == true && turn["playerTurn"] == true);
+        if !actionable {
+            return;
+        }
+        let need_rl = self.settings.rl_active_for(combat) || self.settings.show_topbar_winrate;
+        if !need_rl {
+            return;
+        }
+        let Some(pkt) = self.latest_spirenet_obs.clone() else {
+            return;
+        };
+        if pkt.multiplayer || pkt.state == "busy" || pkt.state == "no_run" {
+            return;
+        }
+        if !Self::spirenet_screen_matches(&pkt, screen) {
+            return;
+        }
+        let key = pkt.eval_key();
+        if let Some((cached_key, cached_rec)) = self.spirenet_cache.as_ref() {
+            if cached_key == &key {
+                let already_applied = self
+                    .advice
+                    .as_ref()
+                    .and_then(|a| a.rl.as_ref())
+                    .is_some_and(|r| r.fingerprint == cached_rec.fingerprint);
+                if !already_applied {
+                    let rec = cached_rec.clone();
+                    self.apply_rl(rec);
+                }
+                return;
+            }
         }
         let current_rev = self.rev.load(Ordering::Acquire);
-        self.last_eval_spirenet_key = Some(key);
+        if self.spirenet_in_flight.as_ref() == Some(&key) {
+            self.rl_in_flight_rev = Some(current_rev);
+            return;
+        }
+        self.spirenet_in_flight = Some(key.clone());
         if self
             .rl_tx
             .send(RlJob::EvaluateSpireNet {
-                rev: current_rev,
+                key,
                 packet: pkt,
                 en: self.settings.language == "en",
             })
             .is_ok()
         {
             self.rl_in_flight_rev = Some(current_rev);
+        } else {
+            self.spirenet_in_flight = None;
         }
     }
 
@@ -568,9 +641,15 @@ impl Coach {
             && proposed.rl_engine == RlEngineKind::SpireMentor
             && proposed.rl_auto_update_weights
             && !self.settings.rl_auto_update_weights;
+        let lang_changed = self.settings.language != proposed.language;
         self.settings = proposed;
         if sidecar_changed {
+            self.spirenet_in_flight = None;
+            self.spirenet_cache = None;
             self.sync_spirenet_sidecar();
+        }
+        if lang_changed {
+            self.spirenet_cache = None;
         }
         if tier_changed {
             self.reload_tier_packs();
@@ -972,7 +1051,9 @@ impl Coach {
         self.rev.fetch_add(1, Ordering::Release);
         self.explain_rev.fetch_add(1, Ordering::Release);
         self.rl_in_flight_rev = None;
-        self.last_eval_spirenet_key = None;
+        self.spirenet_in_flight = None;
+        self.spirenet_cache = None;
+        self.latest_spirenet_obs = None;
         self.stats_pending = false;
         self.explain_pending = false;
         self.shop_tracking = None;
@@ -1067,7 +1148,7 @@ impl Coach {
 
     fn refresh(&mut self) {
         self.models.clear();
-        self.last_eval_spirenet_key = None;
+        self.spirenet_in_flight = None;
         if let Some(current) = self.current.take() {
             self.activate(current);
         } else {
@@ -1218,27 +1299,7 @@ impl Coach {
                     reason,
                 ));
             } else if self.settings.rl_engine == RlEngineKind::SpireNet {
-                if let Some(pkt) = self.latest_spirenet_obs.clone() {
-                    let key = (pkt.game.clone(), pkt.decision_hash, pkt.reset_flags);
-                    let screen_matches = pkt.screen.is_empty() || pkt.screen == screen;
-                    let is_fresh = self.last_eval_spirenet_key.as_ref() != Some(&key);
-                    if pkt.state != "busy"
-                        && pkt.state != "no_run"
-                        && screen_matches
-                        && is_fresh
-                        && self
-                            .rl_tx
-                            .send(RlJob::EvaluateSpireNet {
-                                rev: next_rev,
-                                packet: pkt,
-                                en,
-                            })
-                            .is_ok()
-                    {
-                        self.last_eval_spirenet_key = Some(key);
-                        self.rl_in_flight_rev = Some(next_rev);
-                    }
-                }
+                self.ensure_spirenet_evaluated();
             } else if let Some(frame) = self.current.clone() {
                 if self
                     .rl_tx
@@ -1553,6 +1614,18 @@ impl Coach {
         let screen = s(frame, "screen");
         let existing_stats = self.advice.take();
 
+        // SpireNet's `hp_pred` head predicts normalized post-combat HP fraction (0..1);
+        // scale by maxHp so UI and top bar show actual expected HP instead of `0` or `1`.
+        if rl.engine_kind == RlEngineKind::SpireNet {
+            if let Some(hp) = rl.expected_hp {
+                if hp <= 1.5 {
+                    if let Some(max_hp) = frame["run"]["maxHp"].as_f64().filter(|&m| m > 1.0) {
+                        rl.expected_hp = Some((hp * max_hp).clamp(0.0, max_hp));
+                    }
+                }
+            }
+        }
+
         // Track per-run win-rate delta across distinct decisions (never drifts on duplicate refreshes).
         if let Some(wr) = rl.win_rate {
             let run_key = format!(
@@ -1682,7 +1755,10 @@ impl Coach {
                                 .map(|c| c.label.clone())
                         })
                         .unwrap_or_else(|| choice_key.to_owned());
-                    let label = if target.is_empty() {
+                    let label = if target.is_empty()
+                        || base_label.contains("→")
+                        || base_label.contains("->")
+                    {
                         base_label
                     } else {
                         format!(
@@ -1723,7 +1799,10 @@ impl Coach {
                 .find(|c| !c.is_best)
                 .map(|alt| {
                     let target = alt.target.clone().unwrap_or_default();
-                    let label = if target.is_empty() {
+                    let label = if target.is_empty()
+                        || alt.label.contains("→")
+                        || alt.label.contains("->")
+                    {
                         alt.label.clone()
                     } else {
                         format!(
@@ -1947,6 +2026,31 @@ impl Coach {
                     self.apply_rl(rec);
                 }
             }
+            Event::SpireNetRl(key, rec) => {
+                if self.spirenet_in_flight.as_ref() == Some(&key) {
+                    self.spirenet_in_flight = None;
+                    self.rl_in_flight_rev = None;
+                }
+                let is_supported = rec.coverage.is_supported();
+                if is_supported {
+                    self.spirenet_cache = Some((key.clone(), rec.clone()));
+                } else {
+                    self.spirenet_cache = None;
+                }
+                let matches_latest = self
+                    .latest_spirenet_obs
+                    .as_ref()
+                    .is_some_and(|pkt| pkt.eval_key() == key);
+                if matches_latest {
+                    if is_supported {
+                        self.ensure_spirenet_evaluated();
+                    } else {
+                        self.apply_rl(rec);
+                    }
+                } else {
+                    self.ensure_spirenet_evaluated();
+                }
+            }
             Event::SpireNetLog(line) => {
                 self.push_spirenet_log(line);
             }
@@ -1958,6 +2062,8 @@ impl Coach {
                     && !matches!(self.spirenet_status, SpireNetStatus::Ready { .. });
                 self.spirenet_status = st;
                 if became_ready {
+                    self.spirenet_in_flight = None;
+                    self.spirenet_cache = None;
                     self.refresh();
                 }
             }

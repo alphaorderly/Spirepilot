@@ -4,6 +4,7 @@ using MegaCrit.Sts2.Core.Entities.CardRewardAlternatives;
 using MegaCrit.Sts2.Core.Entities.Merchant;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Rewards;
 using SpireAdvisor.Decisions;
 using SpireHost.Driver;
 
@@ -114,7 +115,23 @@ internal static class SpireNetActionMapper {
                         break;
                     case RefKind.CardRewardAlt when action.Source.Object is CardRewardAlternative alt:
                         if (HudBindings.KeyOf(alt) is { } altKey) return (altKey, null);
+                        if (string.Equals(alt.OptionId, "skip", StringComparison.OrdinalIgnoreCase)
+                            && FindSkipOrProceedKey(frameOptions, screen) is { } altSkip) {
+                            return (altSkip, null);
+                        }
                         if (FindOptionById(frameOptions, alt.OptionId) is { } altFb) return (altFb, null);
+                        break;
+                    case RefKind.Reward when action.Source.Object is Reward reward:
+                        if (reward is SpecialCardReward scr && scr._card is { } specialCard) {
+                            if (HudBindings.KeyOf(specialCard) is { } scKey) return (scKey, null);
+                            if (FindOptionByCardModel(frameOptions, specialCard) is { } scFb) return (scFb, null);
+                        } else if (reward is RelicReward rr && rr.Relic is { } rwRelic) {
+                            if (HudBindings.KeyOf(rwRelic) is { } rrKey) return (rrKey, null);
+                            if (FindOptionById(frameOptions, rwRelic.Id.Entry) is { } rrFb) return (rrFb, null);
+                        } else if (reward is PotionReward pr && pr.Potion is { } rwPotion) {
+                            if (HudBindings.KeyOf(rwPotion) is { } prKey) return (prKey, null);
+                            if (FindOptionById(frameOptions, rwPotion.Id.Entry) is { } prFb) return (prFb, null);
+                        }
                         break;
                     case RefKind.Bundle:
                         if (FindOptionById(frameOptions, "BUNDLE:" + action.Source.Index) is { } bundleKey) {

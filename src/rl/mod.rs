@@ -11,7 +11,7 @@ pub mod weights;
 #[cfg(test)]
 mod tests;
 
-pub use spirenet::SpireNetObsPacket;
+pub use spirenet::{SpireNetEvalKey, SpireNetObsPacket};
 #[cfg(test)]
 pub use types::RlCoverage;
 pub use types::{

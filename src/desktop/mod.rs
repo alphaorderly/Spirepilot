@@ -301,21 +301,15 @@ impl Desktop {
             .take();
         if let Some(live) = incoming {
             let previous_scene = self.coach.scene_revision();
-            let frame_changed = match (&live.frame, &self.live.frame) {
-                (Some(frame), Some(old)) if Arc::ptr_eq(frame, old) => false,
-                (Some(_), _) => true,
-                (None, _) => false,
-            };
-            if frame_changed {
-                if let Some(pkt) = pending_obs.take() {
-                    self.coach.stage_spirenet_obs(pkt);
-                }
+            if let Some(pkt) = pending_obs.take() {
+                self.coach.stage_spirenet_obs(pkt);
             }
             match (&live.frame, &self.live.frame) {
                 (Some(frame), Some(old)) if Arc::ptr_eq(frame, old) => {}
                 (Some(frame), _) => self.coach.update(frame),
                 (None, _) => self.coach.clear(),
             }
+            self.coach.ensure_spirenet_evaluated();
             if previous_scene != self.coach.scene_revision() {
                 self.selected_route = None;
                 self.expanded_offer = None;
@@ -1116,8 +1110,8 @@ impl Desktop {
                                         ui.label(
                                             RichText::new(tr(
                                                 en,
-                                                "⚡ 접전 분기점",
-                                                "⚡ Close call",
+                                                "접전 분기점",
+                                                "Close call",
                                             ))
                                             .font(bold_font(12.5))
                                             .color(GOLD),

@@ -38,6 +38,8 @@ internal static class SpireNetObsHost {
 
     private static ulong lastHash;
     private static string lastSentState = "";
+    private static string lastSentScreen = "";
+    private static int lastMappedKeyCount = -1;
     private static int lastEpisode = -1;
     private static int step;
     private static int autoSteps;
@@ -130,17 +132,57 @@ internal static class SpireNetObsHost {
                 && d.Kind == DecisionKind.Map
                 && (r.MapPeek || (askedOpen && askedKind != DecisionKind.Map && InputLog.Events.Count == 0));
 
+            string currentScreen = frame.GetValueOrDefault("screen") as string ?? "";
+            string langSetting = publisher.Hud.Settings?.Language
+                ?? (frame.GetValueOrDefault("language") as string ?? "ko");
+            Labels.Detect(langSetting);
+
             int encodedStep = (skipNextStepIncrement && r.State == ScanState.Ask && !isMapPeek && step > 0)
                 ? step
                 : step + 1;
 
             byte[] obsBytes = frames.Encode(d, episode, encodedStep, autoSteps);
             ulong hash = FrameSource.ContentHash(obsBytes);
+            string nextStateStr = r.State == ScanState.Ask ? "ask" : "auto";
+            bool sameObs = hash == lastHash && lastSentState == nextStateStr;
 
-            if (hash == lastHash && lastSentState == (r.State == ScanState.Ask ? "ask" : "auto")) {
+            if (sameObs) {
                 if (askedOpen && shownState == ScanState.Ask && !shownMapPeek && InputLog.Events.Count > 0) {
                     InputLog.PruneUnmatched(asked);
                 }
+                // Re-emit with fresh UI action mappings if the bridge screen just transitioned
+                // (e.g. "idle" -> "event"/"reward"/"combat") or newly bound option keys appeared.
+                var remapped = currentScreen != lastSentScreen || (lastMappedKeyCount == 0 && currentScreen != "idle")
+                    ? SpireNetActionMapper.MapActions(d, frame)
+                    : null;
+                int mappedCount = remapped != null ? CountMappedKeys(remapped) : lastMappedKeyCount;
+                if (remapped == null || (currentScreen == lastSentScreen && mappedCount <= lastMappedKeyCount)) {
+                    return;
+                }
+                if (askedOpen && askedStep > 0 && encodedStep != askedStep) {
+                    obsBytes = frames.Encode(d, episode, askedStep, autoSteps);
+                }
+                lastSentScreen = currentScreen;
+                lastMappedKeyCount = mappedCount;
+                publisher.OfferSpireNetObs(new Fields {
+                    ["session"] = session,
+                    ["screen"] = currentScreen,
+                    ["state"] = nextStateStr,
+                    ["game"] = session + "-" + episode,
+                    ["decisionHash"] = hash,
+                    ["prevAction"] = -1,
+                    ["prevStepId"] = -1,
+                    ["peek"] = true,
+                    ["resetFlags"] = frames.CurrentResetFlags,
+                    ["gameMode"] = CurrentRunGameMode(),
+                    ["character"] = CurrentRunCharacterId(),
+                    ["isCombat"] = d.Kind == DecisionKind.Combat,
+                    ["multiplayer"] = false,
+                    ["spireadvisorConflict"] = spireadvisorDetected,
+                    ["versionWarning"] = frames.VersionWarning,
+                    ["obsB64"] = Convert.ToBase64String(obsBytes),
+                    ["actions"] = remapped,
+                });
                 return;
             }
 
@@ -195,15 +237,17 @@ internal static class SpireNetObsHost {
                 }
             }
 
-            string stateStr = r.State == ScanState.Ask ? "ask" : "auto";
+            string stateStr = nextStateStr;
             lastSentState = stateStr;
+            lastSentScreen = currentScreen;
             string runGameMode = CurrentRunGameMode();
             string runChar = CurrentRunCharacterId();
             var mappedActions = SpireNetActionMapper.MapActions(d, frame);
+            lastMappedKeyCount = CountMappedKeys(mappedActions);
 
             publisher.OfferSpireNetObs(new Fields {
                 ["session"] = session,
-                ["screen"] = frame.GetValueOrDefault("screen") as string ?? "",
+                ["screen"] = currentScreen,
                 ["state"] = stateStr,
                 ["game"] = session + "-" + episode,
                 ["decisionHash"] = hash,
@@ -221,7 +265,7 @@ internal static class SpireNetObsHost {
                 ["actions"] = mappedActions,
             });
         } catch (Exception ex) {
-            Diagnostics.Warn("spirenet.obs", ex);
+            Diagnostics.Warn("spirenet.obs", ex.ToString());
         }
     }
 
@@ -244,16 +288,20 @@ internal static class SpireNetObsHost {
                 .GetAssemblies()
                 .Any(a => string.Equals(a.GetName().Name, "SpireAdvisor", StringComparison.OrdinalIgnoreCase));
 
-            var newFrames = new FrameSource(vocabDir, gameVersion);
-            var newScanner = new Scanner(newFrames);
-
             if (!hooksInstalled) {
                 SpirepilotRunContextBridge.Provider = fromHook => scanner?.EnsureRunContext(fromHook);
                 inputHarmony = new Harmony(InputLogHarmonyId);
                 DrawKnowledgeTracker.Install(inputHarmony);
+                SelectionCapture.Install(inputHarmony);
+                IntentTracker.Install(inputHarmony);
+                PreviewCloneGuard.Install(inputHarmony);
+                AsyncActivityTracker.Install(inputHarmony);
                 InputLog.Install(inputHarmony);
                 hooksInstalled = true;
             }
+
+            var newFrames = new FrameSource(vocabDir, gameVersion);
+            var newScanner = new Scanner(newFrames);
 
             frames = newFrames;
             scanner = newScanner;
@@ -305,9 +353,19 @@ internal static class SpireNetObsHost {
         }
     }
 
+    private static int CountMappedKeys(List<Fields> actions) {
+        int count = 0;
+        for (int i = 0; i < actions.Count; i++) {
+            if (actions[i].GetValueOrDefault("key") is string k && k.Length > 0) count++;
+        }
+        return count;
+    }
+
     private static void ResetRunState() {
         lastHash = 0;
         lastSentState = "";
+        lastSentScreen = "";
+        lastMappedKeyCount = -1;
         asked.Clear();
         askedOpen = false;
         askedHash = 0;
@@ -403,6 +461,8 @@ internal static class SpireNetObsHost {
         SpirepilotRunContextBridge.Provider = null;
         if (hooksInstalled) {
             try { DrawKnowledgeTracker.ResetTransientState(); } catch (Exception) { }
+            try { SelectionCapture.Clear(); } catch (Exception) { }
+            try { AsyncActivityTracker.Clear(); } catch (Exception) { }
             try { inputHarmony?.UnpatchAll(InputLogHarmonyId); } catch (Exception) { }
             try { new Harmony("com.spirepilot.bridge.spirenet.drawknowledge").UnpatchAll("com.spirepilot.bridge.spirenet.drawknowledge"); } catch (Exception) { }
             inputHarmony = null;

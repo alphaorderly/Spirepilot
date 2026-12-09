@@ -5,7 +5,7 @@
 //! - Response: `[u32 N][N bytes UTF-8 JSON]`
 
 use super::types::{RlCandidate, RlCoverage, RlEngineKind, RlRecommendation, RlStep};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -14,6 +14,16 @@ use std::time::Duration;
 
 const MAX_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
 
+/// Stable decision identity for a SpireNet inference request: `(game, decision_hash, reset_flags, state)`.
+pub type SpireNetEvalKey = (String, u64, i32, String);
+
+fn null_as_empty_string<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 /// One legal action entry mapped on the C# side from live CLR game objects to Spirepilot keys.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,16 +31,16 @@ pub struct MappedAction {
     /// Zero-based action row index matching `ObsEncoder` / SpireNet `actions[].row`.
     pub row: usize,
     /// Spirepilot option key (`hand:...`, `potion:...`, `END_TURN`, `reward:...`, `shop:...`, `col,row`, etc.).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty_string")]
     pub key: String,
     /// Optional combat target Spirepilot creature ID.
     #[serde(default)]
     pub target: Option<String>,
     /// Human-readable display label (localized).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty_string")]
     pub label: String,
     /// Canonical verb name for diagnostics (`PlayCard`, `UsePotion`, `EndTurn`, etc.).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty_string")]
     pub verb: String,
 }
 
@@ -39,16 +49,17 @@ pub struct MappedAction {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpireNetObsPacket {
+    #[serde(default, deserialize_with = "null_as_empty_string")]
     pub session: String,
     #[serde(default)]
     pub seq: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty_string")]
     pub screen: String,
     /// `"ask"`, `"auto"`, `"busy"`, `"multiplayer"`, or `"no_run"`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty_string")]
     pub state: String,
     /// Unique game/run identifier (`<session>-<episode>`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty_string")]
     pub game: String,
     /// Content hash of the binary OBS frame (changes only on distinct decision points).
     #[serde(default)]
@@ -61,9 +72,9 @@ pub struct SpireNetObsPacket {
     pub peek: bool,
     #[serde(default)]
     pub reset_flags: i32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty_string")]
     pub game_mode: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty_string")]
     pub character: String,
     #[serde(default)]
     pub is_combat: bool,
@@ -71,14 +82,25 @@ pub struct SpireNetObsPacket {
     pub multiplayer: bool,
     #[serde(default)]
     pub spireadvisor_conflict: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty_string")]
     pub version_warning: String,
     /// Base64-encoded binary OBS frame produced by `FrameSource.Encode(...)`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty_string")]
     pub obs_b64: String,
     /// 1:1 CLR-object-mapped action table indexed by `row`.
     #[serde(default)]
     pub actions: Vec<MappedAction>,
+}
+
+impl SpireNetObsPacket {
+    pub fn eval_key(&self) -> SpireNetEvalKey {
+        (
+            self.game.clone(),
+            self.decision_hash,
+            self.reset_flags,
+            self.state.clone(),
+        )
+    }
 }
 
 fn default_neg_one() -> i32 {
@@ -197,6 +219,7 @@ pub struct ParsedSpireNetReply {
     pub server_reset_flags: Option<i32>,
     pub model_file: Option<String>,
     pub model_character: Option<String>,
+    pub device: Option<String>,
     pub encode_ms: Option<f64>,
     pub infer_ms: Option<f64>,
     pub ux_guard_event: Option<String>,
@@ -218,6 +241,7 @@ pub fn format_model_label(resp: &Value) -> String {
         .pointer("/model/file")
         .and_then(Value::as_str)
         .or_else(|| resp.get("model_file").and_then(Value::as_str))
+        .or_else(|| resp.get("model").and_then(Value::as_str))
         .unwrap_or("");
     let ch = resp
         .pointer("/model/character")
@@ -227,6 +251,7 @@ pub fn format_model_label(resp: &Value) -> String {
     let is_dread = resp
         .pointer("/model/is_dread")
         .and_then(Value::as_bool)
+        .or_else(|| resp.get("model_is_dread").and_then(Value::as_bool))
         .unwrap_or(false);
     let stem = file.strip_suffix(".pt").unwrap_or(file);
     if !ch.is_empty() && !stem.is_empty() {
@@ -253,10 +278,17 @@ pub fn parse_infer_reply(
     let model_file = resp
         .pointer("/model/file")
         .and_then(Value::as_str)
+        .or_else(|| resp.get("model_file").and_then(Value::as_str))
         .map(str::to_owned);
     let model_character = resp
         .pointer("/model/character")
         .and_then(Value::as_str)
+        .or_else(|| resp.get("model_character").and_then(Value::as_str))
+        .map(str::to_owned);
+    let device = resp
+        .get("device")
+        .and_then(Value::as_str)
+        .or_else(|| resp.pointer("/model/device").and_then(Value::as_str))
         .map(str::to_owned);
     let encode_ms = resp.get("encode_ms").and_then(Value::as_f64);
     let infer_ms = resp.get("infer_ms").and_then(Value::as_f64);
@@ -276,6 +308,7 @@ pub fn parse_infer_reply(
             server_reset_flags,
             model_file,
             model_character,
+            device,
             encode_ms,
             infer_ms,
             ux_guard_event,
@@ -452,6 +485,7 @@ pub fn parse_infer_reply(
         server_reset_flags,
         model_file,
         model_character,
+        device,
         encode_ms,
         infer_ms,
         ux_guard_event,

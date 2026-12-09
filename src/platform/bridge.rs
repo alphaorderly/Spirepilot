@@ -238,34 +238,49 @@ impl IpcServer {
                         let mut reader = BufReader::new(stream);
                         let mut line = String::new();
                         while !stop_bg.load(Ordering::Relaxed) {
-                            line.clear();
                             match reader.read_line(&mut line) {
                                 Ok(0) => break,
                                 Ok(n) if n as u64 <= MAX_BYTES => {
                                     let trimmed = line.trim();
-                                    if trimmed.is_empty() {
-                                        continue;
-                                    }
-                                    if let Ok(env) = serde_json::from_str::<Value>(trimmed) {
-                                        if env["kind"] == "frame" && env["data"].is_object() {
-                                            *inbound_bg.lock().unwrap_or_else(|e| e.into_inner()) =
-                                                Some(env["data"].clone());
-                                            on_frame();
-                                        } else if env["kind"] == "spirenet_obs"
-                                            && env["data"].is_object()
-                                        {
-                                            if let Ok(pkt) = serde_json::from_value::<
-                                                crate::rl::SpireNetObsPacket,
-                                            >(
-                                                env["data"].clone()
-                                            ) {
-                                                *inbound_obs_bg
-                                                    .lock()
-                                                    .unwrap_or_else(|e| e.into_inner()) = Some(pkt);
-                                                on_frame();
+                                    if !trimmed.is_empty() {
+                                        match serde_json::from_str::<Value>(trimmed) {
+                                            Ok(env) => {
+                                                if env["kind"] == "frame" && env["data"].is_object() {
+                                                    *inbound_bg.lock().unwrap_or_else(|e| e.into_inner()) =
+                                                        Some(env["data"].clone());
+                                                    on_frame();
+                                                } else if env["kind"] == "spirenet_obs"
+                                                    && env["data"].is_object()
+                                                {
+                                                    match serde_json::from_value::<
+                                                        crate::rl::SpireNetObsPacket,
+                                                    >(
+                                                        env["data"].clone()
+                                                    ) {
+                                                        Ok(pkt) => {
+                                                            *inbound_obs_bg
+                                                                .lock()
+                                                                .unwrap_or_else(|e| e.into_inner()) =
+                                                                Some(pkt);
+                                                            on_frame();
+                                                        }
+                                                        Err(err) => {
+                                                            eprintln!(
+                                                                "[spirepilot] failed to parse spirenet_obs IPC packet: {err}"
+                                                            );
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            Err(err) => {
+                                                eprintln!(
+                                                    "[spirepilot] failed to parse IPC JSON line ({} bytes): {err}",
+                                                    trimmed.len()
+                                                );
                                             }
                                         }
                                     }
+                                    line.clear();
                                 }
                                 Ok(_) => break,
                                 Err(e)
@@ -275,6 +290,9 @@ impl IpcServer {
                                             | std::io::ErrorKind::TimedOut
                                     ) =>
                                 {
+                                    if line.len() as u64 > MAX_BYTES {
+                                        break;
+                                    }
                                     continue;
                                 }
                                 Err(_) => break,

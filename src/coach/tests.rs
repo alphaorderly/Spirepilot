@@ -1077,3 +1077,101 @@ fn noncombat_multi_select_llm_fallback_returns_all_choices() {
         vec!["selection:0:STRIKE_IRONCLAD", "selection:1:STRIKE_IRONCLAD"]
     );
 }
+
+#[test]
+fn spirenet_result_survives_rev_bump_scales_hp_pred_and_avoids_double_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut coach = Coach::open(dir.path().to_owned());
+    coach.set_offline(true);
+    coach.settings.rl_engine = RlEngineKind::SpireNet;
+
+    let mut frame = json!({
+        "connected": true,
+        "session": "sn-race",
+        "screen": "combat",
+        "gameVersion": "v0.114.0",
+        "run": {"character": "IRONCLAD", "players": 1, "hp": 61, "maxHp": 80, "energy": 3, "seed": "SEED2"},
+        "enemies": [{"id": "NIBBIT:1", "name": "Nibbit", "hp": 44, "maxHp": 44}],
+        "options": [
+            {"key": "hand:1:STRIKE_IRONCLAD", "id": "STRIKE_IRONCLAD", "kind": "card", "name": "Strike", "playable": true, "enabled": true},
+            {"key": "END_TURN", "id": "END_TURN", "kind": "endTurn", "name": "End Turn", "enabled": true}
+        ]
+    });
+    let pkt = SpireNetObsPacket {
+        session: "sn-race".into(),
+        screen: "combat".into(),
+        state: "ask".into(),
+        game: "sn-race-1".into(),
+        decision_hash: 123456,
+        reset_flags: 134216475,
+        character: "IRONCLAD".into(),
+        is_combat: true,
+        ..Default::default()
+    };
+    let key = pkt.eval_key();
+
+    coach.stage_spirenet_obs(pkt);
+    coach.update(&frame);
+    let rev_before = coach.scene_revision();
+
+    // Simulate a follow-up frame arriving while SpireNet inference is still running (bumps rev).
+    frame["run"]["block"] = json!(5);
+    coach.update(&frame);
+    assert!(coach.scene_revision() > rev_before);
+
+    // Inference completes after the rev bump; it must still apply instead of being dropped.
+    coach.set_offline(false);
+    coach.handle(Event::SpireNetRl(
+        key.clone(),
+        crate::rl::RlRecommendation {
+            engine_kind: RlEngineKind::SpireNet,
+            brain: "spirenet".into(),
+            coverage: crate::rl::RlCoverage::Exact,
+            choice: Some("hand:1:STRIKE_IRONCLAD".into()),
+            choices: Vec::new(),
+            target: Some("NIBBIT:1".into()),
+            win_rate: Some(90.2),
+            win_rate_delta: None,
+            state_value: Some(1.05),
+            expected_hp: Some(0.875),
+            floors_pred: Some(43.5),
+            entropy: Some(0.5),
+            entropy_norm: Some(0.4),
+            is_close_call: false,
+            model_label: "SpireNet IRONCLAD (IRONCLAD-s49r4)".into(),
+            pv: vec![crate::rl::types::RlStep {
+                key: "hand:1:STRIKE_IRONCLAD".into(),
+                target: "NIBBIT:1".into(),
+                label: "Strike → Nibbit".into(),
+            }],
+            is_lethal: false,
+            candidates: vec![crate::rl::types::RlCandidate {
+                key: "hand:1:STRIKE_IRONCLAD".into(),
+                label: "Strike → Nibbit".into(),
+                target: Some("NIBBIT:1".into()),
+                prob: 0.72,
+                win_rate: Some(90.2),
+                delta_wr: None,
+                delta_logit: Some(0.0),
+                banned: false,
+                is_best: true,
+            }],
+            route_nodes: Vec::new(),
+            latency_ms: 42,
+            note: String::new(),
+            fingerprint: "spirenet:sn-race-1:123456:hand:1:STRIKE_IRONCLAD:NIBBIT:1".into(),
+        },
+    ));
+
+    let advice = coach.advice.as_ref().expect("SpireNet advice must apply after rev bump");
+    let rl = advice.rl.as_ref().unwrap();
+    assert!((rl.expected_hp.unwrap() - 70.0).abs() < 0.01, "0.875 * 80 maxHp must scale to 70 HP");
+    assert_eq!(advice.choice.as_deref(), Some("hand:1:STRIKE_IRONCLAD"));
+    let step_label = &advice.combat_plan.as_ref().unwrap().steps[0].label;
+    assert_eq!(step_label.matches("Nibbit").count(), 1, "must not duplicate target suffix");
+
+    // Another harmless frame update with the same obs must re-apply synchronously from cache.
+    frame["run"]["block"] = json!(6);
+    coach.update(&frame);
+    assert!(coach.advice.as_ref().and_then(|a| a.rl.as_ref()).is_some());
+}

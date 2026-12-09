@@ -123,9 +123,11 @@ internal sealed class Publisher : IDisposable {
             if (ipcStream == null) return false;
             try {
                 ReadOnlySpan<byte> suffix = "}\n"u8;
-                ipcStream.Write(prefix);
-                ipcStream.Write(payloadJson);
-                ipcStream.Write(suffix);
+                byte[] frame = new byte[prefix.Length + payloadJson.Length + suffix.Length];
+                prefix.CopyTo(frame);
+                Buffer.BlockCopy(payloadJson, 0, frame, prefix.Length, payloadJson.Length);
+                suffix.CopyTo(frame.AsSpan(prefix.Length + payloadJson.Length));
+                ipcStream.Write(frame, 0, frame.Length);
                 ipcStream.Flush();
                 return true;
             } catch (Exception) {
@@ -143,6 +145,7 @@ internal sealed class Publisher : IDisposable {
 
     private void WriteLoop() {
         byte[]? previous = null;
+        byte[]? lastSpireNetObsWire = null;
         long lastWrite = -2000;
         string target = Path.Combine(directory, "bridge-v1.json");
         string pending = target + "." + Environment.ProcessId + ".tmp";
@@ -158,15 +161,19 @@ internal sealed class Publisher : IDisposable {
                 if (frame == null && spirenetObs == null && stopping) break;
             }
             long now = Environment.TickCount64;
-            if (EnsureIpc(now)) previous = null;
+            bool reconnected = EnsureIpc(now);
+            if (reconnected) previous = null;
             if (ipcStream == null) Hud.Poll(directory);
             if (spirenetObs != null) {
                 try {
                     byte[] obsWire = JsonSerializer.SerializeToUtf8Bytes(spirenetObs);
+                    lastSpireNetObsWire = obsWire;
                     TryPushSpireNetObs(obsWire);
                 } catch (Exception ex) {
                     Diagnostics.Warn("publisher.spirenet_obs", ex);
                 }
+            } else if (reconnected && lastSpireNetObsWire != null) {
+                TryPushSpireNetObs(lastSpireNetObsWire);
             }
             if (frame == null) continue;
             try {
@@ -245,7 +252,7 @@ public static class Bridge {
         }
         attachedTree = null;
         SpireNetObsHost.Dispose();
-        hud.Close();
+        hud.Shutdown();
         publisher.Offer(Base(false));
         publisher.Dispose();
         publisher = null;
@@ -296,6 +303,7 @@ public static class Bridge {
         }, now);
         Read("readers", () => FeatureRouter.Capture(frame, scene, (name, read) => Read(name, read, now), capabilities), now);
         Read("spirenetObs", () => SpireNetObsHost.OnSample(frame, session, gameVersion, publisher), now);
+        Read("topBarWinRate", () => hud.SyncTopBar(frame, session, publisher.Hud), now);
         if (Read("runHud", () => {
             if (hud.Update(frame, scene, session, publisher.Hud)) capabilities.Add("runHud");
         }, now) == false) {

@@ -17,6 +17,7 @@ internal static class Diagnostics {
         long now = System.Environment.TickCount64;
         if (LastLogged.TryGetValue(key, out long prev) && now - prev < ThrottleMs) return;
         LastLogged[key] = now;
+        GD.Print($"[Spirepilot][WARN] {key}: {message}");
         GD.PrintErr($"[Spirepilot] {key}: {message}");
     }
 
