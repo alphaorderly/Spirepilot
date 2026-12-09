@@ -14,7 +14,7 @@ concurrency:
 jobs:
   package-windows:
     name: Spirepilot-Windows-x64-Setup.exe
-    runs-on: windows-2022
+    runs-on: blacksmith-4vcpu-windows-2025
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -67,7 +67,7 @@ jobs:
 
   package-macos:
     name: Spirepilot-macOS-arm64.zip
-    runs-on: macos-26
+    runs-on: blacksmith-6vcpu-macos-26
     timeout-minutes: 45
     outputs:
       started: ${{ steps.mark-started.outputs.started }}
@@ -112,7 +112,7 @@ jobs:
       ${{ !cancelled()
           && (needs.package-macos.result == 'cancelled' || needs.package-macos.result == 'failure')
           && needs.package-macos.outputs.started != 'true' }}
-    runs-on: macos-15
+    runs-on: blacksmith-6vcpu-macos-15
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -152,12 +152,12 @@ jobs:
           && needs.package-windows.result == 'success'
           && (needs.package-macos.result == 'success' || needs.package-macos-fallback.result == 'success') }}
     needs: [package-windows, package-macos, package-macos-fallback]
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     permissions:
       contents: write
       actions: read
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: useblacksmith/checkout@v1
         with:
           persist-credentials: false
       - name: Publish versioned release
