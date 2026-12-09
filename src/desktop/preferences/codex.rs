@@ -1,6 +1,8 @@
 use super::super::{
-    style_kit::{section_box, singleline_input, ui_button, ui_ledger_row, FrameTone},
-    theme::{tr, CAUTION, GOLD, INK, MUTED, POSITIVE},
+    style_kit::{
+        bevel_box, section_box, singleline_input, ui_button, ui_divider, ui_ledger_row, FrameTone,
+    },
+    theme::{tr, BG, CAUTION, GOLD, INK, MUTED, POSITIVE},
 };
 use super::Preferences;
 use crate::coach::{Coach, CodexConnection};
@@ -60,7 +62,9 @@ impl Preferences {
                     "https://spire-codex.com/profile",
                 );
 
-                ui.add_space(4.0);
+                ui.add_space(2.0);
+                ui_divider(ui, FrameTone::Iron);
+                ui.add_space(2.0);
                 let input = ui.add(
                     singleline_input(
                         &mut self.codex_key,
@@ -116,40 +120,6 @@ impl Preferences {
                         self.notice.clear();
                         coach.test_codex_connection(&self.codex_key);
                     }
-                    if has_codex {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui_button(
-                                ui,
-                                if self.confirm_delete_codex_key {
-                                    tr(en, "키 삭제 확인", "Confirm deletion")
-                                } else {
-                                    tr(en, "키 삭제", "Delete key")
-                                },
-                                FrameTone::Crimson,
-                                true,
-                            )
-                            .clicked()
-                            {
-                                if self.confirm_delete_codex_key {
-                                    self.confirm_delete_codex_key = false;
-                                    self.notice = coach
-                                        .remove_codex_key()
-                                        .map(|_| {
-                                            self.codex_key.clear();
-                                            tr(
-                                                en,
-                                                "Spire Codex API 키를 삭제했습니다. 공개 API로 전환됩니다.",
-                                                "Spire Codex API key removed. Switched to public API.",
-                                            )
-                                            .into()
-                                        })
-                                        .unwrap_or_else(|e| e);
-                                } else {
-                                    self.confirm_delete_codex_key = true;
-                                }
-                            }
-                        });
-                    }
                 });
                 match &coach.codex_connection {
                     CodexConnection::Idle => {}
@@ -160,11 +130,78 @@ impl Preferences {
                         });
                     }
                     CodexConnection::Finished(Ok(message)) => {
-                        ui.colored_label(POSITIVE, message);
+                        bevel_box(
+                            ui,
+                            FrameTone::Iron,
+                            BG,
+                            false,
+                            egui::Margin::symmetric(12, 8),
+                            None,
+                            |ui| {
+                                ui.colored_label(POSITIVE, message);
+                            },
+                        );
                     }
                     CodexConnection::Finished(Err(message)) => {
-                        ui.colored_label(CAUTION, message);
+                        bevel_box(
+                            ui,
+                            FrameTone::Crimson,
+                            BG,
+                            false,
+                            egui::Margin::symmetric(12, 8),
+                            None,
+                            |ui| {
+                                ui.colored_label(CAUTION, message);
+                            },
+                        );
                     }
+                }
+                if has_codex {
+                    ui.add_space(4.0);
+                    ui_divider(ui, FrameTone::Iron);
+                    ui.horizontal(|ui| {
+                        if ui_button(
+                            ui,
+                            if self.confirm_delete_codex_key {
+                                tr(en, "키 삭제 확인", "Confirm deletion")
+                            } else {
+                                tr(en, "키 삭제", "Delete key")
+                            },
+                            FrameTone::Crimson,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            if self.confirm_delete_codex_key {
+                                self.confirm_delete_codex_key = false;
+                                self.notice = coach
+                                    .remove_codex_key()
+                                    .map(|_| {
+                                        self.codex_key.clear();
+                                        tr(
+                                            en,
+                                            "Spire Codex API 키를 삭제했습니다. 공개 API로 전환됩니다.",
+                                            "Spire Codex API key removed. Switched to public API.",
+                                        )
+                                        .into()
+                                    })
+                                    .unwrap_or_else(|e| e);
+                            } else {
+                                self.confirm_delete_codex_key = true;
+                            }
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                egui::RichText::new(tr(
+                                    en,
+                                    "삭제 시 공개 API로 전환",
+                                    "Reverts to public API",
+                                ))
+                                .size(11.5)
+                                .color(MUTED),
+                            );
+                        });
+                    });
                 }
             },
         );

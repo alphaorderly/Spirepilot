@@ -1,18 +1,21 @@
 use super::super::{
     art_cache::ArtCache,
-    icons::{self, UiIcon},
-    style_kit::{bevel_box, format_encounter_risk, ui_bar_note, ui_divider, FrameTone},
-    theme::{
-        bold_font, tr, BG, BLOCK_COLOR, CAUTION, DANGER, DIM, GOLD, GOLD_DIM, INK, MUTED, OUTLINE,
-        POSITIVE, SURFACE, SURFACE_ALT,
+    style_kit::{
+        bevel_box, format_encounter_risk, item_card, section_box_with_meta, three_column_strip,
+        two_column_split_with, ui_bar_note, ui_divider, ui_kpi_card, ui_pill_badge,
+        ui_shortcut_chip, ui_step_badge, ui_tab_button, FrameTone,
     },
+    theme::{
+        bold_font, mono_font, smart_font, tr, BG, BLOCK_COLOR, CAUTION, DANGER, DIM, GOLD,
+        GOLD_STROKE, GOLD_TINT, HAIRLINE, HAIRLINE_SUBTLE, INK, MUTED, POSITIVE, SURFACE,
+    },
+};
+use super::drawers::{
+    paint_slim_hp_bar, show_ai_explanation_card, show_inventory_drawers, show_party_roster_card,
 };
 use super::show_option_cards;
 use crate::coach::Advice;
-use eframe::egui::{
-    self, pos2, vec2, Align2, Color32, Margin, Rect, RichText, Sense,
-    Stroke, Ui,
-};
+use eframe::egui::{self, pos2, vec2, Align, CornerRadius, Layout, Margin, RichText, Sense, Stroke, Ui};
 use serde_json::Value;
 
 pub(crate) fn incoming_damage(state: &Value) -> Option<i64> {
@@ -25,62 +28,6 @@ pub(crate) fn incoming_damage(state: &Value) -> Option<i64> {
             Some(damage.saturating_mul(hits))
         })
         .reduce(i64::saturating_add)
-}
-
-fn paint_hp_bar(ui: &mut Ui, hp: i64, max_hp: i64, block: i64, width: f32, height: f32) {
-    let safe_max = max_hp.max(1);
-    let safe_hp = hp.clamp(0, safe_max);
-    let ratio = (safe_hp as f32 / safe_max as f32).clamp(0.0, 1.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-    let p = ui.painter();
-    p.rect_filled(rect, 4.0, BG);
-    let inner = rect.shrink(1.5);
-    if ratio > 0.0 {
-        let fill_w = (inner.width() * ratio).max(3.0);
-        let fill_rect = Rect::from_min_size(inner.min, vec2(fill_w, inner.height()));
-        let fill_col = if block > 0 {
-            Color32::from_rgb(56, 118, 156)
-        } else if ratio < 0.35 {
-            Color32::from_rgb(206, 68, 68)
-        } else if ratio < 0.60 {
-            Color32::from_rgb(194, 126, 52)
-        } else {
-            Color32::from_rgb(176, 62, 62)
-        };
-        p.rect_filled(fill_rect, 2.5, fill_col);
-    }
-    if block > 0 {
-        let shield_w = (inner.width() * (block as f32 / safe_max as f32).clamp(0.15, 1.0)).min(inner.width());
-        let shield_rect = Rect::from_min_size(pos2(inner.left(), inner.bottom() - 3.0), vec2(shield_w, 3.0));
-        p.rect_filled(shield_rect, 1.0, BLOCK_COLOR);
-    }
-    let rim = if block > 0 {
-        BLOCK_COLOR
-    } else if ratio < 0.35 && safe_hp > 0 {
-        DANGER
-    } else {
-        OUTLINE
-    };
-    p.rect_stroke(rect, 4.0, Stroke::new(1.0_f32, rim), egui::StrokeKind::Inside);
-    let label = if block > 0 {
-        format!("{safe_hp}/{safe_max} (+{block})")
-    } else {
-        format!("{safe_hp}/{safe_max}")
-    };
-    p.text(
-        rect.center() + vec2(1.0, 1.0),
-        Align2::CENTER_CENTER,
-        &label,
-        bold_font(11.5),
-        Color32::from_rgba_unmultiplied(0, 0, 0, 210),
-    );
-    p.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        label,
-        bold_font(11.5),
-        INK,
-    );
 }
 
 fn intent_art_key(kind: &str, damage: Option<i64>, hits: i64) -> String {
@@ -99,6 +46,7 @@ fn intent_art_key(kind: &str, damage: Option<i64>, hits: i64) -> String {
     format!("intent:{lower}")
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn show_combat(
     ui: &mut Ui,
     state: &Value,
@@ -107,315 +55,632 @@ pub(super) fn show_combat(
     en: bool,
     force_details: bool,
     expanded_offer: &mut Option<String>,
+    show_hand_tab: &mut bool,
+    show_metrics_detail: &mut bool,
+    show_inventory: bool,
 ) {
     let run = &state["run"];
     let block = run["block"].as_i64().unwrap_or(0);
     let choice = advice.and_then(|a| a.choice.as_deref());
     let target_id = advice.and_then(Advice::combat_target);
-    if let Some(plan) = advice.and_then(|a| a.combat_plan.as_ref()) {
-        if plan.is_local_lethal && !plan.steps.is_empty() {
-            let next_label = plan
-                .steps
-                .get(plan.next)
-                .or_else(|| plan.steps.first())
-                .map(|s| s.label.as_str())
-                .unwrap_or("");
-            ui.horizontal_wrapped(|ui| {
-                icons::show(ui, UiIcon::LethalEmblem, 18.0);
-                ui.label(
-                    RichText::new(format!(
-                        "{} · {next_label}",
-                        tr(en, "RL 킬각", "RL Lethal"),
-                    ))
-                    .font(bold_font(13.5))
-                    .color(GOLD),
-                );
-            });
-            ui.add_space(4.0);
-        }
-    }
-    if let Some(plan) = advice.and_then(|a| a.combat_plan.as_ref()) {
-        if let Some(b) = &plan.briefing {
-            bevel_box(
-                ui,
-                FrameTone::Gold,
-                SURFACE,
-                false,
-                Margin::symmetric(20, 16),
-                Some(tr(en, "턴 전략 브리핑", "Turn briefing")),
-                |ui| {
-                    ui.spacing_mut().item_spacing.y = 6.0;
-                    ui.label(RichText::new(&b.headline).font(bold_font(17.0)).color(GOLD));
-                    if !b.summary.is_empty() {
-                        ui.label(RichText::new(&b.summary).size(14.0).color(INK));
-                    }
-                    if !b.priority_target_name.is_empty() {
-                        ui.add_space(2.0);
-                        ui.horizontal_wrapped(|ui| {
-                            icons::show(ui, UiIcon::FocusTarget, 16.0);
-                            ui.label(
-                                RichText::new(format!(
-                                    "{}: {}{}",
-                                    tr(en, "우선 목표", "Priority target"),
-                                    b.priority_target_name,
-                                    if b.target_reason.is_empty() {
-                                        String::new()
-                                    } else {
-                                        format!(" — {}", b.target_reason)
-                                    }
-                                ))
-                                .size(13.5)
-                                .color(INK),
-                            );
-                        });
-                    }
-                    if !b.card_guides.is_empty() {
-                        ui_divider(ui, FrameTone::Iron);
-                        for g in &b.card_guides {
-                            let role_lbl = match g.role.as_str() {
-                                "opener" => tr(en, "선행", "Opener"),
-                                "core" => tr(en, "핵심", "Core"),
-                                "finisher" => tr(en, "마무리", "Finish"),
-                                "defend" => tr(en, "방어", "Defend"),
-                                "hold" => tr(en, "보류", "Hold"),
-                                _ => tr(en, "선택", "Optional"),
-                            };
-                            let col = match g.role.as_str() {
-                                "hold" => MUTED,
-                                "opener" | "core" | "finisher" => GOLD,
-                                "defend" => POSITIVE,
-                                _ => INK,
-                            };
-                            let target_part = if g.target_label.is_empty() {
-                                String::new()
-                            } else {
-                                format!(" → {}", g.target_label)
-                            };
-                            let line = if g.note.is_empty() {
-                                format!("[{role_lbl}] {}{target_part}", g.label)
-                            } else {
-                                format!("[{role_lbl}] {}{target_part} · {}", g.label, g.note)
-                            };
-                            ui.label(
-                                RichText::new(line)
-                                    .size(13.5)
-                                    .color(if g.playable { col } else { DIM }),
-                            );
-                        }
-                    }
-                    if !b.contingencies.is_empty() {
-                        ui_divider(ui, FrameTone::Iron);
-                        for tip in &b.contingencies {
-                            ui.label(RichText::new(format!("• {tip}")).size(13.0).color(MUTED));
-                        }
-                    }
-                    if let Some(hint) = &b.stale_hint {
-                        ui.label(RichText::new(hint).size(12.5).color(CAUTION));
-                    }
-                },
-            );
-            ui.add_space(12.0);
-        } else {
-            if plan.steps.len() == 1 {
-                ui.label(
-                    RichText::new(format!("▶ {}", plan.steps[0].label))
-                        .font(bold_font(14.5))
-                        .color(GOLD),
-                );
-            } else {
-                for (i, line) in plan.lines().into_iter().enumerate() {
-                    ui.label(RichText::new(line).color(if i == plan.next { GOLD } else { MUTED }));
-                }
-            }
-            if let Some(a) = advice {
-                ui_bar_note(ui, GOLD_DIM, &a.detail, INK);
-            }
-            ui.add_space(6.0);
-        }
-    }
+    let rl = advice.and_then(|a| a.rl.as_ref()).filter(|r| r.coverage.is_supported());
+    let plan = advice.and_then(|a| a.combat_plan.as_ref());
+    let options = state["options"].as_array().map(Vec::as_slice).unwrap_or_default();
 
-    // Multiplayer Party Roster card (when co-op allies exist)
-    if let Some(allies) = state["allies"].as_array() {
-        let others: Vec<&Value> = allies.iter().filter(|a| a["isSelf"] != true).collect();
-        if !others.is_empty() {
+    // Top 3 KPI Stat Cards matching `02-live-combat.svg`
+    let wr_primary = rl
+        .and_then(|r| r.win_rate)
+        .map(|w| format!("{w:.1}%"))
+        .unwrap_or_else(|| "—".into());
+    let wr_delta = rl
+        .and_then(|r| r.win_rate_delta)
+        .filter(|d| d.abs() >= 0.05)
+        .map(|d| (format!("{d:+.1}%"), if d >= 0.0 { POSITIVE } else { DANGER }));
+    let v_tag = rl
+        .and_then(|r| r.state_value)
+        .map(|v| format!("V {v:+.2}"));
+
+    let incoming = incoming_damage(state).unwrap_or(0);
+    let incoming_primary = if en {
+        format!("{incoming} dmg")
+    } else {
+        format!("{incoming} 피해")
+    };
+    let incoming_col = if incoming > block { INK } else { POSITIVE };
+    let block_tag = if en {
+        format!("Block {block}")
+    } else {
+        format!("방어도 {block}")
+    };
+    let post_hp_sub = if let Some(hp) = rl.and_then(|r| r.expected_hp) {
+        Some((
+            if en {
+                format!("Post-HP {hp:.0}")
+            } else {
+                format!("전투 후 {hp:.0}")
+            },
+            MUTED,
+        ))
+    } else {
+        let hp_loss = (incoming - block).max(0);
+        Some((
+            if en {
+                format!("{hp_loss} HP lost")
+            } else {
+                format!("예상 피해 {hp_loss}")
+            },
+            if hp_loss == 0 { POSITIVE } else { DANGER },
+        ))
+    };
+
+    let (rec_primary, rec_sub) = if let Some(p) = plan.filter(|p| p.is_local_lethal) {
+        let prob = rl
+            .and_then(|r| r.candidates.first())
+            .map(|c| format!("{:.0}% prob", c.prob * 100.0))
+            .unwrap_or_else(|| {
+                if en {
+                    format!("{} steps", p.steps.len())
+                } else {
+                    format!("{}단계", p.steps.len())
+                }
+            });
+        (tr(en, "RL 킬각", "RL Lethal").to_owned(), Some((prob, POSITIVE)))
+    } else if let Some(top) = rl.and_then(|r| r.candidates.first()) {
+        let short = top.label.chars().take(16).collect::<String>();
+        (
+            short,
+            Some((format!("{:.0}% prob", top.prob * 100.0), POSITIVE)),
+        )
+    } else if let Some(p) = plan.and_then(|p| p.steps.get(p.next).or_else(|| p.steps.first())) {
+        (p.label.chars().take(18).collect::<String>(), None)
+    } else if let Some(a) = advice.filter(|a| !a.title.is_empty()) {
+        (a.title.chars().take(18).collect::<String>(), None)
+    } else {
+        (tr(en, "대기 중", "Ready").to_owned(), None)
+    };
+    let ent_tag = rl
+        .and_then(|r| r.entropy_norm)
+        .map(|e| format!("{} {:.0}%", tr(en, "엔트로피", "Entropy"), e * 100.0));
+
+    three_column_strip(
+        ui,
+        14.0,
+        |ui| {
+            ui_kpi_card(
+                ui,
+                tr(en, "런 승률 · P(Win)", "Run win rate · P(Win)"),
+                v_tag.as_deref().map(|s| (s, DIM)),
+                &wr_primary,
+                INK,
+                wr_delta.as_ref().map(|(s, c)| (s.as_str(), *c)),
+                false,
+            );
+        },
+        |ui| {
+            ui_kpi_card(
+                ui,
+                tr(en, "예고 피해", "Incoming threat"),
+                Some((&block_tag, BLOCK_COLOR)),
+                &incoming_primary,
+                incoming_col,
+                post_hp_sub.as_ref().map(|(s, c)| (s.as_str(), *c)),
+                false,
+            );
+        },
+        |ui| {
+            ui_kpi_card(
+                ui,
+                tr(en, "RL 추천", "RL recommendation"),
+                ent_tag.as_deref().map(|s| (s, DIM)),
+                &rec_primary,
+                INK,
+                rec_sub.as_ref().map(|(s, c)| (s.as_str(), *c)),
+                true,
+            );
+        },
+    );
+
+    ui.add_space(14.0);
+
+    let has_plan_view = plan.is_some_and(|p| p.briefing.is_some() || !p.steps.is_empty());
+
+    two_column_split_with(
+        ui,
+        660.0,
+        0.65,
+        14.0,
+        art,
+        |ui, art| {
+            // Left Column: Turn Sequence / Hand Card
             bevel_box(
                 ui,
                 FrameTone::Iron,
                 SURFACE,
                 false,
-                Margin::symmetric(16, 12),
-                Some(tr(en, "파티 현황", "Party")),
+                Margin::symmetric(18, 14),
+                None,
                 |ui| {
-                    for ally in others {
-                        ui.horizontal_wrapped(|ui| {
-                            if let Some(ch) = ally["character"].as_str() {
-                                let id = ch.trim_start_matches("CHARACTER.");
-                                if let Some(tex) = art.get(&format!("emblem:{id}")) {
-                                    ui.image((tex.id(), vec2(20.0, 20.0)));
-                                }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(tr(en, "턴 시퀀스", "Turn sequence"))
+                                .font(bold_font(15.0))
+                                .color(INK),
+                        );
+                        if has_plan_view {
+                            ui.add_space(6.0);
+                            let step_n = plan.map(|p| p.steps.len()).unwrap_or(0);
+                            let plan_lbl = if en {
+                                format!("Plan · {step_n} steps")
+                            } else {
+                                format!("플랜 · {step_n}단계")
+                            };
+                            if ui_tab_button(ui, &plan_lbl, !*show_hand_tab).clicked() {
+                                *show_hand_tab = false;
                             }
-                            if ally["ready"] == true {
-                                icons::show(ui, UiIcon::CheckMark, 14.0);
+                            let hand_lbl = if en {
+                                format!("Hand ({})", options.len())
+                            } else {
+                                format!("손패 ({})", options.len())
+                            };
+                            if ui_tab_button(ui, &hand_lbl, *show_hand_tab).clicked() {
+                                *show_hand_tab = true;
                             }
-                            ui.label(
-                                RichText::new(ally["name"].as_str().unwrap_or("—"))
-                                    .font(bold_font(13.5))
-                                    .color(INK),
+                        }
+                        if let Some(r) = rl {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let tag = if !r.model_label.is_empty() {
+                                    format!("{} · {}ms", r.model_label, r.latency_ms)
+                                } else {
+                                    format!("{}ms", r.latency_ms)
+                                };
+                                ui.label(RichText::new(tag).font(mono_font(11.5)).color(DIM));
+                            });
+                        }
+                    });
+                    ui_divider(ui, FrameTone::Iron);
+                    ui.add_space(4.0);
+
+                    if let Some(meta) = advice.and_then(|a| a.meta.as_ref()) {
+                        if !meta.encounter_risks.is_empty() {
+                            ui_bar_note(
+                                ui,
+                                DANGER,
+                                &format_encounter_risk(&meta.encounter_risks[0], "combat", en),
+                                MUTED,
                             );
-                            if let (Some(hp), Some(max_hp)) = (ally["hp"].as_i64(), ally["maxHp"].as_i64()) {
-                                paint_hp_bar(ui, hp, max_hp, ally["block"].as_i64().unwrap_or(0), 132.0, 18.0);
-                            }
-                            if let Some(e) = ally["energy"].as_i64() {
-                                let max_e = ally["maxEnergy"].as_i64().unwrap_or(3);
-                                let ch = ally["character"].as_str().unwrap_or("colorless");
-                                if let Some(tex) = art.get(&format!("energy:{ch}")).or_else(|| art.get("energy:colorless")) {
-                                    ui.image((tex.id(), vec2(15.0, 15.0)));
+                            ui.add_space(6.0);
+                        }
+                    }
+
+                    if has_plan_view && !*show_hand_tab {
+                        if let Some(p) = plan {
+                            if let Some(b) = &p.briefing {
+                                // Briefing Mode
+                                ui.label(
+                                    RichText::new(&b.headline)
+                                        .font(bold_font(15.5))
+                                        .color(GOLD),
+                                );
+                                if !b.summary.is_empty() {
+                                    ui.add_space(2.0);
+                                    ui.label(RichText::new(&b.summary).size(13.0).color(INK));
                                 }
-                                ui.label(RichText::new(format!("{e}/{max_e}")).font(bold_font(12.5)).color(GOLD));
-                            }
-                            if let Some(s) = ally["stars"].as_i64().filter(|&s| s > 0) {
-                                if let Some(tex) = art.get("energy:star") {
-                                    ui.image((tex.id(), vec2(14.0, 14.0)));
+                                if !b.priority_target_name.is_empty() {
+                                    ui.add_space(4.0);
+                                    ui_bar_note(
+                                        ui,
+                                        GOLD,
+                                        &format!(
+                                            "{}: {}{}",
+                                            tr(en, "우선 목표", "Priority target"),
+                                            b.priority_target_name,
+                                            if b.target_reason.is_empty() {
+                                                String::new()
+                                            } else {
+                                                format!(" — {}", b.target_reason)
+                                            }
+                                        ),
+                                        INK,
+                                    );
                                 }
-                                ui.label(RichText::new(format!("{s}")).font(bold_font(12.5)).color(GOLD));
-                            }
-                            if let Some(powers) = ally["powers"].as_array() {
-                                for pw in powers.iter().take(5) {
-                                    if let Some(pid) = pw["id"].as_str() {
-                                        if let Some(tex) = art.get(&format!("power:{pid}")) {
-                                            ui.image((tex.id(), vec2(16.0, 16.0)));
-                                        }
-                                        let amt = pw["amount"].as_i64().unwrap_or(0);
-                                        if amt != 0 {
-                                            ui.label(RichText::new(format!("{amt}")).size(11.5).color(MUTED));
-                                        }
+                                if !b.card_guides.is_empty() {
+                                    ui.add_space(6.0);
+                                    for (idx, g) in b.card_guides.iter().enumerate() {
+                                        let active = idx == 0 && g.playable;
+                                        item_card(
+                                            ui,
+                                            if active { FrameTone::Gold } else { FrameTone::Iron },
+                                            active,
+                                            Margin::symmetric(12, 10),
+                                            |ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui_step_badge(ui, idx + 1, active);
+                                                    ui.add_space(4.0);
+                                                    ui.vertical(|ui| {
+                                                        ui.horizontal_wrapped(|ui| {
+                                                            ui.label(
+                                                                RichText::new(&g.label)
+                                                                    .font(bold_font(13.5))
+                                                                    .color(if g.playable { INK } else { DIM }),
+                                                            );
+                                                            if !g.target_label.is_empty() {
+                                                                ui.label(
+                                                                    RichText::new(format!("→ {}", g.target_label))
+                                                                        .font(mono_font(11.5))
+                                                                        .color(POSITIVE),
+                                                                );
+                                                            }
+                                                        });
+                                                        if !g.note.is_empty() {
+                                                            ui.label(
+                                                                RichText::new(&g.note)
+                                                                    .size(12.0)
+                                                                    .color(MUTED),
+                                                            );
+                                                        }
+                                                    });
+                                                });
+                                            },
+                                        );
+                                        ui.add_space(6.0);
                                     }
                                 }
+                                if !b.contingencies.is_empty() {
+                                    for tip in &b.contingencies {
+                                        ui.label(RichText::new(format!("• {tip}")).size(12.0).color(MUTED));
+                                    }
+                                }
+                                if let Some(hint) = &b.stale_hint {
+                                    ui.label(RichText::new(hint).size(11.5).color(CAUTION));
+                                }
+                            } else {
+                                // Sequenced Steps matching `02-live-combat.svg`
+                                for (idx, step) in p.steps.iter().enumerate() {
+                                    let is_next = idx == p.next;
+                                    let tone = if is_next {
+                                        FrameTone::Gold
+                                    } else {
+                                        FrameTone::Iron
+                                    };
+                                    let matched_opt = options.iter().find(|o| {
+                                        o["key"].as_str() == Some(step.key.as_str())
+                                            || o["name"].as_str() == Some(step.label.as_str())
+                                    });
+                                    let cost_txt = matched_opt
+                                        .and_then(|o| o["cost"].as_i64())
+                                        .map(|c| {
+                                            if en {
+                                                format!("{c} Energy")
+                                            } else {
+                                                format!("에너지 {c}")
+                                            }
+                                        })
+                                        .unwrap_or_default();
+                                    let desc_txt = if !step.why.is_empty() {
+                                        step.why.clone()
+                                    } else {
+                                        matched_opt
+                                            .and_then(|o| o["description"].as_str())
+                                            .map(crate::coach::plain)
+                                            .unwrap_or_default()
+                                    };
+                                    let target_txt = (!step.target.is_empty())
+                                        .then(|| {
+                                            let tid = step.target.as_str();
+                                            let tname = state["enemies"]
+                                                .as_array()
+                                                .and_then(|es| {
+                                                    es.iter().find(|e| e["id"].as_str() == Some(tid))
+                                                })
+                                                .and_then(|e| e["name"].as_str())
+                                                .unwrap_or(tid);
+                                            format!("{} · {tname}", tr(en, "목표", "Target"))
+                                        })
+                                        .unwrap_or_default();
+
+                                    item_card(
+                                        ui,
+                                        tone,
+                                        is_next,
+                                        Margin::symmetric(12, 10),
+                                        |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui_step_badge(ui, idx + 1, is_next);
+                                                ui.add_space(6.0);
+                                                ui.vertical(|ui| {
+                                                    ui.horizontal(|ui| {
+                                                        ui.label(
+                                                            RichText::new(&step.label)
+                                                                .font(bold_font(14.0))
+                                                                .color(INK),
+                                                        );
+                                                        if is_next {
+                                                            let badge = rl
+                                                                .and_then(|r| r.candidates.first())
+                                                                .map(|c| {
+                                                                    format!(
+                                                                        "{} · {:.0}%",
+                                                                        tr(en, "추천 플레이", "PLAY #1"),
+                                                                        c.prob * 100.0
+                                                                    )
+                                                                })
+                                                                .unwrap_or_else(|| {
+                                                                    tr(en, "추천 플레이", "PLAY #1").to_owned()
+                                                                });
+                                                            ui.label(
+                                                                RichText::new(badge)
+                                                                    .font(mono_font(11.5))
+                                                                    .color(POSITIVE),
+                                                            );
+                                                        }
+                                                        if !cost_txt.is_empty() {
+                                                            ui.with_layout(
+                                                                Layout::right_to_left(Align::Center),
+                                                                |ui| {
+                                                                    ui.label(
+                                                                        RichText::new(&cost_txt)
+                                                                            .font(mono_font(11.5))
+                                                                            .color(if is_next { GOLD } else { MUTED }),
+                                                                    );
+                                                                },
+                                                            );
+                                                        }
+                                                    });
+                                                    ui.horizontal(|ui| {
+                                                        if !desc_txt.is_empty() {
+                                                            ui.label(
+                                                                RichText::new(&desc_txt)
+                                                                    .size(12.0)
+                                                                    .color(MUTED),
+                                                            );
+                                                        }
+                                                        if !target_txt.is_empty() {
+                                                            ui.with_layout(
+                                                                Layout::right_to_left(Align::Center),
+                                                                |ui| {
+                                                                    ui.label(
+                                                                        RichText::new(&target_txt)
+                                                                            .font(mono_font(11.5))
+                                                                            .color(POSITIVE),
+                                                                    );
+                                                                },
+                                                            );
+                                                        }
+                                                    });
+                                                });
+                                            });
+                                        },
+                                    );
+                                    ui.add_space(6.0);
+                                }
+                                if let Some(a) = advice.filter(|a| !a.detail.is_empty()) {
+                                    ui_bar_note(ui, GOLD, &a.detail, MUTED);
+                                }
                             }
-                        });
-                        ui.add_space(3.0);
+                        }
+                    } else {
+                        show_option_cards(
+                            ui,
+                            state,
+                            advice,
+                            art,
+                            en,
+                            force_details,
+                            expanded_offer,
+                            tr(en, "추천 플레이", "PLAY"),
+                            choice,
+                        );
                     }
+
+                    // Detailed RL Candidates Strip matching `02-live-combat.svg`
+                    if let Some(r) = rl.filter(|r| !r.candidates.is_empty()) {
+                        ui.add_space(4.0);
+                        ui_divider(ui, FrameTone::Iron);
+                        ui.horizontal(|ui| {
+                            let hdr = tr(
+                                en,
+                                "상위 RL 후보 (상세 메트릭)",
+                                "Top RL candidates (Detailed metrics)",
+                            );
+                            ui.label(RichText::new(hdr).font(bold_font(12.5)).color(MUTED));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let toggle_lbl = if *show_metrics_detail {
+                                    tr(en, "접기", "Hide")
+                                } else {
+                                    tr(en, "펼치기", "Show")
+                                };
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(toggle_lbl).size(11.5).color(DIM),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .clicked()
+                                {
+                                    *show_metrics_detail = !*show_metrics_detail;
+                                }
+                            });
+                        });
+                        let limit = if *show_metrics_detail { 6 } else { 3 };
+                        for (idx, c) in r.candidates.iter().take(limit).enumerate() {
+                            ui.horizontal(|ui| {
+                                let rank_col = if c.is_best { GOLD } else { DIM };
+                                ui.label(
+                                    RichText::new(format!("#{}", idx + 1))
+                                        .font(mono_font(11.5))
+                                        .color(rank_col),
+                                );
+                                ui.label(
+                                    RichText::new(&c.label)
+                                        .size(12.0)
+                                        .color(if c.banned {
+                                            DIM
+                                        } else if c.is_best {
+                                            INK
+                                        } else {
+                                            MUTED
+                                        }),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if c.banned {
+                                        ui.colored_label(CAUTION, tr(en, "[차단]", "[Banned]"));
+                                    }
+                                    let mut parts = vec![format!("{:.1}%", c.prob * 100.0)];
+                                    if let Some(dl) = c.delta_logit {
+                                        parts.push(format!("Δlogit {dl:+.2}"));
+                                    }
+                                    if let Some(dwr) = c.delta_wr {
+                                        parts.push(format!("{dwr:+.1}%p"));
+                                    }
+                                    ui.label(
+                                        RichText::new(parts.join(" · "))
+                                            .font(mono_font(11.5))
+                                            .color(if c.is_best { POSITIVE } else { MUTED }),
+                                    );
+                                });
+                            });
+                        }
+                    }
+
+                    // Quiet shortcut hint bar
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        let pmod = if cfg!(target_os = "macos") { "Opt" } else { "Alt" };
+                        ui_shortcut_chip(
+                            ui,
+                            &format!("{pmod}+Shift+R"),
+                            tr(en, "AI 설명", "AI explain"),
+                            false,
+                        );
+                        ui_shortcut_chip(
+                            ui,
+                            &format!("{pmod}+Shift+T"),
+                            tr(en, "대안 플랜", "Swap line"),
+                            false,
+                        );
+                        ui_shortcut_chip(
+                            ui,
+                            &format!("{pmod}+Shift+V"),
+                            tr(en, "덱 보기", "Inspector"),
+                            false,
+                        );
+                    });
                 },
             );
-            ui.add_space(12.0);
-        }
-    }
-
-    // Combat Status + Enemies overview box
-    bevel_box(
-        ui,
-        FrameTone::Iron,
-        SURFACE,
-        false,
-        Margin::symmetric(16, 14),
-        None,
-        |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                let mut chips = Vec::new();
-                if let Some(turn) = run["turn"].as_i64() {
-                    chips.push((tr(en, "턴", "Turn"), format!("{turn}"), INK));
-                }
-                if let Some(energy) = run["energy"].as_i64() {
-                    chips.push((tr(en, "에너지", "Energy"), format!("{energy}"), GOLD));
-                }
-                chips.push((tr(en, "방어도", "Block"), format!("{block}"), BLOCK_COLOR));
-                if let Some(incoming) = incoming_damage(state) {
-                    chips.push((
-                        tr(en, "예고 피해", "Incoming"),
-                        format!("{incoming}"),
-                        if incoming > block { DANGER } else { POSITIVE },
-                    ));
-                }
-                for (idx, (lbl, val, col)) in chips.into_iter().enumerate() {
-                    if idx > 0 {
-                        ui.label(RichText::new("·").color(DIM));
-                    }
-                    ui.label(RichText::new(lbl).size(12.5).color(MUTED));
-                    ui.label(RichText::new(val).font(bold_font(15.0)).color(col));
-                }
-            });
-
-            if let Some(meta) = advice.and_then(|a| a.meta.as_ref()) {
-                if !meta.encounter_risks.is_empty() {
-                    ui.add_space(4.0);
-                    ui_bar_note(
-                        ui,
-                        DANGER,
-                        &format_encounter_risk(&meta.encounter_risks[0], "combat", en),
-                        MUTED,
-                    );
-                }
+        },
+        |ui, art| {
+            // Right Column: Party Roster (co-op) + AI Explanation + Enemies + Deck & Inventory
+            if show_party_roster_card(ui, state, en) {
+                ui.add_space(12.0);
+            }
+            if show_ai_explanation_card(ui, advice, en) {
+                ui.add_space(12.0);
             }
 
             if let Some(enemies) = state["enemies"].as_array().filter(|es| !es.is_empty()) {
-                ui_divider(ui, FrameTone::Iron);
-                ui.add_space(4.0);
-                for enemy in enemies {
-                    let is_target = target_id.is_some()
-                        && enemy["id"].as_str() == target_id;
-                    let tone = if is_target {
-                        FrameTone::Gold
-                    } else {
-                        FrameTone::Iron
-                    };
-                    bevel_box(
-                        ui,
-                        tone,
-                        SURFACE_ALT,
-                        false,
-                        Margin::symmetric(12, 10),
-                        is_target.then(|| tr(en, "목표", "Target")),
-                        |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                // Render official STS2 intent icons for ALL intents (attack, defend, buff, debuff, etc.)
-                                if let Some(intents) = enemy["intents"].as_array().filter(|a| !a.is_empty()) {
-                                    for it in intents {
-                                        let kind = it["kind"].as_str().unwrap_or("Unknown");
-                                        let dmg = it["damage"].as_i64();
-                                        let hits = it["hits"].as_i64().unwrap_or(1);
-                                        let key = intent_art_key(kind, dmg, hits);
-                                        if let Some(texture) = art.get(&key) {
-                                            ui.image((texture.id(), vec2(22.0, 22.0)));
-                                        }
-                                        if let Some(d) = dmg.filter(|&d| d > 0) {
-                                            let txt = if hits > 1 { format!("{d}×{hits}") } else { format!("{d}") };
-                                            ui.label(RichText::new(txt).font(bold_font(13.5)).color(DANGER));
-                                        }
-                                    }
-                                } else if let Some(d) = enemy["damage"].as_i64().filter(|&d| d > 0) {
-                                    let hits = enemy["hits"].as_i64().unwrap_or(1);
-                                    let key = intent_art_key("Attack", Some(d), hits);
-                                    if let Some(texture) = art.get(&key) {
-                                        ui.image((texture.id(), vec2(22.0, 22.0)));
-                                    }
-                                    ui.label(RichText::new(format!("{d}×{hits}")).font(bold_font(13.5)).color(DANGER));
-                                }
-
-                                ui.label(
-                                    RichText::new(
-                                        enemy["name"]
-                                            .as_str()
-                                            .or(enemy["modelId"].as_str())
-                                            .unwrap_or("—"),
-                                    )
-                                    .font(bold_font(15.0))
-                                    .color(if is_target { GOLD } else { INK }),
+                let focus_meta = target_id.map(|_| (tr(en, "우선 목표", "Focus target"), GOLD));
+                section_box_with_meta(
+                    ui,
+                    tr(en, "적 현황", "Enemies"),
+                    focus_meta,
+                    FrameTone::Iron,
+                    |ui| {
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        for (idx, enemy) in enemies.iter().enumerate() {
+                            if idx > 0 {
+                                let w = ui.available_width();
+                                let (r, _) = ui.allocate_exact_size(vec2(w, 8.0), Sense::hover());
+                                ui.painter().line_segment(
+                                    [pos2(r.left(), r.center().y), pos2(r.right(), r.center().y)],
+                                    Stroke::new(1.0_f32, HAIRLINE_SUBTLE),
                                 );
+                            }
+                            let is_target =
+                                target_id.is_some() && enemy["id"].as_str() == target_id;
+                            let ename = enemy["name"]
+                                .as_str()
+                                .or(enemy["modelId"].as_str())
+                                .unwrap_or("—");
 
-                                if let (Some(hp), Some(max_hp)) = (enemy["hp"].as_i64(), enemy["maxHp"].as_i64()) {
-                                    paint_hp_bar(ui, hp, max_hp, enemy["block"].as_i64().unwrap_or(0), 116.0, 17.0);
+                            // Row 1: Name + Target badge + Intent/Damage right-aligned
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(ename)
+                                        .font(bold_font(13.5))
+                                        .color(if is_target { GOLD } else { INK }),
+                                );
+                                if is_target {
+                                    ui_pill_badge(
+                                        ui,
+                                        tr(en, "목표", "Target"),
+                                        GOLD,
+                                        GOLD_TINT,
+                                        GOLD_STROKE,
+                                    );
                                 }
-
-                                let intent = enemy["intent"].as_str().unwrap_or("");
-                                if !intent.is_empty() {
-                                    ui.label(RichText::new(intent).size(12.5).color(MUTED));
-                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let dmg_opt = enemy["damage"].as_i64().filter(|&d| d > 0);
+                                    let hits = enemy["hits"].as_i64().unwrap_or(1);
+                                    if let Some(d) = dmg_opt {
+                                        let txt = if hits > 1 {
+                                            format!("{} {d}×{hits}", tr(en, "공격", "Attack"))
+                                        } else {
+                                            format!("{} {d}", tr(en, "공격", "Attack"))
+                                        };
+                                        ui.label(
+                                            RichText::new(&txt)
+                                                .font(smart_font(&txt, 12.0))
+                                                .color(DANGER),
+                                        );
+                                        if let Some(tex) =
+                                            art.get(&intent_art_key("Attack", Some(d), hits))
+                                        {
+                                            ui.image((tex.id(), vec2(16.0, 16.0)));
+                                        }
+                                    } else {
+                                        let intent = enemy["intent"].as_str().unwrap_or("");
+                                        if !intent.is_empty() {
+                                            ui.label(
+                                                RichText::new(intent)
+                                                    .font(mono_font(11.5))
+                                                    .color(MUTED),
+                                            );
+                                        }
+                                    }
+                                });
                             });
 
-                            // Exact buff/debuff/status/block/heal effects for this enemy's current intent
-                            if let Some(effects) = enemy["pattern"]["currentEffects"].as_array().filter(|a| !a.is_empty()) {
-                                ui.add_space(3.0);
+                            // Row 2: Slim HP bar + HP/Block text
+                            if let (Some(hp), Some(max_hp)) =
+                                (enemy["hp"].as_i64(), enemy["maxHp"].as_i64())
+                            {
+                                let blk = enemy["block"].as_i64().unwrap_or(0);
+                                paint_slim_hp_bar(ui, hp, max_hp, blk, !is_target && idx > 0);
+                                let hp_str = if blk > 0 {
+                                    format!("{hp}/{max_hp} HP (+{blk})")
+                                } else {
+                                    format!("{hp}/{max_hp} HP")
+                                };
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(hp_str).font(mono_font(11.5)).color(MUTED));
+                                    if is_target && plan.is_some_and(|p| p.is_local_lethal) {
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            ui.label(
+                                                RichText::new(tr(en, "이번 턴 처치", "Lethal this turn"))
+                                                    .font(mono_font(11.0))
+                                                    .color(POSITIVE),
+                                            );
+                                        });
+                                    }
+                                });
+                            }
+
+                            // Row 3: Exact intent effects
+                            if let Some(effects) =
+                                enemy["pattern"]["currentEffects"].as_array().filter(|a| !a.is_empty())
+                            {
                                 for eff in effects {
                                     let kind = eff["kind"].as_str().unwrap_or("");
                                     let name = if en {
@@ -423,52 +688,33 @@ pub(super) fn show_combat(
                                     } else {
                                         eff["nameKo"].as_str().or(eff["nameEn"].as_str()).unwrap_or("")
                                     };
-                                    let target = if en {
-                                        eff["targetEn"].as_str().unwrap_or("")
-                                    } else {
-                                        eff["targetKo"].as_str().unwrap_or("")
-                                    };
-                                    let desc = eff["description"].as_str().unwrap_or("");
                                     let amt = eff["amount"].as_i64();
                                     let col = match kind {
                                         "buff" | "heal" => POSITIVE,
                                         "debuff" => DANGER,
                                         "block" => BLOCK_COLOR,
-                                        "card" => Color32::from_rgb(197, 150, 235),
                                         _ => GOLD,
                                     };
-                                    ui.horizontal_wrapped(|ui| {
-                                        let icon_key = match kind {
-                                            "block" => Some("ui:block".to_owned()),
-                                            "heal" => Some("intent:heal".to_owned()),
-                                            "summon" => Some("intent:summon".to_owned()),
-                                            "card" => Some("ui:card".to_owned()),
-                                            _ => eff["modelId"].as_str().map(|id| format!("power:{id}")),
-                                        };
-                                        if let Some(tex) = icon_key.as_deref().and_then(|k| art.get(k)) {
-                                            ui.image((tex.id(), vec2(16.0, 16.0)));
-                                        }
-                                        let title = match amt {
-                                            Some(a) if a != 0 && kind == "card" => format!("{name} ×{a}"),
-                                            Some(a) if a != 0 => format!("{name} {a}"),
-                                            _ => name.to_owned(),
-                                        };
-                                        ui.label(RichText::new(title).font(bold_font(12.5)).color(col));
-                                        if !target.is_empty() {
-                                            ui.label(RichText::new(format!("[{target}]")).size(11.5).color(MUTED));
-                                        }
-                                        if !desc.is_empty() {
-                                            ui.label(RichText::new(format!("— {desc}")).size(12.0).color(INK));
-                                        }
-                                    });
+                                    let title = match amt {
+                                        Some(a) if a != 0 && kind == "card" => format!("{name} ×{a}"),
+                                        Some(a) if a != 0 => format!("{name} {a}"),
+                                        _ => name.to_owned(),
+                                    };
+                                    ui.label(
+                                        RichText::new(&title)
+                                            .font(smart_font(&title, 11.5))
+                                            .color(col),
+                                    );
                                 }
                             }
 
-                            // Active powers currently on the enemy
-                            if let Some(powers) = enemy["powers"].as_array().filter(|a| !a.is_empty()) {
-                                ui.add_space(2.0);
+                            // Row 4: Active powers as quiet dark chips
+                            if let Some(powers) =
+                                enemy["powers"].as_array().filter(|a| !a.is_empty())
+                            {
                                 ui.horizontal_wrapped(|ui| {
-                                    for pw in powers.iter().take(6) {
+                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                    for pw in powers.iter().take(5) {
                                         let pid = pw["id"].as_str().unwrap_or("");
                                         let pname = pw["name"].as_str().unwrap_or(pid);
                                         let amt = pw["amount"].as_i64().unwrap_or(0);
@@ -480,35 +726,52 @@ pub(super) fn show_combat(
                                         } else {
                                             MUTED
                                         };
-                                        if let Some(tex) = art.get(&format!("power:{pid}")) {
-                                            ui.image((tex.id(), vec2(15.0, 15.0)));
-                                        }
-                                        let txt = if amt != 0 { format!("{pname} {amt}") } else { pname.to_owned() };
-                                        let lbl = ui.label(RichText::new(txt).size(11.5).color(pcol));
-                                        if let Some(d) = pw["description"].as_str().filter(|s| !s.is_empty()) {
-                                            lbl.on_hover_text(d);
+                                        let txt = if amt != 0 {
+                                            format!("{pname} {amt}")
+                                        } else {
+                                            pname.to_owned()
+                                        };
+                                        let g = ui.painter().layout_no_wrap(
+                                            txt,
+                                            mono_font(10.5),
+                                            pcol,
+                                        );
+                                        let (rect, resp) = ui.allocate_exact_size(
+                                            vec2(g.size().x + 10.0, 18.0),
+                                            Sense::hover(),
+                                        );
+                                        ui.painter().rect_filled(rect, CornerRadius::same(4), BG);
+                                        ui.painter().rect_stroke(
+                                            rect,
+                                            CornerRadius::same(4),
+                                            Stroke::new(1.0_f32, HAIRLINE),
+                                            egui::StrokeKind::Inside,
+                                        );
+                                        ui.painter().galley(
+                                            pos2(
+                                                rect.center().x - g.size().x * 0.5,
+                                                rect.center().y - g.size().y * 0.5,
+                                            ),
+                                            g,
+                                            pcol,
+                                        );
+                                        if let Some(d) =
+                                            pw["description"].as_str().filter(|s| !s.is_empty())
+                                        {
+                                            resp.on_hover_text(d);
                                         }
                                     }
                                 });
                             }
-                        },
-                    );
-                    ui.add_space(4.0);
-                }
+                        }
+                    },
+                );
+                ui.add_space(12.0);
+            }
+
+            if show_inventory {
+                show_inventory_drawers(ui, state, art, en);
             }
         },
-    );
-
-    ui.add_space(8.0);
-    show_option_cards(
-        ui,
-        state,
-        advice,
-        art,
-        en,
-        force_details,
-        expanded_offer,
-        tr(en, "추천 플레이", "PLAY"),
-        choice,
     );
 }

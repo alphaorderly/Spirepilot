@@ -1,9 +1,13 @@
 use super::{
     style_kit::{
-        bevel_box, section_box, singleline_input, ui_bar_note, ui_button, ui_divider,
-        ui_shortcut_row, ui_tab_button, FrameTone,
+        bevel_box, item_card, section_box, section_box_with_meta, singleline_input,
+        two_column_split_with, ui_bar_note, ui_button, ui_shortcut_chip, ui_tab_button,
+        ui_toggle_row, FrameTone,
     },
-    theme::{body_text, bold_font, tr, CAUTION, DIM, GOLD, INK, MUTED, POSITIVE, SURFACE_ALT},
+    theme::{
+        body_text, bold_font, mono_font, tr, BG, CAUTION, DIM, GOLD, INK, MUTED, POSITIVE,
+        SURFACE_ALT,
+    },
 };
 #[cfg(test)]
 use crate::coach::CodexBracket;
@@ -134,20 +138,21 @@ impl Preferences {
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(tr(en, "설정", "Settings"))
-                    .font(bold_font(24.0))
+                    .font(bold_font(20.0))
                     .color(INK),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let shortcut = if cfg!(target_os = "macos") { "⌘," } else { "Ctrl+," };
-                ui.label(RichText::new(shortcut).size(12.0).color(DIM));
+                ui.label(RichText::new(shortcut).font(mono_font(12.0)).color(DIM));
             });
         });
-        ui.add_space(6.0);
+        ui.add_space(10.0);
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
             for (tab, ko, eng) in [
                 (SettingsTab::General, "일반 · 오버레이", "General & Overlay"),
                 (SettingsTab::CardTiers, "카드 티어 · Codex", "Card Tiers & Codex"),
-                (SettingsTab::AiProfiles, "AI", "AI"),
+                (SettingsTab::AiProfiles, "AI · RL 엔진", "AI & RL Engine"),
             ] {
                 if ui_tab_button(ui, tr(en, ko, eng), self.tab == tab).clicked() {
                     self.tab = tab;
@@ -155,7 +160,6 @@ impl Preferences {
                 }
             }
         });
-        ui_divider(ui, FrameTone::Iron);
     }
 
     pub fn settings_body(
@@ -234,286 +238,365 @@ impl Preferences {
         request_exit: &mut bool,
         en: bool,
     ) {
-        section_box(
+        two_column_split_with(
             ui,
-            tr(en, "언어 및 인게임 오버레이", "Language & In-Game Overlay"),
-            FrameTone::Iron,
-            |ui| {
-                ui.spacing_mut().item_spacing.y = 10.0;
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(tr(en, "언어", "Language")).color(MUTED));
-                    for (code, label) in [("ko", "한국어"), ("en", "English")] {
-                        if ui_tab_button(ui, label, self.draft.language == code).clicked() {
-                            self.draft.language = code.to_owned();
-                        }
-                    }
-                });
-
-                ui.checkbox(
-                    &mut self.draft.show_overlay,
-                    tr(en, "게임 오버레이 표시", "Show game overlay"),
-                );
-                ui.checkbox(
-                    &mut self.draft.show_guide,
-                    tr(en, "런 코치 가이드 표시", "Show run coach guide"),
-                );
-
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(tr(en, "가이드 기준 위치", "Guide anchor")).color(MUTED));
-                    for (key, ko, eng) in [
-                        ("bottom-left", "좌측 하단", "Bottom-left"),
-                        ("bottom-right", "우측 하단", "Bottom-right"),
-                        ("top-left", "좌측 상단", "Top-left"),
-                        ("top-right", "우측 상단", "Top-right"),
-                    ] {
-                        if ui_tab_button(ui, tr(en, ko, eng), self.draft.position == key).clicked() {
-                            self.draft.position = key.to_owned();
-                        }
-                    }
-                });
-
-                ui.add(
-                    egui::Slider::new(&mut self.draft.font_size, 12.0..=24.0)
-                        .step_by(1.0)
-                        .text(tr(en, "오버레이 글자 크기", "Overlay text size")),
-                );
-
-                bevel_box(
+            660.0,
+            0.55,
+            16.0,
+            self,
+            |ui, prefs| {
+                // Left: Language & In-Game Overlay + Global Shortcuts
+                section_box(
                     ui,
-                    FrameTone::Gold,
-                    SURFACE_ALT,
-                    false,
-                    Margin::symmetric(16, 12),
-                    Some(tr(en, "미리보기", "Preview")),
+                    tr(en, "언어 및 인게임 오버레이", "Language & in-game overlay"),
+                    FrameTone::Iron,
                     |ui| {
-                        ui.label(
-                            RichText::new(tr(
-                                en,
-                                "이번 보상에 맞는 카드를 비교합니다 · 관측 승률 58.4%",
-                                "Compare the offered cards · Pick WR 58.4%",
-                            ))
-                            .font(bold_font(self.draft.font_size))
-                            .color(GOLD),
+                        ui.spacing_mut().item_spacing.y = 8.0;
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(tr(en, "언어", "Language"))
+                                    .size(12.5)
+                                    .color(MUTED),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    for (code, label) in [("en", "English"), ("ko", "한국어")] {
+                                        if ui_tab_button(ui, label, prefs.draft.language == code)
+                                            .clicked()
+                                        {
+                                            prefs.draft.language = code.to_owned();
+                                        }
+                                    }
+                                },
+                            );
+                        });
+
+                        ui_toggle_row(
+                            ui,
+                            &mut prefs.draft.show_overlay,
+                            tr(en, "게임 오버레이 표시", "Show game overlay"),
+                            true,
+                        );
+                        ui_toggle_row(
+                            ui,
+                            &mut prefs.draft.show_guide,
+                            tr(en, "런 코치 가이드 표시", "Show run coach guide"),
+                            true,
+                        );
+
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(tr(en, "가이드 기준 위치", "Guide anchor"))
+                                    .size(12.5)
+                                    .color(MUTED),
+                            );
+                            for (key, ko, eng) in [
+                                ("bottom-left", "좌하단", "Bottom-L"),
+                                ("bottom-right", "우하단", "Bottom-R"),
+                                ("top-left", "좌상단", "Top-L"),
+                                ("top-right", "우상단", "Top-R"),
+                            ] {
+                                if ui_tab_button(ui, tr(en, ko, eng), prefs.draft.position == key)
+                                    .clicked()
+                                {
+                                    prefs.draft.position = key.to_owned();
+                                }
+                            }
+                        });
+
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(tr(en, "오버레이 글자 크기", "Overlay text size"))
+                                    .size(12.5)
+                                    .color(MUTED),
+                            );
+                            ui.add(
+                                egui::Slider::new(&mut prefs.draft.font_size, 12.0..=24.0)
+                                    .step_by(1.0)
+                                    .show_value(false),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new(format!("{:.0} px", prefs.draft.font_size))
+                                            .font(mono_font(12.0))
+                                            .color(INK),
+                                    );
+                                },
+                            );
+                        });
+
+                        ui.add_space(2.0);
+                        bevel_box(
+                            ui,
+                            FrameTone::Gold,
+                            BG,
+                            false,
+                            Margin::symmetric(14, 10),
+                            None,
+                            |ui| {
+                                ui.label(
+                                    RichText::new(tr(en, "미리보기", "PREVIEW"))
+                                        .font(mono_font(10.5))
+                                        .color(DIM),
+                                );
+                                ui.add_space(2.0);
+                                ui.label(
+                                    RichText::new(tr(
+                                        en,
+                                        "이번 보상에 맞는 카드를 비교합니다 · 관측 승률 58.4%",
+                                        "Compare the offered cards · Pick WR 58.4%",
+                                    ))
+                                    .font(bold_font(prefs.draft.font_size))
+                                    .color(GOLD),
+                                );
+                            },
                         );
                     },
                 );
-            },
-        );
 
-        ui.add_space(12.0);
-        section_box(
-            ui,
-            tr(en, "게임 브리지 연결", "Game Bridge Connection"),
-            if *bridge_outdated {
-                FrameTone::Gold
-            } else {
-                FrameTone::Iron
-            },
-            |ui| {
-                ui.spacing_mut().item_spacing.y = 8.0;
-                if *bridge_outdated {
-                    ui_bar_note(
-                        ui,
-                        CAUTION,
-                        tr(
-                            en,
-                            "새 앱 버전에 포함된 게임 브리지로 갱신할 수 있습니다. 게임을 종료한 뒤 아래 버튼을 눌러 주세요.",
-                            "A newer bundled game bridge is available. Close the game and click below to update it.",
-                        ),
-                        CAUTION,
-                    );
-                }
-                if ui_button(
+                ui.add_space(14.0);
+                let mod_hint = if cfg!(target_os = "macos") {
+                    "Fixed · Option + Shift + Key"
+                } else {
+                    "Fixed · Alt + Shift + Key"
+                };
+                section_box_with_meta(
                     ui,
-                    tr(
-                        en,
-                        "Steam 게임에 브리지 설치 / 갱신",
-                        "Install / update bridge in Steam game",
-                    ),
+                    tr(en, "전역 단축키", "Global shortcuts"),
+                    Some((mod_hint, DIM)),
+                    FrameTone::Iron,
+                    |ui| {
+                        ui.spacing_mut().item_spacing.y = 8.0;
+                        let rows = [
+                            (
+                                ("R", "AI 설명 / 취소", "AI explain / cancel", true),
+                                ("V", "통합 덱 인스펙터", "Unified deck inspector", false),
+                            ),
+                            (
+                                ("T", "전투·지도 대안 전환", "Alt combat line / route", false),
+                                ("G", "인게임 가이드 전환", "Toggle in-game guide", false),
+                            ),
+                            (
+                                ("D", "상세 / 다음 페이지", "Details / next page", false),
+                                ("M", "협동 파티 바 미리보기", "Preview co-op party bar", false),
+                            ),
+                        ];
+                        for (left_item, right_item) in rows {
+                            ui.columns(2, |cols| {
+                                ui_shortcut_chip(
+                                    &mut cols[0],
+                                    left_item.0,
+                                    tr(en, left_item.1, left_item.2),
+                                    left_item.3,
+                                );
+                                ui_shortcut_chip(
+                                    &mut cols[1],
+                                    right_item.0,
+                                    tr(en, right_item.1, right_item.2),
+                                    right_item.3,
+                                );
+                            });
+                        }
+                    },
+                );
+            },
+            |ui, prefs| {
+                // Right: Bridge Connection + App Auto-Update + Data & License
+                let bridge_meta = if *bridge_outdated {
+                    (tr(en, "갱신 필요", "Update needed"), GOLD)
+                } else {
+                    (tr(en, "설치됨", "Installed"), POSITIVE)
+                };
+                section_box_with_meta(
+                    ui,
+                    tr(en, "게임 브리지 연결", "Game bridge connection"),
+                    Some(bridge_meta),
                     if *bridge_outdated {
                         FrameTone::Gold
                     } else {
                         FrameTone::Iron
                     },
-                    true,
-                )
-                .clicked()
-                {
-                    self.bridge_notice = Some(match crate::platform::game::install_bridge() {
-                        Ok(path) => {
-                            *bridge_outdated = false;
-                            Ok(format!(
-                                "{} · {path}",
+                    |ui| {
+                        ui.spacing_mut().item_spacing.y = 8.0;
+                        if *bridge_outdated {
+                            ui_bar_note(
+                                ui,
+                                CAUTION,
                                 tr(
                                     en,
-                                    "설치했습니다. 게임을 다시 시작하세요",
-                                    "Installed — restart the game"
-                                )
-                            ))
+                                    "새 앱 버전에 포함된 게임 브리지로 갱신할 수 있습니다. 게임을 종료한 뒤 아래 버튼을 눌러 주세요.",
+                                    "A newer bundled game bridge is available. Close the game and click below to update it.",
+                                ),
+                                CAUTION,
+                            );
                         }
-                        Err(e) => Err(e),
-                    });
-                }
-                if let Some(result) = &self.bridge_notice {
-                    match result {
-                        Ok(msg) => ui_bar_note(ui, POSITIVE, msg, POSITIVE),
-                        Err(err) => ui_bar_note(ui, CAUTION, err, CAUTION),
-                    }
-                }
-                ui_bar_note(
-                    ui,
-                    MUTED,
-                    tr(
-                        en,
-                        "게임을 종료한 상태에서 설치한 뒤 게임의 모드 사용 설정을 확인하세요.",
-                        "Install while the game is closed, then enable mods in the game.",
-                    ),
-                    MUTED,
-                );
-            },
-        );
-
-        ui.add_space(12.0);
-        self.settings_app_update(ui, coach, updater, request_exit, en);
-
-        ui.add_space(12.0);
-        section_box(
-            ui,
-            tr(en, "전역 단축키", "Global Shortcuts"),
-            FrameTone::Iron,
-            |ui| {
-                ui.spacing_mut().item_spacing.y = 6.0;
-                let (primary_mod, shift_mod) = if cfg!(target_os = "macos") {
-                    ("Option", "Shift")
-                } else {
-                    ("Alt", "Shift")
-                };
-                for (key, ko, eng) in [
-                    ("R", "AI 설명·추천 요청 / 취소 (전투·비전투 공용)", "Request or cancel AI advice (all screens)"),
-                    ("T", "전투 대안 플랜 / 지도 대안 경로 전환", "Toggle alternative combat plan or map route"),
-                    ("D", "다음 페이지 / 상세 근거 전환", "Next page or toggle details"),
-                    ("V", "통합 덱 인스펙터 열기 / 닫기 (내 덱 · 아군 덱)", "Toggle unified deck inspector (self & allies)"),
-                    ("G", "인게임 코치 가이드 표시 전환", "Toggle in-game coach guide"),
-                    ("M", "솔로 전투 중 멀티플레이어 파티 바 미리보기", "Preview multiplayer party bar in solo combat"),
-                ] {
-                    ui_shortcut_row(ui, &[primary_mod, shift_mod, key], tr(en, ko, eng));
-                }
-                ui.add_space(4.0);
-                ui.label(body_text(
-                    tr(
-                        en,
-                        "인게임 오버레이에서 동작하는 고정 단축키입니다.",
-                        "Fixed shortcuts active while the in-game overlay is running.",
-                    ),
-                    12.0,
-                    DIM,
-                ));
-            },
-        );
-
-        ui.add_space(12.0);
-        section_box(
-            ui,
-            tr(en, "데이터 및 라이선스", "Data & License"),
-            FrameTone::Iron,
-            |ui| {
-                ui.spacing_mut().item_spacing.y = 8.0;
-                ui.collapsing(
-                    RichText::new(tr(
-                        en,
-                        "이전 Spirepilot / Spiresmith 설정 가져오기",
-                        "Import previous Spirepilot / Spiresmith settings",
-                    ))
-                    .font(bold_font(13.5))
-                    .color(INK),
-                    |ui| {
-                        ui.spacing_mut().item_spacing.y = 6.0;
+                        if ui_button(
+                            ui,
+                            tr(
+                                en,
+                                "Steam 게임에 브리지 설치 / 갱신",
+                                "Install / update bridge in Steam game",
+                            ),
+                            FrameTone::Gold,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            prefs.bridge_notice =
+                                Some(match crate::platform::game::install_bridge() {
+                                    Ok(path) => {
+                                        *bridge_outdated = false;
+                                        Ok(format!(
+                                            "{} · {path}",
+                                            tr(
+                                                en,
+                                                "설치했습니다. 게임을 다시 시작하세요",
+                                                "Installed — restart the game"
+                                            )
+                                        ))
+                                    }
+                                    Err(e) => Err(e),
+                                });
+                        }
+                        if let Some(result) = &prefs.bridge_notice {
+                            match result {
+                                Ok(msg) => ui_bar_note(ui, POSITIVE, msg, POSITIVE),
+                                Err(err) => ui_bar_note(ui, CAUTION, err, CAUTION),
+                            }
+                        }
                         ui.label(body_text(
                             tr(
                                 en,
-                                "이전 설정이 들어 있는 폴더를 선택하거나 경로를 입력하세요.",
-                                "Choose or paste the folder containing your previous settings.",
+                                "게임을 종료한 상태에서 설치한 뒤 게임의 모드 사용 설정을 확인하세요.",
+                                "Install while the game is closed, then enable mods in the game.",
                             ),
-                            12.5,
+                            12.0,
                             MUTED,
                         ));
-                        let hint = if cfg!(target_os = "macos") {
-                            tr(
-                                en,
-                                "예: ~/Library/Application Support/spirepilot",
-                                "e.g. ~/Library/Application Support/spirepilot",
-                            )
-                        } else {
-                            tr(
-                                en,
-                                "예: C:\\Users\\...\\AppData\\Roaming\\spirepilot",
-                                "e.g. C:\\Users\\...\\AppData\\Roaming\\spirepilot",
-                            )
-                        };
-                        ui.horizontal(|ui| {
-                            let input_w = (ui.available_width() - 208.0).max(160.0);
-                            ui.add(singleline_input(&mut self.legacy, hint, input_w));
-                            if ui_button(
-                                ui,
-                                tr(en, "찾아보기", "Browse"),
-                                FrameTone::Iron,
-                                true,
-                            )
-                            .clicked()
-                            {
-                                if let Some(picked) = pick_native_folder(tr(
-                                    en,
-                                    "이전 설정 폴더 선택",
-                                    "Select previous settings folder",
-                                )) {
-                                    self.legacy = picked;
-                                }
-                            }
-                            if ui_button(
-                                ui,
-                                tr(en, "가져오기", "Import"),
-                                FrameTone::Gold,
-                                !self.legacy.trim().is_empty(),
-                            )
-                            .clicked()
-                            {
-                                let path = self.legacy.trim().trim_matches('"');
-                                match coach.import_legacy(Path::new(path)) {
-                                    Ok(()) => {
-                                        *self = Self::new(&coach.settings);
-                                        self.notice = tr(
-                                            en,
-                                            "이전 설정을 가져왔습니다.",
-                                            "Imported previous settings.",
-                                        )
-                                        .into();
-                                    }
-                                    Err(e) => self.notice = e,
-                                }
-                            }
-                        });
                     },
                 );
-                ui.collapsing(
-                    RichText::new(tr(en, "글꼴 라이선스", "Font license"))
-                        .font(bold_font(13.5))
-                        .color(INK),
+
+                ui.add_space(14.0);
+                prefs.settings_app_update(ui, coach, updater, request_exit, en);
+
+                ui.add_space(14.0);
+                section_box(
+                    ui,
+                    tr(en, "데이터 및 라이선스", "Data & license"),
+                    FrameTone::Iron,
                     |ui| {
                         ui.spacing_mut().item_spacing.y = 6.0;
-                        ui.label(body_text(
-                            include_str!("../../../assets/fonts/LICENSE-GyeonggiBatang.txt"),
-                            12.5,
-                            MUTED,
-                        ));
-                        ui.hyperlink_to(
-                            RichText::new(tr(
-                                en,
-                                "경기도 공식 배포 서체 안내 열기",
-                                "Open official Gyeonggi font page",
-                            ))
-                            .color(GOLD),
-                            "https://www.gg.go.kr/contents/contents.do?ciIdx=679&menuId=2457",
-                        );
+                        item_card(ui, FrameTone::Iron, false, Margin::symmetric(12, 8), |ui| {
+                            ui.collapsing(
+                                RichText::new(tr(
+                                    en,
+                                    "이전 Spirepilot / Spiresmith 설정 가져오기",
+                                    "Import Spirepilot / Spiresmith settings",
+                                ))
+                                .size(12.5)
+                                .color(INK),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.y = 6.0;
+                                    ui.label(body_text(
+                                        tr(
+                                            en,
+                                            "이전 설정이 들어 있는 폴더를 선택하거나 경로를 입력하세요.",
+                                            "Choose or paste the folder containing your previous settings.",
+                                        ),
+                                        12.0,
+                                        MUTED,
+                                    ));
+                                    let hint = if cfg!(target_os = "macos") {
+                                        tr(
+                                            en,
+                                            "예: ~/Library/Application Support/spirepilot",
+                                            "e.g. ~/Library/Application Support/spirepilot",
+                                        )
+                                    } else {
+                                        tr(
+                                            en,
+                                            "예: C:\\Users\\...\\AppData\\Roaming\\spirepilot",
+                                            "e.g. C:\\Users\\...\\AppData\\Roaming\\spirepilot",
+                                        )
+                                    };
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.add(singleline_input(&mut prefs.legacy, hint, 180.0));
+                                        if ui_button(
+                                            ui,
+                                            tr(en, "찾아보기", "Browse"),
+                                            FrameTone::Iron,
+                                            true,
+                                        )
+                                        .clicked()
+                                        {
+                                            if let Some(picked) = pick_native_folder(tr(
+                                                en,
+                                                "이전 설정 폴더 선택",
+                                                "Select previous settings folder",
+                                            )) {
+                                                prefs.legacy = picked;
+                                            }
+                                        }
+                                        if ui_button(
+                                            ui,
+                                            tr(en, "가져오기", "Import"),
+                                            FrameTone::Gold,
+                                            !prefs.legacy.trim().is_empty(),
+                                        )
+                                        .clicked()
+                                        {
+                                            let path = prefs.legacy.trim().trim_matches('"');
+                                            match coach.import_legacy(Path::new(path)) {
+                                                Ok(()) => {
+                                                    *prefs = Self::new(&coach.settings);
+                                                    prefs.notice = tr(
+                                                        en,
+                                                        "이전 설정을 가져왔습니다.",
+                                                        "Imported previous settings.",
+                                                    )
+                                                    .into();
+                                                }
+                                                Err(e) => prefs.notice = e,
+                                            }
+                                        }
+                                    });
+                                },
+                            );
+                        });
+
+                        item_card(ui, FrameTone::Iron, false, Margin::symmetric(12, 8), |ui| {
+                            ui.collapsing(
+                                RichText::new(tr(
+                                    en,
+                                    "글꼴 라이선스 (GyeonggiBatang)",
+                                    "Font license (GyeonggiBatang)",
+                                ))
+                                .size(12.5)
+                                .color(MUTED),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.y = 6.0;
+                                    ui.label(body_text(
+                                        include_str!(
+                                            "../../../assets/fonts/LICENSE-GyeonggiBatang.txt"
+                                        ),
+                                        12.0,
+                                        MUTED,
+                                    ));
+                                    ui.hyperlink_to(
+                                        RichText::new(tr(
+                                            en,
+                                            "경기도 공식 배포 서체 안내 열기",
+                                            "Open official Gyeonggi font page",
+                                        ))
+                                        .color(GOLD),
+                                        "https://www.gg.go.kr/contents/contents.do?ciIdx=679&menuId=2457",
+                                    );
+                                },
+                            );
+                        });
                     },
                 );
             },
@@ -535,35 +618,33 @@ impl Preferences {
             | UpdateState::Installing { .. } => FrameTone::Gold,
             _ => FrameTone::Iron,
         };
-        section_box(
+        let cur_ver = updater::current_version();
+        let sha = updater::short_sha();
+        let ver_meta = if sha.is_empty() {
+            format!("v{cur_ver}")
+        } else {
+            format!("v{cur_ver} ({sha})")
+        };
+        section_box_with_meta(
             ui,
-            tr(en, "앱 자동 업데이트", "App Auto-Update"),
+            tr(en, "앱 자동 업데이트", "App auto-update"),
+            Some((&ver_meta, MUTED)),
             tone,
             |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
-                let cur_ver = updater::current_version();
-                let sha = updater::short_sha();
-                let version_label = if sha.is_empty() {
-                    format!("{}: v{cur_ver}", tr(en, "현재 버전", "Current version"))
-                } else {
-                    format!(
-                        "{}: v{cur_ver} ({sha})",
-                        tr(en, "현재 버전", "Current version")
-                    )
-                };
-                ui.label(RichText::new(version_label).font(bold_font(13.5)).color(INK));
 
                 let mut auto_check = self.draft.app_auto_update;
-                if ui
-                    .checkbox(
-                        &mut auto_check,
-                        tr(
-                            en,
-                            "앱 시작 시 GitHub 릴리즈 자동 확인",
-                            "Automatically check GitHub Releases on startup",
-                        ),
-                    )
-                    .changed()
+                if ui_toggle_row(
+                    ui,
+                    &mut auto_check,
+                    tr(
+                        en,
+                        "앱 시작 시 GitHub 릴리즈 자동 확인",
+                        "Check GitHub Releases on startup",
+                    ),
+                    true,
+                )
+                .changed()
                 {
                     self.draft.app_auto_update = auto_check;
                     if let Err(err) = coach.set_app_auto_update(auto_check) {

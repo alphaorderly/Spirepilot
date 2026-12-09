@@ -3,10 +3,14 @@
 use super::super::{
     icons::{self, UiIcon},
     style_kit::{
-        section_box, singleline_input, ui_bar_note, ui_button, ui_divider, ui_ledger_row,
-        ui_sub_nav_item, ui_tab_button, FrameTone, SubNavIndicator,
+        bevel_box, item_card, section_box, section_box_with_meta, singleline_input, ui_bar_note,
+        ui_button, ui_divider, ui_ledger_row, ui_sub_nav_item, ui_tab_button, ui_toggle_row,
+        FrameTone, SubNavIndicator,
     },
-    theme::{body_text, bold_font, tr, CAUTION, DIM, GOLD, INK, MUTED, POSITIVE},
+    theme::{
+        body_text, bold_font, mono_font, tr, CAUTION, DIM, GOLD, GOLD_STROKE, HAIRLINE, INK,
+        MUTED, POSITIVE, SURFACE, SURFACE_ALT, SURFACE_ELEVATED,
+    },
 };
 use super::Preferences;
 use crate::coach::{Coach, Profile, ProfileConnection, PROVIDERS};
@@ -27,7 +31,7 @@ pub enum AiPage {
     Profile,
 }
 
-const SIDEBAR_WIDTH: f32 = 212.0;
+const SIDEBAR_WIDTH: f32 = 200.0;
 const NARROW: f32 = 640.0;
 
 fn provider_name(id: &str) -> &'static str {
@@ -107,13 +111,21 @@ impl Preferences {
             return;
         }
         ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 14.0;
             ui.vertical(|ui| {
                 ui.set_width(SIDEBAR_WIDTH);
-                self.ai_sidebar(ui, coach, en);
+                bevel_box(
+                    ui,
+                    FrameTone::Iron,
+                    SURFACE,
+                    false,
+                    egui::Margin::symmetric(12, 12),
+                    None,
+                    |ui| {
+                        self.ai_sidebar(ui, coach, en);
+                    },
+                );
             });
-            ui.add_space(4.0);
-            ui.separator();
-            ui.add_space(4.0);
             ui.vertical(|ui| self.ai_page(ui, coach, en));
         });
     }
@@ -201,42 +213,35 @@ impl Preferences {
             self.open_page(AiPage::Roles, coach);
         }
 
-        ui.add_space(14.0);
-        ui.label(RichText::new(tr(en, "API 키", "API keys")).size(12.0).color(DIM));
+        ui.add_space(10.0);
+        ui_divider(ui, FrameTone::Iron);
+        ui.label(
+            RichText::new(tr(en, "API 키", "API KEYS"))
+                .font(mono_font(10.5))
+                .color(DIM),
+        );
         ui.add_space(2.0);
         for (id, name) in PROVIDERS {
             let saved = coach.provider_has_key(id);
-            let users = self.draft.key_users(id).len();
-            let label = match (saved, users) {
-                (true, 0) => name.to_string(),
-                (true, n) => format!("{name} · {n}"),
-                (false, _) => name.to_string(),
-            };
             let leading = if saved {
                 Some(SubNavIndicator::Check(POSITIVE))
             } else {
                 Some(SubNavIndicator::Dash(DIM))
             };
-            if ui_sub_nav_item(ui, &label, leading, None, self.ai_page == AiPage::Key(id))
-                .clicked()
+            let badge = saved.then(|| tr(en, "등록됨", "Saved"));
+            if ui_sub_nav_item(ui, name, leading, badge, self.ai_page == AiPage::Key(id)).clicked()
             {
                 self.open_page(AiPage::Key(id), coach);
             }
         }
 
-        ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(tr(en, "프로필", "Profiles")).size(12.0).color(DIM));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .small_button(RichText::new("+").font(bold_font(12.5)).color(INK))
-                    .on_hover_text(tr(en, "새 프로필 추가", "New profile"))
-                    .clicked()
-                {
-                    self.create_new_profile(coach, en);
-                }
-            });
-        });
+        ui.add_space(10.0);
+        ui_divider(ui, FrameTone::Iron);
+        ui.label(
+            RichText::new(tr(en, "프로필", "PROFILES"))
+                .font(mono_font(10.5))
+                .color(DIM),
+        );
         ui.add_space(2.0);
 
         let mut action = None;
@@ -280,6 +285,17 @@ impl Preferences {
                 }
             }
             None => {}
+        }
+        ui.add_space(6.0);
+        if ui_button(
+            ui,
+            tr(en, "+ 새 프로필", "+ New profile"),
+            FrameTone::Iron,
+            true,
+        )
+        .clicked()
+        {
+            self.create_new_profile(coach, en);
         }
     }
 
@@ -328,70 +344,163 @@ impl Preferences {
     }
 
     fn roles_page(&mut self, ui: &mut egui::Ui, coach: &mut Coach, en: bool) {
-        section_box(
+        section_box_with_meta(
             ui,
-            tr(en, "로컬 RL 엔진 (선택형)", "Local RL Engine"),
+            tr(en, "로컬 RL 엔진", "Local RL engine"),
+            Some((tr(en, "오프라인 · API 비용 0원", "Offline · $0 API cost"), POSITIVE)),
             FrameTone::Iron,
             |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(tr(en, "엔진 선택", "Active engine")).color(MUTED));
-                    for kind in RlEngineKind::ALL {
-                        if ui_tab_button(ui, kind.label(en), self.draft.rl_engine == kind).clicked()
-                        {
-                            self.draft.rl_engine = kind;
-                        }
-                    }
-                });
-                let engine_desc = match self.draft.rl_engine {
-                    RlEngineKind::SpireMentor => tr(
-                        en,
-                        "순수 Rust 내장 엔진(Python 불필요, RAM ~60MB, 4~13ms). 전투 PIMC MCTS 탐색·킬각·지도 전체 경로를 지원합니다.",
-                        "Embedded pure-Rust engine (zero Python, ~60 MB RAM, 4-13 ms). Supports combat PIMC MCTS, lethal lines, and full map routes.",
-                    ),
-                    RlEngineKind::SpireNet => tr(
-                        en,
-                        "캐릭터별 20~28M 전용 모델(v2.2 / Calc6r6, A10 통합 91.8% 승률). 실시간 승률 P(Win), 국면 가치 V, 전투 후 예상 HP, 엔트로피를 제공합니다.",
-                        "Per-character 20-28M specialist models (v2.2 / Calc6r6, 91.8% A10 aggregate WR). Provides live P(Win), state value V, post-combat HP, and entropy.",
-                    ),
-                };
-                ui.label(body_text(engine_desc, 12.5, MUTED));
 
-                ui.checkbox(
-                    &mut self.draft.rl_enabled,
-                    tr(
-                        en,
-                        "로컬 RL 추천 자동 실행 (오프라인 · API 비용 0원)",
-                        "Auto-run local RL recommendations (offline, zero API cost)",
-                    ),
-                );
-                ui.add_enabled(
-                    self.draft.rl_enabled,
-                    egui::Checkbox::new(
-                        &mut self.draft.combat_rl_enabled,
+                // 2-up Engine Selector Cards matching `09-settings-ai.svg`
+                let engine_cards = [
+                    (
+                        RlEngineKind::SpireMentor,
+                        tr(en, "Spire Mentor (순수 Rust)", "Spire Mentor (Pure Rust)"),
                         tr(
                             en,
-                            "전투 중 RL 추천 사용 (끄면 보상·상점·지도 등 비전투만 추천)",
-                            "Enable RL recommendations in combat (keeps non-combat on when off)",
+                            "GPU 0% · ~62 MB · 4–13 ms · PIMC MCTS",
+                            "0% GPU · ~62 MB · 4–13 ms · PIMC MCTS",
                         ),
                     ),
-                );
-                ui.checkbox(
-                    &mut self.draft.show_topbar_winrate,
-                    tr(
-                        en,
-                        "게임 상단 바에 실시간 승률 P(Win) 상시 표시 (추천 꺼도 유지 가능)",
-                        "Show live P(Win) badge in game top bar (can stay on when recommendations are off)",
+                    (
+                        RlEngineKind::SpireNet,
+                        tr(en, "SpireNet v2.2 (고승률)", "SpireNet v2.2 (High-WR)"),
+                        tr(
+                            en,
+                            "로컬 Python · V / 전투 후 HP · A10 91.8%",
+                            "Local Python · V / Post-HP · 91.8% A10",
+                        ),
                     ),
-                );
-                ui.checkbox(
-                    &mut self.draft.show_detailed_metrics,
-                    tr(
-                        en,
-                        "상세 메트릭(확률·Δlogit·V·엔트로피) 기본 펼치기",
-                        "Expand detailed RL metrics (prob, Δlogit, V, entropy) by default",
-                    ),
-                );
+                ];
+                let wide_cards = ui.available_width() >= 480.0;
+                let mut draw_engine_card = |ui: &mut egui::Ui,
+                                            kind: RlEngineKind,
+                                            title: &str,
+                                            spec: &str| {
+                    let selected = self.draft.rl_engine == kind;
+                    let w = ui.available_width().max(180.0);
+                    let (rect, resp) =
+                        ui.allocate_exact_size(egui::vec2(w, 56.0), egui::Sense::click());
+                    if resp.clicked() {
+                        self.draft.rl_engine = kind;
+                    }
+                    let p = ui.painter();
+                    let r = egui::CornerRadius::same(8);
+                    p.rect_filled(
+                        rect,
+                        r,
+                        if selected {
+                            SURFACE_ELEVATED
+                        } else {
+                            SURFACE_ALT
+                        },
+                    );
+                    p.rect_stroke(
+                        rect,
+                        r,
+                        egui::Stroke::new(
+                            1.0_f32,
+                            if selected || resp.hovered() {
+                                GOLD_STROKE
+                            } else {
+                                HAIRLINE
+                            },
+                        ),
+                        egui::StrokeKind::Inside,
+                    );
+                    p.circle_filled(
+                        egui::pos2(rect.left() + 16.0, rect.top() + 20.0),
+                        4.0,
+                        if selected {
+                            GOLD
+                        } else {
+                            egui::Color32::from_rgb(42, 52, 59)
+                        },
+                    );
+                    p.text(
+                        egui::pos2(rect.left() + 28.0, rect.top() + 20.0),
+                        egui::Align2::LEFT_CENTER,
+                        title,
+                        bold_font(13.0),
+                        if selected { INK } else { MUTED },
+                    );
+                    p.text(
+                        egui::pos2(rect.left() + 28.0, rect.top() + 40.0),
+                        egui::Align2::LEFT_CENTER,
+                        spec,
+                        mono_font(10.5),
+                        if selected { MUTED } else { DIM },
+                    );
+                };
+                if wide_cards {
+                    ui.columns(2, |cols| {
+                        let (k0, t0, s0) = engine_cards[0];
+                        let (k1, t1, s1) = engine_cards[1];
+                        draw_engine_card(&mut cols[0], k0, t0, s0);
+                        draw_engine_card(&mut cols[1], k1, t1, s1);
+                    });
+                } else {
+                    for (k, t, s) in engine_cards {
+                        draw_engine_card(ui, k, t, s);
+                    }
+                }
+
+                // 2x2 Behavior Toggles
+                ui.add_space(2.0);
+                if ui.available_width() >= 480.0 {
+                    ui.columns(2, |cols| {
+                        ui_toggle_row(
+                            &mut cols[0],
+                            &mut self.draft.rl_enabled,
+                            tr(en, "로컬 RL 추천 자동 실행", "Auto-run local RL recs"),
+                            true,
+                        );
+                        ui_toggle_row(
+                            &mut cols[0],
+                            &mut self.draft.show_topbar_winrate,
+                            tr(en, "상단 바 실시간 P(Win) 표시", "Top-bar live P(Win) badge"),
+                            true,
+                        );
+                        ui_toggle_row(
+                            &mut cols[1],
+                            &mut self.draft.combat_rl_enabled,
+                            tr(en, "전투 중 RL 추천 사용", "Enable RL in combat"),
+                            self.draft.rl_enabled,
+                        );
+                        ui_toggle_row(
+                            &mut cols[1],
+                            &mut self.draft.show_detailed_metrics,
+                            tr(en, "상세 메트릭 기본 펼치기", "Expand detailed metrics"),
+                            true,
+                        );
+                    });
+                } else {
+                    ui_toggle_row(
+                        ui,
+                        &mut self.draft.rl_enabled,
+                        tr(en, "로컬 RL 추천 자동 실행", "Auto-run local RL recs"),
+                        true,
+                    );
+                    ui_toggle_row(
+                        ui,
+                        &mut self.draft.combat_rl_enabled,
+                        tr(en, "전투 중 RL 추천 사용", "Enable RL in combat"),
+                        self.draft.rl_enabled,
+                    );
+                    ui_toggle_row(
+                        ui,
+                        &mut self.draft.show_topbar_winrate,
+                        tr(en, "상단 바 실시간 P(Win) 표시", "Top-bar live P(Win) badge"),
+                        true,
+                    );
+                    ui_toggle_row(
+                        ui,
+                        &mut self.draft.show_detailed_metrics,
+                        tr(en, "상세 메트릭 기본 펼치기", "Expand detailed metrics"),
+                        true,
+                    );
+                }
 
                 ui_divider(ui, FrameTone::Iron);
 
@@ -434,13 +543,15 @@ impl Preferences {
                         };
                         ui.label(body_text(mode_desc, 12.5, MUTED));
 
-                        ui.checkbox(
+                        ui_toggle_row(
+                            ui,
                             &mut self.draft.rl_auto_update_weights,
                             tr(
                                 en,
                                 "앱 시작 시 최신 Spire Mentor 가중치 자동 확인 및 업데이트",
                                 "Automatically check and update Spire Mentor weights on startup",
                             ),
+                            true,
                         );
 
                         let status_line = match &coach.weight_status {
@@ -501,29 +612,39 @@ impl Preferences {
                                 },
                             ),
                         };
-                        ui.horizontal_wrapped(|ui| {
-                            if matches!(
-                                coach.weight_status,
-                                WeightStatus::Checking | WeightStatus::Downloading { .. }
-                            ) {
-                                ui.spinner();
-                            }
-                            ui.label(body_text(status_line.1, 13.0, status_line.0));
-                        });
                         let checking = matches!(
                             coach.weight_status,
                             WeightStatus::Checking | WeightStatus::Downloading { .. }
                         );
-                        if ui_button(
+                        item_card(
                             ui,
-                            tr(en, "지금 가중치 업데이트 확인", "Check weight updates now"),
                             FrameTone::Iron,
-                            !checking,
-                        )
-                        .clicked()
-                        {
-                            coach.check_weight_updates();
-                        }
+                            false,
+                            egui::Margin::symmetric(12, 10),
+                            |ui| {
+                                ui.horizontal(|ui| {
+                                    if checking {
+                                        ui.spinner();
+                                    }
+                                    ui.label(body_text(status_line.1, 12.5, status_line.0));
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui_button(
+                                                ui,
+                                                tr(en, "가중치 확인", "Check weights"),
+                                                FrameTone::Iron,
+                                                !checking,
+                                            )
+                                            .clicked()
+                                            {
+                                                coach.check_weight_updates();
+                                            }
+                                        },
+                                    );
+                                });
+                            },
+                        );
                     }
                     RlEngineKind::SpireNet => {
                         ui.horizontal_wrapped(|ui| {
@@ -562,7 +683,12 @@ impl Preferences {
                             )
                             .to_owned()
                         };
-                        ui.checkbox(&mut self.draft.share_spireadvisor_models, share_label);
+                        ui_toggle_row(
+                            ui,
+                            &mut self.draft.share_spireadvisor_models,
+                            &share_label,
+                            true,
+                        );
 
                         if coach.spireadvisor_conflict {
                             ui_bar_note(
@@ -698,38 +824,57 @@ impl Preferences {
                             let found = discovered
                                 .iter()
                                 .find(|m| !m.is_dread && m.character.as_deref() == Some(entry.character));
-                            ui.horizontal(|ui| {
-                                let name = if en { entry.label_en } else { entry.label_ko };
-                                ui.label(RichText::new(name).font(bold_font(13.0)).color(INK));
-                                ui.label(RichText::new(entry.arch_label).size(12.0).color(DIM));
-                                match found {
-                                    Some(m) if m.source == ModelSource::SharedSpireAdvisor => {
-                                        ui.colored_label(
-                                            POSITIVE,
-                                            tr(en, "SpireAdvisor 공유됨", "Shared (SpireAdvisor)"),
+                            item_card(
+                                ui,
+                                FrameTone::Iron,
+                                false,
+                                egui::Margin::symmetric(12, 7),
+                                |ui| {
+                                    ui.horizontal(|ui| {
+                                        let name = if en { entry.label_en } else { entry.label_ko };
+                                        ui.label(RichText::new(name).font(bold_font(12.5)).color(INK));
+                                        ui.label(
+                                            RichText::new(entry.arch_label)
+                                                .font(mono_font(11.0))
+                                                .color(DIM),
                                         );
-                                    }
-                                    Some(_) => {
-                                        ui.colored_label(POSITIVE, tr(en, "설치됨", "Installed"));
-                                    }
-                                    None => {
-                                        let label = if en {
-                                            format!("Download (~{} MB)", entry.approx_mb)
-                                        } else {
-                                            format!("다운로드 (~{} MB)", entry.approx_mb)
-                                        };
-                                        if ui
-                                            .add_enabled(
-                                                !coach.spirenet_downloading,
-                                                egui::Button::new(label).small(),
-                                            )
-                                            .clicked()
-                                        {
-                                            coach.download_spirenet_character(entry.character);
-                                        }
-                                    }
-                                }
-                            });
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| match found {
+                                                Some(m) if m.source == ModelSource::SharedSpireAdvisor => {
+                                                    ui.colored_label(
+                                                        POSITIVE,
+                                                        tr(en, "SpireAdvisor 공유됨", "Shared"),
+                                                    );
+                                                }
+                                                Some(_) => {
+                                                    ui.colored_label(
+                                                        POSITIVE,
+                                                        tr(en, "설치됨", "Installed"),
+                                                    );
+                                                }
+                                                None => {
+                                                    let label = if en {
+                                                        format!("Download (~{} MB)", entry.approx_mb)
+                                                    } else {
+                                                        format!("다운로드 (~{} MB)", entry.approx_mb)
+                                                    };
+                                                    if ui_button(
+                                                        ui,
+                                                        &label,
+                                                        FrameTone::Iron,
+                                                        !coach.spirenet_downloading,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        coach.download_spirenet_character(entry.character);
+                                                    }
+                                                }
+                                            },
+                                        );
+                                    });
+                                },
+                            );
                         }
                     }
                 }
@@ -742,38 +887,57 @@ impl Preferences {
         }
 
         ui.add_space(12.0);
-        section_box(
+        let ready = self
+            .draft
+            .profile(&self.draft.ai_profile)
+            .is_ok_and(|p| coach.profile_has_key(p));
+        let key_meta = if ready {
+            (tr(en, "키 준비됨", "Key ready"), POSITIVE)
+        } else {
+            (tr(en, "키 미등록", "Key missing"), CAUTION)
+        };
+        section_box_with_meta(
             ui,
             tr(
                 en,
                 "AI 설명 · 멀티플레이 자동 추천",
-                "AI Explanation & Co-op Auto Advice",
+                "AI explanation & co-op auto advice",
             ),
+            Some(key_meta),
             FrameTone::Iron,
             |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
-                ui.checkbox(
+                ui_toggle_row(
+                    ui,
                     &mut self.draft.ai_enabled,
-                    tr(en, "AI 설명·추천 사용", "Enable AI explanation & advice"),
-                );
-                ui.add_enabled(
-                    self.draft.ai_enabled,
-                    egui::Checkbox::new(
-                        &mut self.draft.coop_auto_ai,
-                        tr(
-                            en,
-                            "멀티플레이(협동) 비전투 화면에서 자동 AI 추천 (전투 제외)",
-                            "Auto-run AI recommendations on co-op non-combat screens (excludes combat)",
-                        ),
+                    tr(
+                        en,
+                        "수동 AI 설명·추천 사용 (Opt+Shift+R)",
+                        "Enable manual AI explanation (Opt+Shift+R)",
                     ),
+                    true,
+                );
+                ui_toggle_row(
+                    ui,
+                    &mut self.draft.coop_auto_ai,
+                    tr(
+                        en,
+                        "멀티플레이(협동) 비전투 화면 자동 AI 추천",
+                        "Co-op non-combat auto AI (rewards, shop, map, events)",
+                    ),
+                    self.draft.ai_enabled,
                 );
                 egui::Grid::new("ai_roles")
                     .num_columns(2)
                     .spacing([14., 8.])
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            icons::show(ui, UiIcon::AiStrategist, 16.0);
-                            ui.label(RichText::new(tr(en, "AI 프로필", "AI Profile")).color(MUTED));
+                            icons::show(ui, UiIcon::AiStrategist, 15.0);
+                            ui.label(
+                                RichText::new(tr(en, "활성 AI 프로필", "Active AI profile"))
+                                    .size(12.5)
+                                    .color(MUTED),
+                            );
                         });
                         self.profile_combo(ui, "ai_profile", en);
                         ui.end_row();
@@ -785,18 +949,14 @@ impl Preferences {
                 };
                 let coop_desc = if en {
                     format!(
-                        "Solo screens remain manual-only (button or {shortcut_hint}). Co-op multiplayer disables combat AI and focuses on non-combat screens (rewards, shops, map, events, rest), incorporating teammates' decks, relics, potions, and status with caching and shop bundle tracking to avoid redundant calls."
+                        "Solo screens remain manual-only ({shortcut_hint}). Co-op disables combat AI and analyzes teammates' decks, relics, and potions on non-combat screens."
                     )
                 } else {
                     format!(
-                        "솔로 화면에서는 버튼 또는 단축키({shortcut_hint})를 누를 때만 AI가 호출됩니다. 멀티플레이(협동)에서는 전투 AI 추천을 제공하지 않으며, 위 옵션을 켜면 아군의 덱·유물·포션·상태까지 함께 분석해 보상·상점·지도·이벤트·휴식 등 비전투 화면에서 AI가 자동으로 추천합니다(동일 화면 캐시·상점 묶음 추적으로 중복 호출 방지)."
+                        "솔로 화면은 수동 호출({shortcut_hint})만 사용합니다. 협동전에서는 전투 AI를 끄고 아군 덱·유물·포션을 포함해 비전투 화면을 자동 분석합니다."
                     )
                 };
-                ui.label(body_text(coop_desc, 12.5, MUTED));
-                let ready = self
-                    .draft
-                    .profile(&self.draft.ai_profile)
-                    .is_ok_and(|p| coach.profile_has_key(p));
+                ui.label(body_text(coop_desc, 12.0, DIM));
                 if self.draft.ai_enabled && !ready {
                     ui_bar_note(
                         ui,

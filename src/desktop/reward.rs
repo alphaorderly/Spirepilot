@@ -1,16 +1,18 @@
 use super::{
     art_cache::{art_key, option_key, ArtCache},
+    live::drawers::{show_ai_explanation_card, show_ai_standby_card, show_inventory_drawers},
     metrics::{card_cost, details_toggle_button, option_thumbnail, scope_widened_banner},
     style_kit::{
-        bevel_box, format_pct, ui_bar_note, ui_cost_emblem, ui_divider, ui_stat_bar, wr_color,
-        FrameTone,
+        bevel_box, format_pct, item_card, three_column_strip, two_column_split_with, ui_bar_note,
+        ui_cost_emblem, ui_divider, ui_kpi_card, ui_pill_badge, ui_stat_bar, wr_color, FrameTone,
     },
     theme::{
-        bold_font, tr, DANGER, DIM, GOLD, GOLD_DIM, INK, MUTED, POSITIVE, SURFACE, SURFACE_ALT,
+        bold_font, mono_font, tr, BG, DANGER, DIM, GOLD, GOLD_DIM, GOLD_STROKE, GOLD_TINT,
+        HAIRLINE_STRONG, INK, MUTED, POSITIVE, SURFACE,
     },
 };
 use crate::coach::{plain, Advice, OptionInsight};
-use eframe::egui::{self, vec2, Color32, Margin, RichText, TextureHandle, Ui};
+use eframe::egui::{self, vec2, Align, Color32, Layout, Margin, RichText, TextureHandle, Ui};
 use serde_json::Value;
 
 fn name(option: &Value) -> &str {
@@ -31,7 +33,7 @@ pub(super) fn is_skip(option: &Value) -> bool {
 }
 
 fn portrait(ui: &mut Ui, texture: Option<&TextureHandle>, tone: FrameTone, size: egui::Vec2) {
-    option_thumbnail(ui, texture, tone, size, 20.0, 1.2);
+    option_thumbnail(ui, texture, tone, size, 18.0, 1.0);
 }
 
 struct Offer<'a> {
@@ -52,7 +54,7 @@ impl Offer<'_> {
             } else {
                 FrameTone::Gold
             }
-        } else if is_skip(self.option) && self.insight.is_some() {
+        } else if is_skip(self.option) {
             FrameTone::Crimson
         } else {
             FrameTone::Iron
@@ -92,35 +94,23 @@ impl Offer<'_> {
         String::new()
     }
 
-    fn show_metrics_row(
-        &self,
-        ui: &mut Ui,
-        en: bool,
-        expanded: bool,
-    ) -> bool {
+    fn show_metrics_row(&self, ui: &mut Ui, en: bool, expanded: bool) -> bool {
         let mut toggled = false;
         ui.horizontal(|ui| {
             let mut items: Vec<(String, String, Color32)> = Vec::new();
             if let Some(ins) = self.insight.filter(|i| i.better_when.is_none()) {
-                if let Some(prob) = ins.rl_prob {
-                    items.push((
-                        "RL".to_owned(),
-                        format!("{prob:.0}%"),
-                        if self.recommended { GOLD } else { INK },
-                    ));
-                }
-                if let Some(delta) = ins.rl_delta_wr {
-                    items.push((
-                        "RL ΔWR".to_owned(),
-                        super::style_kit::win_delta(delta, en),
-                        if delta >= 0.0 { POSITIVE } else { DANGER },
-                    ));
-                }
                 if let Some(wr) = ins.win_rate {
                     items.push((
                         tr(en, "관측 승률", "Pick WR").to_owned(),
                         format!("{wr:.1}%"),
                         wr_color(ins, self.all_insights, self.recommended),
+                    ));
+                }
+                if let Some(rate) = ins.pick_or_buy_rate {
+                    items.push((
+                        tr(en, "선택률", "Pick rate").to_owned(),
+                        format_pct(rate),
+                        INK,
                     ));
                 }
                 if let Some(cs) = ins.coach_score {
@@ -142,13 +132,6 @@ impl Offer<'_> {
                         GOLD,
                     ));
                 }
-                if let Some(rate) = ins.pick_or_buy_rate {
-                    items.push((
-                        tr(en, "선택률", "Pick").to_owned(),
-                        format_pct(rate),
-                        INK,
-                    ));
-                }
             }
             if items.is_empty() {
                 if let Some(card_type) = self.option["cardType"].as_str().filter(|s| !s.is_empty())
@@ -159,19 +142,19 @@ impl Offer<'_> {
                     } else {
                         format!("{card_type} · {rarity}")
                     };
-                    ui.label(RichText::new(meta).size(12.5).color(MUTED));
+                    ui.label(RichText::new(meta).size(11.5).color(MUTED));
                 }
             } else {
                 for (idx, (lbl, val, color)) in items.iter().enumerate() {
                     if idx > 0 {
-                        ui.label(RichText::new("·").size(12.5).color(DIM));
+                        ui.label(RichText::new("·").size(11.5).color(DIM));
                     }
-                    ui.label(RichText::new(lbl).size(12.5).color(MUTED));
-                    ui.label(RichText::new(val).font(bold_font(13.5)).color(*color));
+                    ui.label(RichText::new(lbl).size(11.5).color(MUTED));
+                    ui.label(RichText::new(val).font(mono_font(12.0)).color(*color));
                 }
             }
 
-            if details_toggle_button(ui, expanded, self.recommended, 12.5, en) {
+            if details_toggle_button(ui, expanded, self.recommended, 11.5, en) {
                 toggled = true;
             }
         });
@@ -182,12 +165,12 @@ impl Offer<'_> {
         bevel_box(
             ui,
             FrameTone::Iron,
-            SURFACE_ALT,
+            BG,
             false,
-            Margin::symmetric(16, 12),
+            Margin::symmetric(14, 10),
             None,
             |ui| {
-                let wide = ui.available_width() >= 480.0;
+                let wide = ui.available_width() >= 420.0;
                 let has_bars = self.insight.is_some_and(|ins| {
                     ins.win_rate.is_some()
                         || ins.pick_or_buy_rate.is_some()
@@ -201,7 +184,7 @@ impl Offer<'_> {
                         if let Some(wr) = ins.win_rate {
                             ui_stat_bar(
                                 ui,
-                                tr(en, "관측 승률", "Observed win rate"),
+                                tr(en, "관측 승률", "Observed WR"),
                                 (wr / 100.0) as f32,
                                 &format!("{wr:.2}%"),
                                 wr_color(ins, self.all_insights, self.recommended),
@@ -236,7 +219,7 @@ impl Offer<'_> {
                         if let Some(lift) = ins.lift {
                             ui_stat_bar(
                                 ui,
-                                tr(en, "기대 승률 대비 차이", "Difference from expected win rate"),
+                                tr(en, "기대 승률 대비 차이", "Win Δ vs expected"),
                                 ((lift + 15.0) / 30.0).clamp(0.0, 1.0) as f32,
                                 &super::style_kit::win_delta(lift, en),
                                 if lift >= 0.0 { POSITIVE } else { DANGER },
@@ -271,12 +254,23 @@ impl Offer<'_> {
                             meta_parts.push(ins.scope.clone());
                         }
                         if !meta_parts.is_empty() {
-                            ui_bar_note(ui, GOLD, &meta_parts.join("  ·  "), MUTED);
+                            ui_bar_note(ui, GOLD, &meta_parts.join(" · "), MUTED);
                         }
                     }
                     let description = plain(self.option["description"].as_str().unwrap_or(""));
                     if !description.is_empty() && description != name(self.option) {
                         ui_bar_note(ui, DIM, &description, INK);
+                    }
+                    if let Some(up) = self.option["upgradedDescription"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                    {
+                        ui_bar_note(
+                            ui,
+                            POSITIVE,
+                            &format!("{}: {}", tr(en, "강화 후", "Upgraded"), plain(up)),
+                            POSITIVE,
+                        );
                     }
                     let evidence = self
                         .reason
@@ -295,9 +289,9 @@ impl Offer<'_> {
 
                 if wide && has_bars {
                     ui.columns(2, |cols| {
-                        cols[0].spacing_mut().item_spacing.y = 6.0;
+                        cols[0].spacing_mut().item_spacing.y = 5.0;
                         draw_bars(&mut cols[0]);
-                        cols[1].spacing_mut().item_spacing.y = 7.0;
+                        cols[1].spacing_mut().item_spacing.y = 5.0;
                         draw_notes(&mut cols[1]);
                     });
                 } else {
@@ -314,87 +308,114 @@ impl Offer<'_> {
     fn show(&self, ui: &mut Ui, en: bool, expanded: bool) -> bool {
         let tone = self.tone();
         let skip = is_skip(self.option);
-        let corner_tab = if self.recommended {
-            Some(if skip {
-                tr(en, "넘기기 추천", "Top skip")
-            } else {
-                tr(en, "1순위 추천", "Top pick")
-            })
-        } else {
-            None
-        };
-
         let mut toggled = false;
-        let pad_v = if skip && !self.recommended { 12 } else { 16 };
-        let resp = bevel_box(
+        let pad_v = if skip && !self.recommended { 10 } else { 12 };
+
+        item_card(
             ui,
             tone,
-            SURFACE,
-            false,
-            Margin::symmetric(16, pad_v),
-            corner_tab,
+            self.recommended,
+            Margin::symmetric(14, pad_v),
             |ui| {
                 ui.add_enabled_ui(self.option["enabled"] != false, |ui| {
                     ui.horizontal_top(|ui| {
                         if !skip {
-                            let art_size = if ui.available_width() >= 420.0 {
-                                vec2(92.0, 76.0)
-                            } else {
-                                vec2(76.0, 64.0)
-                            };
-                            portrait(ui, self.texture.as_ref(), tone, art_size);
-                            ui.add_space(8.0);
+                            if self.texture.is_some() {
+                                portrait(ui, self.texture.as_ref(), tone, vec2(56.0, 48.0));
+                                ui.add_space(6.0);
+                            } else if let Some(cost) = card_cost(self.option) {
+                                ui_cost_emblem(ui, &cost);
+                                ui.add_space(4.0);
+                            }
                         }
 
                         ui.vertical(|ui| {
                             ui.set_min_width(ui.available_width());
-                            ui.spacing_mut().item_spacing.y = 6.0;
+                            ui.spacing_mut().item_spacing.y = 4.0;
 
-                            ui.horizontal_wrapped(|ui| {
+                            // Top row: Name + cost (if portrait shown) + Top pick + Tier badge + Right-aligned RL % · ΔWR
+                            ui.horizontal(|ui| {
                                 ui.label(
                                     RichText::new(name(self.option))
-                                        .font(bold_font(if skip { 16.5 } else { 19.0 }))
-                                        .color(INK),
+                                        .font(bold_font(if skip { 14.0 } else { 15.0 }))
+                                        .color(if skip && !self.recommended { MUTED } else { INK }),
                                 );
-                                if let Some(cost) = card_cost(self.option) {
-                                    ui_cost_emblem(ui, &cost);
+                                if !skip && self.texture.is_some() {
+                                    if let Some(cost) = card_cost(self.option) {
+                                        ui_cost_emblem(ui, &cost);
+                                    }
+                                }
+                                if self.recommended {
+                                    let tag = if skip {
+                                        tr(en, "넘기기 추천", "Top skip")
+                                    } else {
+                                        tr(en, "1순위 추천", "Top pick")
+                                    };
+                                    ui_pill_badge(ui, tag, GOLD, GOLD_TINT, GOLD_STROKE);
                                 }
                                 if let Some(label) = self.insight.and_then(|i| i.tier_label(en)) {
-                                    ui.label(RichText::new(label).font(bold_font(13.0)).color(INK));
+                                    ui_pill_badge(ui, &label, INK, BG, HAIRLINE_STRONG);
                                 }
                                 if self.option["enabled"] == false {
                                     ui.label(
                                         RichText::new(tr(en, "선택 불가", "Unavailable"))
-                                            .size(12.0)
+                                            .size(11.5)
                                             .color(DANGER),
                                     );
+                                }
+
+                                // Right-aligned RL prob & ΔWR
+                                if let Some(ins) = self.insight {
+                                    let mut rl_parts = Vec::new();
+                                    if let Some(p) = ins.rl_prob {
+                                        rl_parts.push(format!("RL {p:.0}%"));
+                                    }
+                                    if let Some(d) = ins.rl_delta_wr {
+                                        rl_parts.push(super::style_kit::win_delta(d, en));
+                                    }
+                                    if !rl_parts.is_empty() {
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            ui.label(
+                                                RichText::new(rl_parts.join(" · "))
+                                                    .font(mono_font(12.0))
+                                                    .color(if self.recommended { GOLD } else { MUTED }),
+                                            );
+                                        });
+                                    }
                                 }
                             });
 
                             let reason = self.short_reason(en);
                             if !reason.is_empty() {
-                                ui.add(egui::Label::new(RichText::new(reason).size(13.5).color(INK)).wrap());
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(reason).size(12.0).color(MUTED),
+                                    )
+                                    .wrap(),
+                                );
                             }
 
-                            ui_divider(ui, tone);
-                            if self.show_metrics_row(ui, en, expanded) {
-                                toggled = true;
+                            if !skip || self.insight.is_some() {
+                                ui_divider(ui, FrameTone::Iron);
+                                if self.show_metrics_row(ui, en, expanded) {
+                                    toggled = true;
+                                }
+                            }
+
+                            if expanded {
+                                ui.add_space(4.0);
+                                self.show_drawer(ui, en);
                             }
                         });
                     });
                 });
             },
         );
-        // Reserve clean vertical spacing between offer cards
-        let _ = resp;
-        if expanded {
-            ui.add_space(2.0);
-            self.show_drawer(ui, en);
-        }
         toggled
     }
 }
 
+#[allow(clippy::too_many_arguments, dead_code)]
 pub fn show(
     ui: &mut Ui,
     state: &Value,
@@ -404,91 +425,255 @@ pub fn show(
     force_all_details: bool,
     expanded_offer: &mut Option<String>,
 ) -> usize {
+    let mut detail_copy = force_all_details;
+    show_with_layout(
+        ui,
+        state,
+        advice,
+        art,
+        en,
+        &mut detail_copy,
+        expanded_offer,
+        false,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn show_with_layout(
+    ui: &mut Ui,
+    state: &Value,
+    advice: Option<&Advice>,
+    art: &mut ArtCache,
+    en: bool,
+    force_all_details: &mut bool,
+    expanded_offer: &mut Option<String>,
+    show_right_column: bool,
+    has_ai_explainer: bool,
+) -> usize {
     let options = state["options"]
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
     let choice = advice.and_then(|a| a.choice.as_deref());
     let pick = choice.and_then(|key| options.iter().find(|o| option_key(o) == key));
+    let rl = advice
+        .and_then(|a| a.rl.as_ref())
+        .filter(|r| r.coverage.is_supported());
 
-    if let Some(advice) = advice {
-        let title = match pick {
-            Some(option) => format!("{} · {}", tr(en, "추천", "Suggested"), name(option)),
-            None if choice.is_some() => advice.title.clone(),
-            None => tr(en, "뚜렷한 우위가 없습니다", "No clear favorite").to_owned(),
-        };
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(title).font(bold_font(22.0)).color(if pick.is_some() {
-                GOLD
+    // Top 3 KPI cards matching `03-live-reward.svg`
+    let wr_primary = rl
+        .and_then(|r| r.win_rate)
+        .map(|w| format!("{w:.1}%"))
+        .unwrap_or_else(|| "—".into());
+    let wr_sub = rl
+        .and_then(|r| r.win_rate_delta)
+        .filter(|d| d.abs() >= 0.05)
+        .map(|d| (format!("{d:+.1}%"), if d >= 0.0 { POSITIVE } else { DANGER }))
+        .or_else(|| {
+            rl.and_then(|r| r.win_rate)
+                .map(|_| (tr(en, "실시간 P(Win)", "P(Win) live").to_owned(), POSITIVE))
+        });
+
+    let top_pick_title = match pick {
+        Some(option) => name(option).to_owned(),
+        None if choice.is_some() => advice.map(|a| a.title.clone()).unwrap_or_default(),
+        None => tr(en, "뚜렷한 우위가 없습니다", "No clear favorite").to_owned(),
+    };
+    let top_pick_ins = choice.and_then(|k| {
+        advice
+            .map(|a| a.insights.as_slice())
+            .unwrap_or(&[])
+            .iter()
+            .find(|i| i.key == k)
+    });
+    let top_pick_sub = top_pick_ins.and_then(|ins| {
+        let mut parts = Vec::new();
+        if let Some(p) = ins.rl_prob {
+            parts.push(format!("{p:.0}%"));
+        }
+        if let Some(d) = ins.rl_delta_wr {
+            parts.push(super::style_kit::win_delta(d, en));
+        }
+        (!parts.is_empty()).then(|| (parts.join(" · "), POSITIVE))
+    });
+
+    let scope_primary = advice
+        .and_then(|a| a.meta.as_ref())
+        .map(|m| m.applied_scope.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("—");
+    let scope_sub = advice
+        .and_then(|a| a.meta.as_ref())
+        .and_then(|m| {
+            if let Some(arch) = &m.archetype {
+                Some(arch.clone())
+            } else if !m.sample_note.is_empty() {
+                Some(
+                    m.sample_note
+                        .strip_prefix("n=")
+                        .map(|n| format!("{n} runs"))
+                        .unwrap_or_else(|| m.sample_note.clone()),
+                )
             } else {
-                INK
-            }));
-            if let Some(meta) = &advice.meta {
-                if let Some(arch) = &meta.archetype {
-                    ui.label(RichText::new("|").color(DIM));
-                    ui.label(
-                        RichText::new(format!("{}: {arch}", tr(en, "아키타입", "Archetype")))
-                            .size(13.0)
-                            .color(MUTED),
-                    );
-                }
+                None
             }
         });
-        if let Some(meta) = &advice.meta {
-            scope_widened_banner(ui, meta, en, true);
-        }
-        if !advice.detail.is_empty()
-        {
-            ui.label(RichText::new(&advice.detail).size(13.0).color(MUTED));
-        }
-    } else if options.is_empty() {
-        ui.label(tr(
-            en,
-            "선택할 수 있는 화면을 기다리는 중입니다.",
-            "Waiting for a decision screen.",
-        ));
-    }
 
-    ui.add_space(6.0);
+    if advice.is_some() {
+        three_column_strip(
+            ui,
+            14.0,
+            |ui| {
+                ui_kpi_card(
+                    ui,
+                    tr(en, "런 승률", "Run win rate"),
+                    None,
+                    &wr_primary,
+                    INK,
+                    wr_sub.as_ref().map(|(s, c)| (s.as_str(), *c)),
+                    false,
+                );
+            },
+            |ui| {
+                ui_kpi_card(
+                    ui,
+                    tr(en, "1순위 RL 추천", "Top RL pick"),
+                    None,
+                    &top_pick_title,
+                    if pick.is_some() { INK } else { MUTED },
+                    top_pick_sub.as_ref().map(|(s, c)| (s.as_str(), *c)),
+                    pick.is_some(),
+                );
+            },
+            |ui| {
+                ui_kpi_card(
+                    ui,
+                    tr(en, "Codex 통계 기준", "Codex stats scope"),
+                    None,
+                    scope_primary,
+                    INK,
+                    scope_sub.as_deref().map(|s| (s, DIM)),
+                    false,
+                );
+            },
+        );
+        ui.add_space(14.0);
+    }
 
     let empty_insights: &[OptionInsight] = &[];
     let all_insights = advice.map(|a| a.insights.as_slice()).unwrap_or(empty_insights);
 
-    for option in options {
-        let key = option_key(option).to_owned();
-        let insight = all_insights.iter().find(|i| i.key == key);
-        let reason = advice
-            .map(|a| a.option_reason(&key, name(option)))
-            .unwrap_or("");
-        let offer = Offer {
-            key: key.clone(),
-            option,
-            reason,
-            insight,
-            all_insights,
-            recommended: choice == Some(key.as_str()),
-            texture: art_key(&state["run"], option).and_then(|k| art.get(&k)),
-        };
-        let is_expanded = force_all_details || expanded_offer.as_deref() == Some(offer.key.as_str());
-        if offer.show(ui, en, is_expanded) {
-            if expanded_offer.as_deref() == Some(offer.key.as_str()) {
-                *expanded_offer = None;
-            } else {
-                *expanded_offer = Some(offer.key);
-            }
-        }
-        ui.add_space(6.0);
-    }
+    let mut render_offers = |ui: &mut Ui, force_details: &mut bool, art: &mut ArtCache| {
+        bevel_box(
+            ui,
+            FrameTone::Iron,
+            SURFACE,
+            false,
+            Margin::symmetric(18, 14),
+            None,
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(tr(en, "제시된 카드", "Offered cards"))
+                            .font(bold_font(15.0))
+                            .color(INK),
+                    );
+                    if advice.is_some() {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.checkbox(
+                                force_details,
+                                RichText::new(tr(
+                                    en,
+                                    "모든 후보 상세 펼치기",
+                                    "Expand all candidate details",
+                                ))
+                                .size(11.5)
+                                .color(DIM),
+                            );
+                        });
+                    }
+                });
+                ui_divider(ui, FrameTone::Iron);
+                ui.add_space(4.0);
 
-    if force_all_details {
-        if let Some(advice) = advice {
-            for (label, reason) in &advice.options {
-                let matches = advice.options.iter().filter(|(n, _)| n == label).count();
-                if matches > 1 || !options.iter().any(|o| name(o) == label) {
-                    ui_bar_note(ui, DIM, &format!("{label} · {reason}"), MUTED);
+                if let Some(meta) = advice.and_then(|a| a.meta.as_ref()) {
+                    if scope_widened_banner(ui, meta, en, true) {
+                        ui.add_space(4.0);
+                    }
                 }
-            }
-        }
+                if let Some(a) = advice.filter(|a| !a.detail.is_empty()) {
+                    ui.label(RichText::new(&a.detail).size(12.0).color(MUTED));
+                    ui.add_space(6.0);
+                }
+
+                if options.is_empty() {
+                    ui.label(tr(
+                        en,
+                        "선택할 수 있는 화면을 기다리는 중입니다.",
+                        "Waiting for a decision screen.",
+                    ));
+                }
+
+                for option in options {
+                    let key = option_key(option).to_owned();
+                    let insight = all_insights.iter().find(|i| i.key == key);
+                    let reason = advice
+                        .map(|a| a.option_reason(&key, name(option)))
+                        .unwrap_or("");
+                    let offer = Offer {
+                        key: key.clone(),
+                        option,
+                        reason,
+                        insight,
+                        all_insights,
+                        recommended: choice == Some(key.as_str()),
+                        texture: art_key(&state["run"], option).and_then(|k| art.get(&k)),
+                    };
+                    let is_expanded =
+                        *force_details || expanded_offer.as_deref() == Some(offer.key.as_str());
+                    if offer.show(ui, en, is_expanded) {
+                        if expanded_offer.as_deref() == Some(offer.key.as_str()) {
+                            *expanded_offer = None;
+                        } else {
+                            *expanded_offer = Some(offer.key);
+                        }
+                    }
+                    ui.add_space(6.0);
+                }
+
+                if *force_details {
+                    if let Some(advice) = advice {
+                        for (label, reason) in &advice.options {
+                            let matches = advice.options.iter().filter(|(n, _)| n == label).count();
+                            if matches > 1 || !options.iter().any(|o| name(o) == label) {
+                                ui_bar_note(ui, DIM, &format!("{label} · {reason}"), MUTED);
+                            }
+                        }
+                    }
+                }
+            },
+        );
+    };
+
+    if show_right_column {
+        two_column_split_with(
+            ui,
+            660.0,
+            0.65,
+            14.0,
+            art,
+            |ui, art| render_offers(ui, force_all_details, art),
+            |ui, art| {
+                if !show_ai_explanation_card(ui, advice, en) {
+                    show_ai_standby_card(ui, has_ai_explainer, en);
+                }
+                ui.add_space(12.0);
+                show_inventory_drawers(ui, state, art, en);
+            },
+        );
+    } else {
+        render_offers(ui, force_all_details, art);
     }
     options.len()
 }

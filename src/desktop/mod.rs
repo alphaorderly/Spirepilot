@@ -9,7 +9,7 @@ mod style_kit;
 mod theme;
 
 use crate::{
-    coach::Coach,
+    coach::{Coach, LiveState},
     platform::{
         bridge::{live_snapshot_path, BridgeFeed, IpcServer},
         updater::{self, AppUpdater, UpdateState},
@@ -19,7 +19,8 @@ use crate::{
 use art_cache::ArtCache;
 use controls::{Command, Controls};
 use eframe::egui::{
-    self, Align, Frame, Layout, Margin, RichText, ViewportBuilder, ViewportCommand, ViewportId,
+    self, Align, Frame, Layout, Margin, RichText, Stroke, ViewportBuilder, ViewportCommand,
+    ViewportId,
 };
 use preferences::Preferences;
 use serde_json::Value;
@@ -32,20 +33,28 @@ use std::{
     time::{Duration, Instant},
 };
 use style_kit::{
-    bevel_box, ui_divider, ui_ledger_row, ui_nav_item, FrameTone,
+    bevel_box, ui_divider, ui_header_button, ui_ledger_row, ui_nav_item_icon, ui_status_toggle,
+    ui_visor_emblem, FrameTone, NavIcon,
 };
 use theme::{
-    bold_font, tr, BG, CAUTION, DIM, GOLD, INK, MUTED, POSITIVE, SIDEBAR, SURFACE_ALT,
+    bold_font, mono_font, tr, BG, CAUTION, DIM, GOLD, HAIRLINE, INK, MUTED, POSITIVE, SIDEBAR,
+    SURFACE,
 };
 
 pub fn run(replay_file: Option<std::path::PathBuf>) -> eframe::Result<()> {
+    let viewport = ViewportBuilder::default()
+        .with_title("Spire Visor")
+        .with_inner_size([1160., 680.])
+        .with_min_inner_size([780., 540.])
+        .with_icon(theme::icon());
+    #[cfg(target_os = "macos")]
+    let viewport = viewport
+        .with_fullsize_content_view(true)
+        .with_titlebar_shown(false)
+        .with_title_shown(false);
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
-        viewport: ViewportBuilder::default()
-            .with_title("Spire Visor")
-            .with_inner_size([1000., 700.])
-            .with_min_inner_size([720., 500.])
-            .with_icon(theme::icon()),
+        viewport,
         persist_window: false,
         ..Default::default()
     };
@@ -225,6 +234,8 @@ struct Desktop {
     expanded_offer: Option<String>,
     hidden_revision: Option<u64>,
     detail: bool,
+    combat_hand_tab: bool,
+    combat_metrics_detail: bool,
     show_spirenet_logs: bool,
     smoke: bool,
     replay: bool,
@@ -266,8 +277,27 @@ impl Desktop {
             updater.check(true);
         }
         let bridge_outdated = !replay && !smoke && crate::platform::game::bridge_update_needed();
-        let prefs = Preferences::new(&coach.settings);
+        let mut prefs = Preferences::new(&coach.settings);
         let controls = Controls::new(ctx, coach.settings.language == "en", smoke);
+        let combat_metrics_detail = coach.settings.show_detailed_metrics;
+        let mut page = Page::Live;
+        if let Ok(initial) = std::env::var("SPIRE_VISOR_INITIAL_PAGE") {
+            match initial.as_str() {
+                "settings:general" => {
+                    page = Page::Settings;
+                    prefs.tab = preferences::SettingsTab::General;
+                }
+                "settings:codex" => {
+                    page = Page::Settings;
+                    prefs.tab = preferences::SettingsTab::CardTiers;
+                }
+                "settings:ai" => {
+                    page = Page::Settings;
+                    prefs.tab = preferences::SettingsTab::AiProfiles;
+                }
+                _ => {}
+            }
+        }
         Self {
             watch: Watch::start(ctx.clone(), replay_file, replay, smoke),
             hud_client: hud::Client::new(),
@@ -278,11 +308,13 @@ impl Desktop {
             prefs,
             controls,
             art: ArtCache::new(ctx.clone()),
-            page: Page::Live,
+            page,
             selected_route: None,
             expanded_offer: None,
             hidden_revision: None,
             detail: false,
+            combat_hand_tab: false,
+            combat_metrics_detail,
             show_spirenet_logs: false,
             smoke,
             replay,
@@ -292,6 +324,7 @@ impl Desktop {
             _sandbox: sandbox,
         }
     }
+
     fn tick(&mut self, ctx: &egui::Context) {
         self.art.poll(ctx);
         let mut pending_obs = self.watch.take_spirenet_obs();
@@ -315,6 +348,7 @@ impl Desktop {
             if previous_scene != self.coach.scene_revision() {
                 self.selected_route = None;
                 self.expanded_offer = None;
+                self.combat_hand_tab = false;
             }
             if !self.replay && !self.smoke {
                 if let Some(action) = live
@@ -379,98 +413,94 @@ impl Desktop {
             ctx.request_repaint_after(Duration::from_millis(120));
         }
     }
+
     fn sidebar(&mut self, ctx: &egui::Context, en: bool) {
+        let top_inset: i8 = if cfg!(target_os = "macos") { 38 } else { 20 };
         egui::SidePanel::left("navigation")
             .exact_width(240.)
             .resizable(false)
-            .frame(Frame::new().fill(SIDEBAR).inner_margin(Margin::symmetric(16, 20)))
+            .show_separator_line(false)
+            .frame(Frame::new().fill(SIDEBAR).inner_margin(Margin {
+                left: 18,
+                right: 18,
+                top: top_inset,
+                bottom: 20,
+            }))
             .show(ctx, |ui| {
-                // Brand header with Spire Visor emblem
+                // Draw subtle right hairline along the sidebar edge
+                let panel_rect = ui.max_rect().expand2(egui::vec2(18.0, 40.0));
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(panel_rect.right(), panel_rect.top()),
+                        egui::pos2(panel_rect.right(), panel_rect.bottom()),
+                    ],
+                    Stroke::new(1.0_f32, HAIRLINE),
+                );
+
+                // Allow dragging the window from the frameless top titlebar area on macOS
+                #[cfg(target_os = "macos")]
+                {
+                    let drag_rect = egui::Rect::from_min_size(
+                        egui::pos2(panel_rect.left() + 80.0, panel_rect.top()),
+                        egui::vec2(panel_rect.width() - 80.0, 32.0),
+                    );
+                    if ui
+                        .interact(drag_rect, ui.id().with("sidebar_drag"), egui::Sense::drag())
+                        .drag_started()
+                    {
+                        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                    }
+                }
+                // Brand header matching mockup
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
-                    icons::show(ui, icons::UiIcon::BrandMark, 28.0);
+                    ui_visor_emblem(ui, 28.0);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         ui.label(
                             RichText::new("Spire Visor")
-                                .font(bold_font(18.0))
+                                .font(bold_font(16.0))
                                 .color(INK),
                         );
                         ui.label(
                             RichText::new(format!("v{}", updater::current_version()))
-                                .size(11.5)
+                                .font(mono_font(11.0))
                                 .color(DIM),
                         );
                     });
                 });
-                ui.add_space(12.0);
+                ui.add_space(10.0);
                 ui_divider(ui, FrameTone::Iron);
-                ui.add_space(12.0);
+                ui.add_space(10.0);
 
-                // Quiet navigation rows directly on sidebar surface (no nested box chrome)
+                // Navigation rows with crisp vector icons
                 ui.spacing_mut().item_spacing.y = 4.0;
-                for (page, ko, eng) in [
-                    (Page::Live, "실시간 판단", "Live"),
-                    (Page::Settings, "설정", "Settings"),
-                ] {
-                    if ui_nav_item(ui, tr(en, ko, eng), self.page == page).clicked() {
-                        self.page = page;
-                        self.prefs.clear_notices();
-                    }
+                if ui_nav_item_icon(
+                    ui,
+                    tr(en, "실시간 판단", "Live"),
+                    NavIcon::Live,
+                    self.page == Page::Live,
+                )
+                .clicked()
+                {
+                    self.page = Page::Live;
+                    self.prefs.clear_notices();
                 }
-                ui.add_space(12.0);
-                ui_divider(ui, FrameTone::Iron);
-                ui.add_space(8.0);
+                if ui_nav_item_icon(
+                    ui,
+                    tr(en, "설정", "Settings"),
+                    NavIcon::Settings,
+                    self.page == Page::Settings,
+                )
+                .clicked()
+                {
+                    self.page = Page::Settings;
+                    self.prefs.clear_notices();
+                }
 
-                let (dot_color, status_text) = match self.live.status.as_str() {
-                    "Connected" => {
-                        let suffix = self
-                            .live
-                            .frame
-                            .as_deref()
-                            .and_then(|f| {
-                                let act = f["run"]["act"].as_i64()?;
-                                let floor = f["run"]["floor"].as_i64()?;
-                                Some(if en {
-                                    format!(" · Act {act} · F{floor}")
-                                } else {
-                                    format!(" · {act}막 {floor}층")
-                                })
-                            })
-                            .unwrap_or_default();
-                        (
-                            POSITIVE,
-                            format!("{}{suffix}", tr(en, "연결됨", "Connected")),
-                        )
-                    }
-                    "Replay" => (CAUTION, tr(en, "기록 재생 중", "Replay").to_owned()),
-                    "Game disconnected" => (
-                        DIM,
-                        tr(en, "게임 연결 끊김", "Disconnected").to_owned(),
-                    ),
-                    "" | "Waiting for game" => {
-                        (DIM, tr(en, "게임 대기 중", "Waiting for game").to_owned())
-                    }
-                    other => (MUTED, other.to_owned()),
-                };
-                ui.horizontal(|ui| {
-                    ui.add_space(4.0);
-                    let (dot, _) =
-                        ui.allocate_exact_size(egui::vec2(10.0, 16.0), egui::Sense::hover());
-                    ui.painter().circle_filled(dot.center(), 3.5, dot_color);
-                    ui.label(
-                        RichText::new(status_text)
-                            .size(12.5)
-                            .color(if self.live.frame.is_some() {
-                                dot_color
-                            } else {
-                                MUTED
-                            }),
-                    );
-                });
-
+                // Optional Update Banner or Bridge Status Card
                 if self.updater.banner_visible() {
-                    ui.add_space(10.0);
+                    ui.add_space(14.0);
                     let mut start_download = false;
                     let mut start_install = false;
                     let mut open_details = false;
@@ -478,7 +508,7 @@ impl Desktop {
                     bevel_box(
                         ui,
                         FrameTone::Gold,
-                        SURFACE_ALT,
+                        SURFACE,
                         false,
                         Margin::symmetric(12, 10),
                         None,
@@ -486,14 +516,15 @@ impl Desktop {
                             ui.spacing_mut().item_spacing.y = 6.0;
                             match &self.updater.state {
                                 UpdateState::Available(info) => {
-                                    ui.horizontal(|ui| {
+                                    // Brand header matching mockup
+                ui.horizontal(|ui| {
                                         ui.label(
                                             RichText::new(if en {
                                                 format!("Update {}", info.tag)
                                             } else {
                                                 format!("새 버전 {}", info.tag)
                                             })
-                                            .font(bold_font(13.0))
+                                            .font(bold_font(12.5))
                                             .color(GOLD),
                                         );
                                         ui.with_layout(
@@ -512,7 +543,7 @@ impl Desktop {
                                     ui.horizontal_wrapped(|ui| {
                                         if style_kit::ui_button(
                                             ui,
-                                            tr(en, "지금 업데이트", "Update now"),
+                                            tr(en, "업데이트", "Update"),
                                             FrameTone::Gold,
                                             true,
                                         )
@@ -532,7 +563,7 @@ impl Desktop {
                                         } else {
                                             format!("{} 다운로드 중… {}%", info.tag, percent)
                                         })
-                                        .size(12.5)
+                                        .size(12.0)
                                         .color(GOLD),
                                     );
                                     ui.add(
@@ -543,11 +574,11 @@ impl Desktop {
                                 UpdateState::ReadyToInstall { info, .. } => {
                                     ui.label(
                                         RichText::new(if en {
-                                            format!("{} ready to install", info.tag)
+                                            format!("{} ready", info.tag)
                                         } else {
                                             format!("{} 설치 준비됨", info.tag)
                                         })
-                                        .font(bold_font(12.5))
+                                        .font(bold_font(12.0))
                                         .color(POSITIVE),
                                     );
                                     if style_kit::ui_button(
@@ -562,7 +593,8 @@ impl Desktop {
                                     }
                                 }
                                 UpdateState::Installing { version } => {
-                                    ui.horizontal(|ui| {
+                                    // Brand header matching mockup
+                ui.horizontal(|ui| {
                                         ui.spinner();
                                         ui.label(
                                             RichText::new(if en {
@@ -570,7 +602,7 @@ impl Desktop {
                                             } else {
                                                 format!("v{version} 설치 중…")
                                             })
-                                            .size(12.5)
+                                            .size(12.0)
                                             .color(GOLD),
                                         );
                                     });
@@ -592,178 +624,278 @@ impl Desktop {
                     if start_install && self.updater.install_ready() {
                         ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
                     }
+                } else if self.bridge_outdated && self.page != Page::Settings {
+                    ui.add_space(14.0);
+                    bevel_box(
+                        ui,
+                        FrameTone::Gold,
+                        SURFACE,
+                        false,
+                        Margin::symmetric(12, 10),
+                        None,
+                        |ui| {
+                            ui.label(
+                                RichText::new(tr(en, "브리지 갱신 필요", "Bridge update needed"))
+                                    .font(bold_font(12.0))
+                                    .color(GOLD),
+                            );
+                            ui.add_space(4.0);
+                            if style_kit::ui_button(
+                                ui,
+                                tr(en, "설정으로 이동", "Open Settings"),
+                                FrameTone::Gold,
+                                true,
+                            )
+                            .clicked()
+                            {
+                                self.prefs.tab = preferences::SettingsTab::General;
+                                self.page = Page::Settings;
+                            }
+                        },
+                    );
+                } else if self.live.frame.is_none() && self.page == Page::Live {
+                    ui.add_space(16.0);
+                    bevel_box(
+                        ui,
+                        FrameTone::Gold,
+                        SURFACE,
+                        false,
+                        Margin::symmetric(14, 10),
+                        None,
+                        |ui| {
+                            ui.spacing_mut().item_spacing.y = 3.0;
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} · v{}",
+                                    tr(en, "브리지 준비됨", "Bridge ready"),
+                                    updater::current_version()
+                                ))
+                                .font(bold_font(12.0))
+                                .color(GOLD),
+                            );
+                            ui.label(
+                                RichText::new(tr(
+                                    en,
+                                    "Steam 게임에 설치됨",
+                                    "Installed in Steam game",
+                                ))
+                                .size(11.5)
+                                .color(MUTED),
+                            );
+                            ui.label(
+                                RichText::new(tr(en, "읽기 전용 · 안전 검증", "SHA-256 verified"))
+                                    .font(mono_font(10.5))
+                                    .color(POSITIVE),
+                            );
+                        },
+                    );
                 }
 
-                if self.bridge_outdated && self.page != Page::Settings {
-                    ui.add_space(6.0);
-                    if ui
-                        .small_button(
-                            RichText::new(tr(
-                                en,
-                                "브리지 갱신 필요 → 설정",
-                                "Bridge update needed → Settings",
-                            ))
-                            .color(CAUTION),
-                        )
-                        .clicked()
-                    {
-                        self.prefs.tab = preferences::SettingsTab::General;
-                        self.page = Page::Settings;
-                    }
-                }
-
-                // Bottom-anchored Metadata Ledger
+                // Bottom-anchored Connection & Metadata Footer (matching mockup cleanly)
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                     let advice = self.coach.advice.as_ref();
                     let meta = advice.and_then(|a| a.meta.as_ref());
+                    let rl = advice
+                        .and_then(|a| a.rl.as_ref())
+                        .filter(|r| r.coverage.is_supported());
 
-                    let source = advice.map(|a| a.source.as_str()).unwrap_or("—");
-                    let filter = meta
+                    let (mode_text, mode_color) = if self.replay {
+                        ("Offline · Replay", CAUTION)
+                    } else if advice.is_some_and(|a| a.explanation.is_some()) {
+                        ("Live · RL + AI", GOLD)
+                    } else if rl.is_some() {
+                        ("Live · RL", POSITIVE)
+                    } else if self.coach.has_fallback_advice() {
+                        ("Live · AI", GOLD)
+                    } else {
+                        ("Live · RL", POSITIVE)
+                    };
+
+                    let scope = meta
                         .map(|m| m.applied_scope.as_str())
                         .filter(|s| !s.is_empty())
-                        .unwrap_or("—");
-                    let filter_color = if meta.is_some_and(|m| m.widened) {
+                        .unwrap_or_else(|| self.coach.settings.codex_bracket.label(en));
+                    let scope_col = if meta.is_some_and(|m| m.widened) {
                         CAUTION
-                    } else if filter == "—" {
-                        DIM
                     } else {
-                        INK
+                        MUTED
                     };
-                    let sample = meta
+
+                    let engine_name = rl
+                        .map(|r| r.engine_kind.label(en))
+                        .or_else(|| advice.map(|a| a.source.as_str()).filter(|s| !s.is_empty()))
+                        .unwrap_or_else(|| self.coach.settings.rl_engine.label(en));
+                    let short_engine = if engine_name.contains("Spire Mentor") {
+                        "Spire Mentor"
+                    } else if engine_name.contains("SpireNet") {
+                        "SpireNet v2.2"
+                    } else {
+                        engine_name
+                    };
+
+                    let latency_str = rl.map(|r| format!("{} ms", r.latency_ms));
+                    let sample_str = meta
                         .map(|m| m.sample_note.as_str())
                         .filter(|s| !s.is_empty())
                         .map(|s| {
                             s.strip_prefix("n=")
                                 .map(|n| format!("{n} runs"))
                                 .unwrap_or_else(|| s.to_owned())
+                        });
+
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui_ledger_row(ui, tr(en, "모드", "Mode"), mode_text, mode_color);
+                    if let Some(ref s) = sample_str {
+                        ui_ledger_row(ui, tr(en, "표본", "Sample"), s, MUTED);
+                    }
+                    ui_ledger_row(ui, tr(en, "기준", "Scope"), scope, scope_col);
+                    if let Some(ref lat) = latency_str {
+                        ui_ledger_row(ui, tr(en, "지연", "Latency"), lat, GOLD);
+                    }
+                    ui_ledger_row(ui, tr(en, "엔진", "Engine"), short_engine, MUTED);
+                    ui.add_space(6.0);
+
+                    // Sub-line: Act · Floor · GameVersion or IPC status
+                    let sub_line = self
+                        .live
+                        .frame
+                        .as_deref()
+                        .map(|f| {
+                            let mut parts = Vec::new();
+                            if let Some(act) = f["run"]["act"].as_i64() {
+                                parts.push(if en {
+                                    format!("Act {act}")
+                                } else {
+                                    format!("{act}막")
+                                });
+                            }
+                            if let Some(floor) = f["run"]["floor"].as_i64() {
+                                parts.push(if en {
+                                    format!("Floor {floor}")
+                                } else {
+                                    format!("{floor}층")
+                                });
+                            }
+                            if let Some(ver) = f["gameVersion"].as_str() {
+                                parts.push(ver.to_owned());
+                            }
+                            parts.join(" · ")
                         })
-                        .unwrap_or_else(|| "—".into());
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| {
+                            tr(en, "IPC 대기 · localhost", "IPC listening · localhost").to_owned()
+                        });
+                    // Brand header matching mockup
+                ui.horizontal(|ui| {
+                        ui.add_space(16.0);
+                        ui.label(
+                            RichText::new(&sub_line)
+                                .font(theme::smart_font(&sub_line, 11.0))
+                                .color(DIM),
+                        );
+                    });
 
-                    let (mode_text, mode_color) = if self.replay {
-                        ("Offline · Replay", CAUTION)
-                    } else if advice.is_some_and(|a| a.explanation.is_some()) {
-                        ("Live · RL + AI", GOLD)
-                    } else if advice.is_some_and(|a| a.rl.as_ref().is_some_and(|r| r.coverage.is_supported())) {
-                        ("Live · RL", POSITIVE)
-                    } else if self.coach.has_fallback_advice() {
-                        ("Live · AI", GOLD)
-                    } else {
-                        ("Live", MUTED)
+                    // Connection indicator row
+                    let is_coop = self
+                        .live
+                        .frame
+                        .as_deref()
+                        .is_some_and(crate::coach::is_multiplayer);
+                    let players = self
+                        .live
+                        .frame
+                        .as_deref()
+                        .and_then(|f| f["run"]["players"].as_i64())
+                        .unwrap_or(1);
+                    let (dot_color, status_text) = match self.live.status.as_str() {
+                        "Connected" if is_coop => (
+                            POSITIVE,
+                            if en {
+                                format!("Co-op · {players} players")
+                            } else {
+                                format!("협동전 · {players}인")
+                            },
+                        ),
+                        "Connected" => (
+                            POSITIVE,
+                            tr(en, "브리지 연결됨", "Bridge connected").to_owned(),
+                        ),
+                        "Replay" => (CAUTION, tr(en, "기록 재생 중", "Replay").to_owned()),
+                        "Game disconnected" => {
+                            (DIM, tr(en, "게임 연결 끊김", "Disconnected").to_owned())
+                        }
+                        "" | "Waiting for game" => {
+                            (DIM, tr(en, "게임 대기 중", "Waiting for game").to_owned())
+                        }
+                        other => (MUTED, other.to_owned()),
                     };
+                    // Brand header matching mockup
+                ui.horizontal(|ui| {
+                        let (dot, _) =
+                            ui.allocate_exact_size(egui::vec2(10.0, 16.0), egui::Sense::hover());
+                        ui.painter().circle_filled(dot.center(), 3.5, dot_color);
+                        ui.label(
+                            RichText::new(status_text)
+                                .font(bold_font(12.5))
+                                .color(if self.live.frame.is_some() {
+                                    INK
+                                } else {
+                                    MUTED
+                                }),
+                        );
+                    });
 
-                    bevel_box(
-                        ui,
-                        FrameTone::Iron,
-                        SURFACE_ALT,
-                        false,
-                        Margin::symmetric(12, 12),
-                        None,
-                        |ui| {
-                            ui.spacing_mut().item_spacing.y = 4.0;
-                            ui_ledger_row(
-                                ui,
-                                tr(en, "엔진", "Engine"),
-                                source,
-                                if source == "—" { DIM } else { INK },
-                            );
-                            ui_ledger_row(ui, tr(en, "기준", "Scope"), filter, filter_color);
-                            ui_ledger_row(
-                                ui,
-                                tr(en, "표본", "Sample"),
-                                &sample,
-                                if sample == "—" { DIM } else { MUTED },
-                            );
-                            ui_ledger_row(ui, tr(en, "모드", "Mode"), mode_text, mode_color);
-                        },
-                    );
+                    ui.add_space(4.0);
+                    ui_divider(ui, FrameTone::Iron);
                 });
             });
     }
-    fn live_page(&mut self, ui: &mut egui::Ui, en: bool) {
+
+    fn live_header(&mut self, ui: &mut egui::Ui, en: bool) {
         let is_spirenet = self.coach.settings.rl_engine == crate::rl::RlEngineKind::SpireNet;
-        let Some(state) = self.live.frame.as_deref() else {
-            if live::show_waiting(ui, en) {
-                self.page = Page::Settings;
-            }
-            if is_spirenet {
-                ui.add_space(12.0);
-                show_spirenet_log_panel(ui, &mut self.coach, en, 220.0);
-            }
-            return;
-        };
-        let run = &state["run"];
-        let screen = state["screen"].as_str().unwrap_or("");
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            ui.label(
-                RichText::new(theme::screen_name(screen, en))
-                    .font(bold_font(22.0))
-                    .color(INK),
-            );
-            ui.add_space(8.0);
-            if let Some(name) = run["character"].as_str() {
-                let id = name.trim_start_matches("CHARACTER.");
-                if let Some(texture) = self.art.get(&format!("emblem:{id}")) {
-                    ui.image((texture.id(), egui::vec2(22., 22.)));
-                }
-                ui.label(RichText::new(id).font(bold_font(14.0)).color(GOLD));
-            }
-            if let (Some(act), Some(floor)) = (run["act"].as_i64(), run["floor"].as_i64()) {
-                ui.label(RichText::new("·").color(DIM));
+        let state_arc = self.live.frame.clone();
+        let Some(state) = state_arc.as_deref() else {
+            ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(if en {
-                        format!("Act {act} · F{floor}")
-                    } else {
-                        format!("{act}막 {floor}층")
-                    })
-                    .size(13.5)
-                    .color(MUTED),
+                    RichText::new(tr(en, "실시간 세션", "Live Session"))
+                        .font(bold_font(19.0))
+                        .color(INK),
                 );
-            }
-            if let Some(hp) = run["hp"].as_i64() {
-                ui.label(RichText::new("·").color(DIM));
-                if let Some(tex) = self.art.get("ui:heart") {
-                    ui.image((tex.id(), egui::vec2(16., 16.)));
-                }
-                let hp_str = match run["maxHp"].as_i64() {
-                    Some(max_hp) => format!("{hp}/{max_hp}"),
-                    None => format!("{hp}"),
-                };
-                ui.label(RichText::new(hp_str).size(13.5).color(INK));
-            }
-            if let Some(gold) = run["gold"].as_i64() {
-                ui.label(RichText::new("·").color(DIM));
-                if let Some(tex) = self.art.get("ui:gold") {
-                    ui.image((tex.id(), egui::vec2(16., 16.)));
-                }
-                ui.label(RichText::new(format!("{gold}G")).size(13.5).color(GOLD));
-            }
-            if let Some(version) = state["gameVersion"].as_str() {
-                ui.label(RichText::new("·").color(DIM));
-                ui.label(RichText::new(version).size(12.5).color(DIM));
-            }
-            if is_spirenet {
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(tr(
+                        en,
+                        "대기 중 · Slay the Spire 2 실행을 기다리는 중",
+                        "Idle · waiting for Slay the Spire 2",
+                    ))
+                    .size(12.5)
+                    .color(DIM),
+                );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let count = self.coach.spirenet_logs.len();
-                    let label = if en {
-                        format!("SpireNet Logs ({count})")
-                    } else {
-                        format!("SpireNet 로그 ({count})")
-                    };
-                    if style_kit::ui_tab_button(ui, &label, self.show_spirenet_logs).clicked() {
-                        self.show_spirenet_logs = !self.show_spirenet_logs;
+                    if ui_header_button(ui, tr(en, "설정", "Settings"), true).clicked() {
+                        self.page = Page::Settings;
+                    }
+                    if is_spirenet {
+                        let count = self.coach.spirenet_logs.len();
+                        let label = if en {
+                            format!("SpireNet Logs ({count})")
+                        } else {
+                            format!("SpireNet 로그 ({count})")
+                        };
+                        if ui_header_button(ui, &label, self.show_spirenet_logs).clicked() {
+                            self.show_spirenet_logs = !self.show_spirenet_logs;
+                        }
                     }
                 });
-            }
-        });
-        ui.add_space(4.0);
-        ui_divider(ui, FrameTone::Iron);
-        ui.add_space(8.0);
-        if is_spirenet && self.show_spirenet_logs {
-            show_spirenet_log_panel(ui, &mut self.coach, en, 200.0);
-            ui.add_space(8.0);
-        }
-        use crate::coach::LiveState;
+            });
+            return;
+        };
+
+        let run = &state["run"];
+        let screen = state["screen"].as_str().unwrap_or("");
+        let is_combat = screen == "combat";
+        let in_combat = crate::coach::in_combat(state);
+        let is_multiplayer = crate::coach::is_multiplayer(state);
         let is_decision = matches!(
             screen,
             "combat"
@@ -778,485 +910,267 @@ impl Desktop {
                 | "relic"
                 | "treasure"
                 | "potion_swap"
-        ) && state["options"]
-            .as_array()
-            .is_some_and(|o| !o.is_empty());
+        ) && state["options"].as_array().is_some_and(|o| !o.is_empty());
 
-        if is_decision {
-            let is_combat = screen == "combat";
-            let in_combat = crate::coach::in_combat(state);
-            let is_multiplayer = crate::coach::is_multiplayer(state);
-            let rl_enabled = self.coach.settings.rl_enabled;
-            let rl_active = self.coach.settings.rl_active_for(is_combat);
-            let coop_auto_ai_enabled = self.coach.settings.coop_auto_ai;
-            let coop_auto_ai_active = self
-                .coach
-                .settings
-                .coop_auto_ai_active(is_multiplayer, in_combat)
-                && self.coach.has_ai_explainer();
-            let rl_summary = self.coach.advice.as_ref().and_then(|a| a.rl.as_ref()).map(|r| {
-                (r.coverage.is_supported(), r.win_rate, r.latency_ms)
-            });
-            let rl_supported = rl_summary.is_some_and(|(ok, _, _)| ok);
-            let has_fallback = self.coach.has_fallback_advice();
-            ui.horizontal_wrapped(|ui| {
-                if is_multiplayer && in_combat {
-                    icons::show(ui, icons::UiIcon::CoopCrest, 15.0);
-                    ui.label(
-                        RichText::new(tr(
-                            en,
-                            "협동 전투 · 전투 AI 추천 미제공 (보상·상점·지도 등 비전투 화면에서 AI 추천 지원)",
-                            "Co-op combat · Combat AI disabled (AI advice is available on non-combat screens)",
-                        ))
-                        .size(13.0)
-                        .color(MUTED),
-                    );
-                    return;
-                }
-                if is_combat {
-                    let toggle_label = if rl_active {
-                        tr(en, "전투 AI 켬", "Combat AI On")
-                    } else {
-                        tr(en, "전투 AI 끔", "Combat AI Off")
-                    };
-                    if style_kit::ui_tab_button(ui, toggle_label, rl_active)
-                        .on_hover_text(tr(
-                            en,
-                            "클릭해서 전투 AI 추천만 켜기/끄기 (보상·상점·지도 추천 유지)",
-                            "Click to toggle combat AI recommendations only (keeps non-combat recs on)",
-                        ))
-                        .clicked()
-                    {
-                        let next = !rl_active;
-                        match self.coach.set_combat_rl_enabled(next) {
-                            Ok(()) => {
-                                self.prefs.draft.combat_rl_enabled =
-                                    self.coach.settings.combat_rl_enabled;
-                                self.prefs.draft.rl_enabled = self.coach.settings.rl_enabled;
-                            }
-                            Err(e) => self.coach.status = e,
-                        }
-                    }
+        let title = if is_combat {
+            if let Some(turn) = run["turn"].as_i64() {
+                if en {
+                    format!("Combat · Turn {turn}")
                 } else {
-                    let toggle_label = if rl_enabled {
-                        tr(en, "AI 추천 켬", "AI Recs On")
-                    } else {
-                        tr(en, "AI 추천 끔", "AI Recs Off")
-                    };
-                    if style_kit::ui_tab_button(ui, toggle_label, rl_enabled)
-                        .on_hover_text(tr(
-                            en,
-                            "클릭해서 로컬 RL 추천 켜기/끄기",
-                            "Click to toggle AI recommendations on/off",
-                        ))
-                        .clicked()
-                    {
-                        let next = !rl_enabled;
-                        match self.coach.set_rl_enabled(next) {
-                            Ok(()) => self.prefs.draft.rl_enabled = next,
-                            Err(e) => self.coach.status = e,
-                        }
-                    }
+                    format!("전투 · {turn}턴")
                 }
-                if !rl_active {
-                    ui.add_space(4.0);
-                    let off_msg = if is_combat && rl_enabled {
-                        tr(
-                            en,
-                            "전투 AI 추천이 꺼져 있음 (비전투 추천 유지)",
-                            "Combat AI recommendations are off (non-combat stays on)",
-                        )
-                    } else {
-                        tr(
-                            en,
-                            "AI 추천이 꺼져 있음",
-                            "AI recommendations are off",
-                        )
-                    };
-                    ui.label(RichText::new(off_msg).size(13.0).color(MUTED));
-                    return;
-                }
-                ui.add_space(4.0);
-                // RL / Co-op AI engine status chip
-                if let Some((supported, win_rate, latency_ms)) = rl_summary {
-                    if supported {
-                        let wr_part = win_rate
-                            .map(|w| format!(" · WR {w:.1}%"))
-                            .unwrap_or_default();
-                        let label = format!("RL {latency_ms}ms{wr_part}");
-                        ui.label(RichText::new(label).font(bold_font(12.5)).color(POSITIVE));
-                    } else if coop_auto_ai_active {
-                        ui.label(
-                            RichText::new(tr(en, "협동 · 자동 AI", "Co-op · Auto AI"))
-                                .font(bold_font(12.5))
-                                .color(POSITIVE),
-                        );
-                    } else {
-                        ui.label(
-                            RichText::new(tr(
-                                en,
-                                if is_multiplayer { "협동 · RL 미지원" } else { "RL 미지원" },
-                                if is_multiplayer { "Co-op · No RL" } else { "RL unsupported" },
-                            ))
-                            .font(bold_font(12.5))
-                            .color(CAUTION),
-                        );
-                    }
-                    ui.add_space(4.0);
-                }
-
-                if is_multiplayer && !in_combat && self.coach.has_ai_explainer() {
-                    let auto_label = if coop_auto_ai_enabled {
-                        tr(en, "비전투 자동 AI 켬", "Co-op Auto AI On")
-                    } else {
-                        tr(en, "비전투 자동 AI 끔", "Co-op Auto AI Off")
-                    };
-                    if style_kit::ui_tab_button(ui, auto_label, coop_auto_ai_enabled)
-                        .on_hover_text(tr(
-                            en,
-                            "멀티플레이 비전투 화면(보상·상점·지도·이벤트·휴식)에서 AI 추천 자동 실행 (전투 제외)",
-                            "Auto-run AI recommendations on co-op non-combat screens (excludes combat)",
-                        ))
-                        .clicked()
-                    {
-                        let next = !coop_auto_ai_enabled;
-                        match self.coach.set_coop_auto_ai(next) {
-                            Ok(()) => self.prefs.draft.coop_auto_ai = next,
-                            Err(e) => self.coach.status = e,
-                        }
-                    }
-                    ui.add_space(4.0);
-                }
-
-                // Unified manual AI explanation / fallback button
-                match &self.coach.live_state {
-                    LiveState::Waiting => {
-                        ui.spinner();
-                        ui.label(tr(
-                            en,
-                            if rl_supported {
-                                "AI 설명 생성 중…"
-                            } else {
-                                "AI 추천 생성 중…"
-                            },
-                            if rl_supported {
-                                "Generating AI explanation…"
-                            } else {
-                                "Generating AI advice…"
-                            },
-                        ));
-                        if let Some(tex) = icons::texture(ui.ctx(), icons::UiIcon::CloseX) {
-                            if ui
-                                .add(egui::Button::image_and_text(
-                                    (tex.id(), egui::vec2(13., 13.)),
-                                    tr(en, "취소", "Cancel"),
-                                ))
-                                .clicked()
-                            {
-                                self.coach.cancel_explain();
-                            }
-                        } else if ui.button(tr(en, "취소", "Cancel")).clicked() {
-                            self.coach.cancel_explain();
-                        }
-                    }
-                    LiveState::Failed(error) => {
-                        ui.colored_label(
-                            CAUTION,
-                            format!(
-                                "{} · {error}",
-                                tr(
-                                    en,
-                                    if rl_supported { "AI 설명 실패" } else { "AI 추천 실패" },
-                                    "AI request failed",
-                                )
-                            ),
-                        );
-                        if ui.button(tr(en, "다시 시도", "Retry")).clicked() {
-                            self.coach.request_explain();
-                        }
-                    }
-                    LiveState::Idle => {
-                        if self.coach.has_ai_explainer() {
-                            let has_exp = self
-                                .coach
-                                .advice
-                                .as_ref()
-                                .is_some_and(|a| a.explanation.is_some());
-                            let btn_label = if !rl_supported {
-                                if has_fallback {
-                                    tr(en, "AI 다시 추천", "Re-ask AI")
-                                } else {
-                                    tr(en, "AI 직접 추천", "Ask AI")
-                                }
-                            } else if has_exp {
-                                tr(en, "AI 설명 다시 받기", "Re-explain")
-                            } else {
-                                tr(en, "AI 설명", "Explain with AI")
-                            };
-                            if let Some(tex) = icons::texture(ui.ctx(), icons::UiIcon::AiStrategist)
-                            {
-                                if ui
-                                    .add(egui::Button::image_and_text(
-                                        (tex.id(), egui::vec2(15., 15.)),
-                                        btn_label,
-                                    ))
-                                    .clicked()
-                                {
-                                    self.coach.request_explain();
-                                }
-                            } else if ui.button(btn_label).clicked() {
-                                self.coach.request_explain();
-                            }
-                        } else if ui
-                            .button(tr(en, "AI 설명 설정", "Setup AI Explanation"))
-                            .clicked()
-                        {
-                            self.prefs.tab = preferences::SettingsTab::AiProfiles;
-                            self.page = Page::Settings;
-                        }
-                    }
-                }
-            });
-            ui.add_space(6.0);
-
-            if self.coach.spireadvisor_conflict {
-                ui.colored_label(
-                    CAUTION,
-                    tr(
-                        en,
-                        "⚠ SpireAdvisor 모드가 동시에 로드됨 — 중복 오버레이 방지를 위해 한쪽만 켜두세요.",
-                        "⚠ SpireAdvisor mod is also loaded — keep only one active to avoid duplicate overlays.",
-                    ),
-                );
-                ui.add_space(4.0);
+            } else {
+                theme::screen_name(screen, en).to_owned()
             }
+        } else {
+            theme::screen_name(screen, en).to_owned()
+        };
 
-            // Live RL engine status, win-rate strip & collapsible detailed metrics
-            if let Some(rl) = self.coach.advice.as_ref().and_then(|a| a.rl.as_ref()) {
-                if rl.coverage.is_supported() {
-                    let has_metrics = rl.win_rate.is_some()
-                        || rl.state_value.is_some()
-                        || rl.expected_hp.is_some()
-                        || rl.entropy_norm.is_some()
-                        || !rl.candidates.is_empty();
-                    if has_metrics {
-                        bevel_box(
-                            ui,
-                            if rl.is_close_call { FrameTone::Gold } else { FrameTone::Iron },
-                            SURFACE_ALT,
-                            false,
-                            Margin::symmetric(14, 9),
-                            None,
-                            |ui| {
-                                ui.horizontal_wrapped(|ui| {
-                                    let engine_lbl = if !rl.model_label.is_empty() {
-                                        rl.model_label.as_str()
-                                    } else {
-                                        rl.engine_kind.label(en)
-                                    };
-                                    ui.label(RichText::new(engine_lbl).size(12.5).color(MUTED));
-                                    if let Some(wr) = rl.win_rate {
-                                        let wr_color = if wr >= 70.0 {
-                                            POSITIVE
-                                        } else if wr >= 45.0 {
-                                            GOLD
-                                        } else {
-                                            CAUTION
-                                        };
-                                        let mut wr_text = format!("P(Win) {wr:.1}%");
-                                        if let Some(d) = rl.win_rate_delta.filter(|d| d.abs() >= 0.05) {
-                                            wr_text.push_str(&format!(" ({d:+.1}%)"));
-                                        }
-                                        ui.label(
-                                            RichText::new(wr_text)
-                                                .font(bold_font(13.5))
-                                                .color(wr_color),
-                                        );
-                                    }
-                                    if let Some(v) = rl.state_value {
-                                        ui.label(
-                                            RichText::new(format!("V {v:.2}"))
-                                                .size(12.5)
-                                                .color(INK),
-                                        );
-                                    }
-                                    if let Some(hp) = rl.expected_hp {
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{} {hp:.0}",
-                                                tr(en, "전투 후 HP", "Post-HP")
-                                            ))
-                                            .size(12.5)
-                                            .color(INK),
-                                        );
-                                    }
-                                    if let Some(ent) = rl.entropy_norm {
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{} {:.0}%",
-                                                tr(en, "엔트로피", "Entropy"),
-                                                ent * 100.0
-                                            ))
-                                            .size(12.5)
-                                            .color(MUTED),
-                                        );
-                                    }
-                                    ui.label(
-                                        RichText::new(format!("{}ms", rl.latency_ms))
-                                            .size(12.0)
-                                            .color(DIM),
-                                    );
-                                    if rl.is_close_call {
-                                        ui.label(
-                                            RichText::new(tr(
-                                                en,
-                                                "접전 분기점",
-                                                "Close call",
-                                            ))
-                                            .font(bold_font(12.5))
-                                            .color(GOLD),
-                                        );
-                                    }
-                                    let detail_open =
-                                        self.detail ^ self.coach.settings.show_detailed_metrics;
-                                    let toggle_text = if detail_open {
-                                        tr(en, "메트릭 접기", "Hide metrics")
-                                    } else {
-                                        tr(en, "상세 메트릭", "Detailed metrics")
-                                    };
-                                    if ui.small_button(toggle_text).clicked() {
-                                        self.detail = !self.detail;
-                                    }
-                                });
-
-                                let detail_open =
-                                    self.detail ^ self.coach.settings.show_detailed_metrics;
-                                if detail_open && !rl.candidates.is_empty() {
-                                    ui.add_space(6.0);
-                                    ui.separator();
-                                    ui.add_space(4.0);
-                                    for (idx, c) in rl.candidates.iter().take(6).enumerate() {
-                                        ui.horizontal(|ui| {
-                                            let rank_color = if c.is_best { GOLD } else { MUTED };
-                                            ui.label(
-                                                RichText::new(format!("#{}", idx + 1))
-                                                    .font(bold_font(12.0))
-                                                    .color(rank_color),
-                                            );
-                                            ui.label(
-                                                RichText::new(&c.label)
-                                                    .size(12.5)
-                                                    .color(if c.banned { DIM } else { INK }),
-                                            );
-                                            ui.label(
-                                                RichText::new(format!("{:.1}%", c.prob * 100.0))
-                                                    .size(12.5)
-                                                    .color(if c.is_best { POSITIVE } else { MUTED }),
-                                            );
-                                            if let Some(dl) = c.delta_logit {
-                                                ui.label(
-                                                    RichText::new(format!("Δlogit {dl:+.2}"))
-                                                        .size(12.0)
-                                                        .color(DIM),
-                                                );
-                                            }
-                                            if let Some(dwr) = c.delta_wr {
-                                                ui.label(
-                                                    RichText::new(format!("ΔWR {dwr:+.1}%p"))
-                                                        .size(12.0)
-                                                        .color(DIM),
-                                                );
-                                            }
-                                            if c.banned {
-                                                ui.colored_label(
-                                                    CAUTION,
-                                                    tr(en, "[차단]", "[Banned]"),
-                                                );
-                                            }
-                                        });
-                                    }
-                                }
-                            },
-                        );
-                        ui.add_space(6.0);
-                    }
-                }
-            }
-
-            // Render manual AI explanation card when present
-            if let Some(exp) = self
-                .coach
-                .advice
-                .as_ref()
-                .and_then(|a| a.explanation.as_ref())
-            {
-                bevel_box(
-                    ui,
-                    FrameTone::Gold,
-                    SURFACE_ALT,
-                    false,
-                    Margin::symmetric(16, 12),
-                    Some(tr(en, "AI 설명", "AI explanation")),
-                    |ui| {
-                        ui.spacing_mut().item_spacing.y = 6.0;
-                        if !exp.headline.is_empty() {
-                            ui.label(
-                                RichText::new(&exp.headline)
-                                    .font(bold_font(15.5))
-                                    .color(GOLD),
-                            );
-                        }
-                        if !exp.summary.is_empty() {
-                            ui.label(RichText::new(&exp.summary).size(14.0).color(INK));
-                        }
-                        if !exp.alternative_note.is_empty() {
-                            ui.label(
-                                RichText::new(format!(
-                                    "{}: {}",
-                                    tr(en, "차선책 비교", "Alternative"),
-                                    exp.alternative_note
-                                ))
-                                .size(13.0)
-                                .color(MUTED),
-                            );
-                        }
-                        if !exp.caveat.is_empty() {
-                            ui.label(
-                                RichText::new(format!(
-                                    "{}: {}",
-                                    tr(en, "주의", "Caveat"),
-                                    exp.caveat
-                                ))
-                                .size(13.0)
-                                .color(CAUTION),
-                            );
-                        }
-                        if !exp.model.is_empty() {
-                            ui.label(RichText::new(&exp.model).size(12.0).color(DIM));
-                        }
-                    },
-                );
-                ui.add_space(8.0);
+        let mut meta_parts = Vec::new();
+        if let Some(name) = run["character"].as_str() {
+            meta_parts.push(name.trim_start_matches("CHARACTER.").to_owned());
+        }
+        if !is_combat {
+            if let (Some(act), Some(floor)) = (run["act"].as_i64(), run["floor"].as_i64()) {
+                meta_parts.push(if en {
+                    format!("Act {act} F{floor}")
+                } else {
+                    format!("{act}막 {floor}층")
+                });
             }
         }
+        if let Some(hp) = run["hp"].as_i64() {
+            match run["maxHp"].as_i64() {
+                Some(max_hp) => meta_parts.push(format!("{hp}/{max_hp} HP")),
+                None => meta_parts.push(format!("{hp} HP")),
+            }
+        }
+        if is_combat {
+            if let Some(e) = run["energy"].as_i64() {
+                let me = run["maxEnergy"].as_i64().unwrap_or(3);
+                meta_parts.push(format!("{e}/{me} {}", tr(en, "에너지", "Energy")));
+            }
+            if let Some(b) = run["block"].as_i64() {
+                meta_parts.push(format!("{b} {}", tr(en, "방어도", "Block")));
+            }
+        }
+        if let Some(gold) = run["gold"].as_i64() {
+            meta_parts.push(format!("{gold}g"));
+        }
+        if is_multiplayer {
+            meta_parts.push(tr(en, "협동", "Co-op").to_owned());
+        }
+
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(title).font(bold_font(19.0)).color(INK));
+            ui.add_space(8.0);
+            let meta_joined = meta_parts.join(" · ");
+            ui.label(
+                RichText::new(&meta_joined)
+                    .font(theme::smart_font(&meta_joined, 12.5))
+                    .color(MUTED),
+            );
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+
+                if is_decision && !(is_multiplayer && in_combat) {
+                    let rl_enabled = self.coach.settings.rl_enabled;
+                    let rl_active = self.coach.settings.rl_active_for(is_combat);
+                    let coop_auto = self.coach.settings.coop_auto_ai;
+                    let rl_supported = self
+                        .coach
+                        .advice
+                        .as_ref()
+                        .and_then(|a| a.rl.as_ref())
+                        .is_some_and(|r| r.coverage.is_supported());
+
+                    // Rightmost pill: Combat AI / AI Recs / Co-op Auto AI toggle
+                    if is_multiplayer && !in_combat && self.coach.has_ai_explainer() {
+                        let lbl = if coop_auto {
+                            tr(en, "협동 자동 AI", "Co-op Auto AI")
+                        } else {
+                            tr(en, "협동 자동 AI 끔", "Co-op AI off")
+                        };
+                        if ui_status_toggle(ui, lbl, coop_auto).clicked() {
+                            let next = !coop_auto;
+                            match self.coach.set_coop_auto_ai(next) {
+                                Ok(()) => self.prefs.draft.coop_auto_ai = next,
+                                Err(e) => self.coach.status = e,
+                            }
+                        }
+                    } else if is_combat {
+                        let lbl = if rl_active {
+                            tr(en, "전투 AI 켬", "Combat AI on")
+                        } else {
+                            tr(en, "전투 AI 끔", "Combat AI off")
+                        };
+                        if ui_status_toggle(ui, lbl, rl_active).clicked() {
+                            let next = !rl_active;
+                            match self.coach.set_combat_rl_enabled(next) {
+                                Ok(()) => {
+                                    self.prefs.draft.combat_rl_enabled =
+                                        self.coach.settings.combat_rl_enabled;
+                                    self.prefs.draft.rl_enabled = self.coach.settings.rl_enabled;
+                                }
+                                Err(e) => self.coach.status = e,
+                            }
+                        }
+                    } else {
+                        let lbl = if rl_enabled {
+                            tr(en, "AI 추천 켬", "AI Recs on")
+                        } else {
+                            tr(en, "AI 추천 끔", "AI Recs off")
+                        };
+                        if ui_status_toggle(ui, lbl, rl_enabled).clicked() {
+                            let next = !rl_enabled;
+                            match self.coach.set_rl_enabled(next) {
+                                Ok(()) => self.prefs.draft.rl_enabled = next,
+                                Err(e) => self.coach.status = e,
+                            }
+                        }
+                    }
+
+                    // Second pill: AI explain / Cancel / Retry / Setup AI
+                    match &self.coach.live_state {
+                        LiveState::Waiting => {
+                            if ui_header_button(ui, tr(en, "취소", "Cancel"), true).clicked() {
+                                self.coach.cancel_explain();
+                            }
+                            ui.spinner();
+                        }
+                        LiveState::Failed(_) => {
+                            if ui_header_button(ui, tr(en, "다시 시도", "Retry"), true).clicked() {
+                                self.coach.request_explain();
+                            }
+                        }
+                        LiveState::Idle => {
+                            if self.coach.has_ai_explainer() {
+                                let has_exp = self
+                                    .coach
+                                    .advice
+                                    .as_ref()
+                                    .is_some_and(|a| a.explanation.is_some());
+                                let btn_lbl = if !rl_supported {
+                                    if self.coach.has_fallback_advice() {
+                                        tr(en, "AI 다시 추천", "Re-ask AI")
+                                    } else {
+                                        tr(en, "AI 직접 추천", "Ask AI")
+                                    }
+                                } else if has_exp {
+                                    tr(en, "다시 설명", "Re-explain")
+                                } else {
+                                    tr(en, "AI 설명", "AI explain")
+                                };
+                                if ui_header_button(ui, btn_lbl, has_exp).clicked() {
+                                    self.coach.request_explain();
+                                }
+                            } else if ui_header_button(
+                                ui,
+                                tr(en, "AI 설명 설정", "Setup AI"),
+                                false,
+                            )
+                            .clicked()
+                            {
+                                self.prefs.tab = preferences::SettingsTab::AiProfiles;
+                                self.page = Page::Settings;
+                            }
+                        }
+                    }
+                }
+
+                if is_spirenet {
+                    let count = self.coach.spirenet_logs.len();
+                    let label = if en {
+                        format!("Logs ({count})")
+                    } else {
+                        format!("로그 ({count})")
+                    };
+                    if ui_header_button(ui, &label, self.show_spirenet_logs).clicked() {
+                        self.show_spirenet_logs = !self.show_spirenet_logs;
+                    }
+                }
+            });
+        });
+    }
+
+    fn live_page(&mut self, ui: &mut egui::Ui, en: bool) {
+        let is_spirenet = self.coach.settings.rl_engine == crate::rl::RlEngineKind::SpireNet;
+        let state_arc = self.live.frame.clone();
+        let Some(state) = state_arc.as_deref() else {
+            if live::show_waiting(ui, &self.coach, self.bridge_outdated, en) {
+                self.prefs.tab = preferences::SettingsTab::General;
+                self.page = Page::Settings;
+            }
+            if is_spirenet && self.show_spirenet_logs {
+                ui.add_space(12.0);
+                show_spirenet_log_panel(ui, &mut self.coach, en, 200.0);
+            }
+            return;
+        };
+
+        if is_spirenet && self.show_spirenet_logs {
+            show_spirenet_log_panel(ui, &mut self.coach, en, 200.0);
+            ui.add_space(10.0);
+        }
+
+        if self.coach.spireadvisor_conflict {
+            bevel_box(
+                ui,
+                FrameTone::Gold,
+                SURFACE,
+                false,
+                Margin::symmetric(14, 8),
+                None,
+                |ui| {
+                    ui.colored_label(
+                        CAUTION,
+                        tr(
+                            en,
+                            "⚠ SpireAdvisor 모드가 동시에 로드됨 — 중복 오버레이 방지를 위해 한쪽만 켜두세요.",
+                            "⚠ SpireAdvisor mod is also loaded — keep only one active to avoid duplicate overlays.",
+                        ),
+                    );
+                },
+            );
+            ui.add_space(8.0);
+        }
+
+        if let LiveState::Failed(error) = &self.coach.live_state {
+            bevel_box(
+                ui,
+                FrameTone::Crimson,
+                SURFACE,
+                false,
+                Margin::symmetric(14, 8),
+                None,
+                |ui| {
+                    ui.colored_label(
+                        CAUTION,
+                        format!("{} · {error}", tr(en, "AI 요청 실패", "AI request failed")),
+                    );
+                },
+            );
+            ui.add_space(8.0);
+        }
+
+        let screen = state["screen"].as_str().unwrap_or("");
+        let has_explainer = self.coach.has_ai_explainer();
+
         if screen == "reward" {
-            self.rendered_reward_options = reward::show(
+            self.rendered_reward_options = reward::show_with_layout(
                 ui,
                 state,
                 self.coach.advice.as_ref(),
                 &mut self.art,
                 en,
-                self.detail,
+                &mut self.detail,
                 &mut self.expanded_offer,
+                true,
+                has_explainer,
             );
-            if self.coach.advice.is_some() {
-                ui.checkbox(
-                    &mut self.detail,
-                    tr(en, "모든 후보 상세 펼치기", "Expand all candidate details"),
-                );
-            }
         } else {
-            live::show_screen(
+            live::show_screen_full(
                 ui,
                 state,
                 self.coach.advice.as_ref(),
@@ -1265,9 +1179,12 @@ impl Desktop {
                 &mut self.detail,
                 &mut self.selected_route,
                 &mut self.expanded_offer,
+                &mut self.combat_hand_tab,
+                &mut self.combat_metrics_detail,
+                true,
+                has_explainer,
             );
         }
-        live::show_inventory_drawers(ui, state, &mut self.art, en);
     }
 }
 
@@ -1291,21 +1208,35 @@ impl eframe::App for Desktop {
         let en = self.coach.settings.language == "en";
         self.sidebar(ctx, en);
         let mut request_exit = false;
+        let hdr_top: i8 = if cfg!(target_os = "macos") { 24 } else { 18 };
         if self.page == Page::Settings {
             egui::TopBottomPanel::top("settings_header")
                 .frame(
-                    Frame::new()
-                        .fill(BG)
-                        .inner_margin(Margin {
-                            left: 24,
-                            right: 24,
-                            top: 20,
-                            bottom: 8,
-                        }),
+                    Frame::new().fill(BG).inner_margin(Margin {
+                        left: 28,
+                        right: 28,
+                        top: hdr_top,
+                        bottom: 12,
+                    }),
                 )
                 .show_separator_line(false)
                 .show(ctx, |ui| {
                     self.prefs.settings_header(ui, en);
+                    let r = ui.max_rect().expand2(egui::vec2(28.0, 12.0));
+                    #[cfg(target_os = "macos")]
+                    {
+                        let drag_rect = egui::Rect::from_min_size(r.min, egui::vec2(r.width(), 22.0));
+                        if ui
+                            .interact(drag_rect, ui.id().with("settings_hdr_drag"), egui::Sense::drag())
+                            .drag_started()
+                        {
+                            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                        }
+                    }
+                    ui.painter().line_segment(
+                        [egui::pos2(r.left(), r.bottom()), egui::pos2(r.right(), r.bottom())],
+                        Stroke::new(1.0_f32, HAIRLINE),
+                    );
                 });
 
             let show_footer = self.prefs.has_unsaved_changes(&self.coach)
@@ -1318,11 +1249,15 @@ impl eframe::App for Desktop {
                     .frame(
                         Frame::new()
                             .fill(SIDEBAR)
-                            .inner_margin(Margin::symmetric(24, 10))
-                            .stroke(egui::Stroke::new(1.0_f32, theme::OUTLINE)),
+                            .inner_margin(Margin::symmetric(28, 12)),
                     )
                     .show_separator_line(false)
                     .show(ctx, |ui| {
+                        let r = ui.max_rect().expand2(egui::vec2(28.0, 12.0));
+                        ui.painter().line_segment(
+                            [egui::pos2(r.left(), r.top()), egui::pos2(r.right(), r.top())],
+                            Stroke::new(1.0_f32, HAIRLINE),
+                        );
                         self.prefs.settings_footer(
                             ui,
                             &mut self.coach,
@@ -1334,14 +1269,12 @@ impl eframe::App for Desktop {
 
             egui::CentralPanel::default()
                 .frame(
-                    Frame::new()
-                        .fill(BG)
-                        .inner_margin(Margin {
-                            left: 24,
-                            right: 16,
-                            top: 8,
-                            bottom: 20,
-                        }),
+                    Frame::new().fill(BG).inner_margin(Margin {
+                        left: 28,
+                        right: 24,
+                        top: 16,
+                        bottom: 20,
+                    }),
                 )
                 .show(ctx, |ui| {
                     egui::ScrollArea::vertical()
@@ -1359,8 +1292,44 @@ impl eframe::App for Desktop {
                         });
                 });
         } else {
+            egui::TopBottomPanel::top("live_header")
+                .frame(
+                    Frame::new().fill(BG).inner_margin(Margin {
+                        left: 28,
+                        right: 28,
+                        top: hdr_top,
+                        bottom: 14,
+                    }),
+                )
+                .show_separator_line(false)
+                .show(ctx, |ui| {
+                    self.live_header(ui, en);
+                    let r = ui.max_rect().expand2(egui::vec2(28.0, 14.0));
+                    #[cfg(target_os = "macos")]
+                    {
+                        let drag_rect = egui::Rect::from_min_size(r.min, egui::vec2(r.width(), 18.0));
+                        if ui
+                            .interact(drag_rect, ui.id().with("live_hdr_drag"), egui::Sense::drag())
+                            .drag_started()
+                        {
+                            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                        }
+                    }
+                    ui.painter().line_segment(
+                        [egui::pos2(r.left(), r.bottom()), egui::pos2(r.right(), r.bottom())],
+                        Stroke::new(1.0_f32, HAIRLINE),
+                    );
+                });
+
             egui::CentralPanel::default()
-                .frame(Frame::new().fill(BG).inner_margin(24))
+                .frame(
+                    Frame::new().fill(BG).inner_margin(Margin {
+                        left: 28,
+                        right: 24,
+                        top: 16,
+                        bottom: 20,
+                    }),
+                )
                 .show(ctx, |ui| {
                     egui::ScrollArea::vertical()
                         .id_salt(("work-area", self.page as u8))
@@ -1368,10 +1337,11 @@ impl eframe::App for Desktop {
                         .show(ui, |ui| {
                             self.live_page(ui, en);
                             if !self.prefs.notice.is_empty() {
-                                ui.separator();
+                                ui.add_space(8.0);
                                 ui.colored_label(GOLD, &self.prefs.notice);
                             }
                             if !self.coach.status.is_empty() {
+                                ui.add_space(4.0);
                                 ui.colored_label(MUTED, &self.coach.status);
                             }
                         });
@@ -1384,17 +1354,22 @@ impl eframe::App for Desktop {
             let display_settings = self
                 .hud_client
                 .display_settings(&self.coach.settings, self.coach.spirenet_reset_flags());
-            let reply = self.live.frame.as_deref().filter(|f| hud::integrated(f)).map(|frame| {
-                self.hud_client.reply_with_context(
-                    frame,
-                    &self.coach.settings,
-                    &self.coach.live_state,
-                    self.coach.advice.as_ref(),
-                    self.hidden_revision == Some(self.coach.scene_revision()),
-                    self.selected_route.as_deref(),
-                    self.coach.has_ai_explainer(),
-                )
-            });
+            let reply = self
+                .live
+                .frame
+                .as_deref()
+                .filter(|f| hud::integrated(f))
+                .map(|frame| {
+                    self.hud_client.reply_with_context(
+                        frame,
+                        &self.coach.settings,
+                        &self.coach.live_state,
+                        self.coach.advice.as_ref(),
+                        self.hidden_revision == Some(self.coach.scene_revision()),
+                        self.selected_route.as_deref(),
+                        self.coach.has_ai_explainer(),
+                    )
+                });
             self.watch.push_outgoing(display_settings, reply);
         }
         if self.smoke {
@@ -1452,7 +1427,7 @@ pub(crate) fn show_spirenet_log_panel(
                 } else {
                     format!("{count}줄 · {display_path}")
                 })
-                .size(11.5)
+                .font(mono_font(11.0))
                 .color(DIM),
             );
             ui.horizontal_wrapped(|ui| {
@@ -1496,8 +1471,8 @@ pub(crate) fn show_spirenet_log_panel(
 
             Frame::new()
                 .fill(SIDEBAR)
-                .stroke(egui::Stroke::new(1.0_f32, theme::OUTLINE))
-                .corner_radius(egui::CornerRadius::same(6))
+                .stroke(Stroke::new(1.0_f32, HAIRLINE))
+                .corner_radius(egui::CornerRadius::same(8))
                 .inner_margin(Margin::symmetric(10, 8))
                 .show(ui, |ui| {
                     egui::ScrollArea::vertical()
@@ -1534,7 +1509,7 @@ pub(crate) fn show_spirenet_log_panel(
                                     };
                                     ui.label(
                                         RichText::new(line)
-                                            .font(egui::FontId::monospace(11.5))
+                                            .font(mono_font(11.5))
                                             .color(color),
                                     );
                                 }

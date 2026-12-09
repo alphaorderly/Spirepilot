@@ -3678,7 +3678,7 @@ dependencies = [
 
 [[package]]
 name = "spire-visor"
-version = "3.0.2"
+version = "3.1.0"
 dependencies = [
  "bcdec_rs",
  "eframe",

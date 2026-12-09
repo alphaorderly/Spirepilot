@@ -1,11 +1,13 @@
 use super::theme::{
-    bold_font, BG, DANGER, DANGER_DARK, DIM, GOLD, GOLD_DARK, GOLD_DIM, INK, IRON_INNER,
-    IRON_OUTER, MUTED, OUTLINE, POSITIVE, SURFACE, SURFACE_ALT, SURFACE_ELEVATED,
+    bold_font, mono_font, smart_font, BG, DANGER, DANGER_DARK, DANGER_STROKE, DIM, GOLD, GOLD_DARK,
+    GOLD_STROKE, GOLD_TINT, HAIRLINE, HAIRLINE_STRONG, HAIRLINE_SUBTLE, INK, IRON_INNER,
+    MUTED, NAV_ACTIVE, POSITIVE, POSITIVE_STROKE, POSITIVE_TINT, SURFACE, SURFACE_ALT,
+    SURFACE_ELEVATED,
 };
 use crate::coach::OptionInsight;
 use eframe::egui::{
-    self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Frame, InnerResponse, Margin,
-    Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
+    self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Frame, InnerResponse, Layout,
+    Margin, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -18,9 +20,9 @@ pub enum FrameTone {
 impl FrameTone {
     pub fn inner_stroke(self) -> Color32 {
         match self {
-            Self::Gold => GOLD_DIM,
-            Self::Iron => IRON_INNER,
-            Self::Crimson => Color32::from_rgb(108, 48, 52),
+            Self::Gold => GOLD_STROKE,
+            Self::Iron => HAIRLINE,
+            Self::Crimson => DANGER_STROKE,
         }
     }
 
@@ -33,6 +35,7 @@ impl FrameTone {
     }
 }
 
+#[allow(dead_code)]
 pub fn chamfered_rect_points(rect: Rect, cut: f32) -> Vec<Pos2> {
     let c = cut.min(rect.width() * 0.25).min(rect.height() * 0.25).max(0.0);
     vec![
@@ -47,55 +50,72 @@ pub fn chamfered_rect_points(rect: Rect, cut: f32) -> Vec<Pos2> {
     ]
 }
 
+/// Clean 12px-radius mockup card container with 1px translucent hairline (or gold/crimson accent stroke).
 pub fn bevel_panel_shapes(
     rect: Rect,
     tone: FrameTone,
     fill: Color32,
     _rivets: bool,
 ) -> Vec<Shape> {
-    let mut shapes = Vec::with_capacity(4);
-    let radius = CornerRadius::same(10);
-    let (stroke_width, stroke_color) = match tone {
-        FrameTone::Gold => (1.25_f32, GOLD_DIM),
-        FrameTone::Iron => (1.0_f32, IRON_OUTER),
-        FrameTone::Crimson => (1.25_f32, Color32::from_rgb(138, 66, 68)),
+    let radius = CornerRadius::same(12);
+    let stroke_color = match tone {
+        FrameTone::Gold => GOLD_STROKE,
+        FrameTone::Iron => HAIRLINE,
+        FrameTone::Crimson => DANGER_STROKE,
     };
-    shapes.push(Shape::rect_filled(rect, radius, fill));
-    shapes.push(Shape::rect_stroke(
-        rect,
-        radius,
-        Stroke::new(stroke_width, stroke_color),
-        StrokeKind::Inside,
-    ));
-
-    // Signature detail: subtle vertical accent rule on highlighted cards only (Gold / Crimson).
-    if matches!(tone, FrameTone::Gold | FrameTone::Crimson) && rect.height() > 24.0 {
-        let bar_color = match tone {
-            FrameTone::Gold => GOLD,
-            FrameTone::Crimson => DANGER,
-            FrameTone::Iron => IRON_OUTER,
-        };
-        let bar = Rect::from_min_max(
-            pos2(rect.left() + 1.0, rect.top() + 8.0),
-            pos2(rect.left() + 4.0, rect.bottom() - 8.0),
-        );
-        shapes.push(Shape::rect_filled(bar, CornerRadius::same(2), bar_color));
-    }
-
-    // Quiet 1px top surface highlight on highlighted Gold cards for subtle depth without glow.
-    if tone == FrameTone::Gold && rect.width() > 32.0 {
-        shapes.push(Shape::line_segment(
-            [
-                pos2(rect.left() + 12.0, rect.top() + 1.0),
-                pos2(rect.right() - 12.0, rect.top() + 1.0),
-            ],
-            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(230, 180, 96, 64)),
-        ));
-    }
-    shapes
+    vec![
+        Shape::rect_filled(rect, radius, fill),
+        Shape::rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0_f32, stroke_color),
+            StrokeKind::Inside,
+        ),
+    ]
 }
 
-/// Top-right quiet corner tag nested inside a card (`outer 10 - inset 4 = 6` radius).
+/// Nested item row card (8px radius, subtle hairline or gold/crimson highlight).
+pub fn item_card<R>(
+    ui: &mut Ui,
+    tone: FrameTone,
+    highlighted: bool,
+    margin: Margin,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> InnerResponse<R> {
+    let bg_idx = ui.painter().add(Shape::Noop);
+    let inner = Frame::new().inner_margin(margin).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        add_contents(ui)
+    });
+    let rect = inner.response.rect;
+    let fill = if highlighted {
+        SURFACE_ELEVATED
+    } else {
+        SURFACE_ALT
+    };
+    let stroke = match tone {
+        FrameTone::Gold => GOLD_STROKE,
+        FrameTone::Crimson => DANGER_STROKE,
+        FrameTone::Iron => {
+            if highlighted {
+                HAIRLINE
+            } else {
+                HAIRLINE_SUBTLE
+            }
+        }
+    };
+    let radius = CornerRadius::same(8);
+    ui.painter().set(
+        bg_idx,
+        Shape::Vec(vec![
+            Shape::rect_filled(rect, radius, fill),
+            Shape::rect_stroke(rect, radius, Stroke::new(1.0_f32, stroke), StrokeKind::Inside),
+        ]),
+    );
+    inner
+}
+
+/// Top-right quiet corner tag nested inside a card.
 pub fn paint_corner_tab(
     painter: &Painter,
     panel_rect: Rect,
@@ -109,19 +129,19 @@ pub fn paint_corner_tab(
         tone.accent_text(),
     );
     let pad_x = 8.0;
-    let height = (galley.size().y + 6.0).max(22.0);
+    let height = (galley.size().y + 5.0).max(20.0);
     let width = (galley.size().x + pad_x * 2.0).min(panel_rect.width() * 0.48);
-    let inset = 8.0;
+    let inset = 10.0;
     let tab_rect = Rect::from_min_max(
         pos2(panel_rect.right() - width - inset, panel_rect.top() + inset),
         pos2(panel_rect.right() - inset, panel_rect.top() + inset + height),
     );
     let (fill, stroke) = match tone {
-        FrameTone::Gold => (GOLD_DARK, GOLD_DIM),
-        FrameTone::Iron => (SURFACE_ELEVATED, OUTLINE),
-        FrameTone::Crimson => (DANGER_DARK, Color32::from_rgb(138, 66, 68)),
+        FrameTone::Gold => (GOLD_TINT, GOLD_STROKE),
+        FrameTone::Iron => (BG, HAIRLINE_STRONG),
+        FrameTone::Crimson => (DANGER_DARK, DANGER_STROKE),
     };
-    let radius = CornerRadius::same(6);
+    let radius = CornerRadius::same(5);
     painter.rect_filled(tab_rect, radius, fill);
     painter.rect_stroke(tab_rect, radius, Stroke::new(1.0_f32, stroke), StrokeKind::Inside);
     let text_pos = pos2(
@@ -132,29 +152,88 @@ pub fn paint_corner_tab(
     tab_rect
 }
 
-/// Octagonal forged-gold cost emblem for card/item cost.
+/// Clean circular energy cost badge matching the mockup.
 pub fn paint_cost_emblem(painter: &Painter, center: Pos2, radius: f32, text: &str) {
-    let rect = Rect::from_center_size(center, Vec2::splat(radius * 2.0));
-    let pts = chamfered_rect_points(rect, radius * 0.58);
-    painter.add(Shape::convex_polygon(
-        pts,
-        GOLD_DARK,
-        Stroke::new(1.4_f32, GOLD),
-    ));
+    painter.circle_filled(center, radius, BG);
+    painter.circle_stroke(center, radius, Stroke::new(1.4_f32, GOLD), );
     painter.text(
         center,
         Align2::CENTER_CENTER,
         text,
-        bold_font((radius * 1.15).clamp(10.0, 16.0)),
-        INK,
+        mono_font((radius * 1.1).clamp(10.5, 14.0)),
+        GOLD,
     );
+}
+
+/// Circular step number badge (1, 2, 3) used in Turn sequence cards.
+pub fn ui_step_badge(ui: &mut Ui, step: usize, active: bool) {
+    let (rect, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
+    let p = ui.painter();
+    let center = rect.center();
+    if active {
+        p.circle_filled(center, 11.0, GOLD);
+        p.text(
+            center,
+            Align2::CENTER_CENTER,
+            format!("{step}"),
+            mono_font(12.0),
+            Color32::from_rgb(15, 20, 24),
+        );
+    } else {
+        p.circle_filled(center, 11.0, SURFACE_ELEVATED);
+        p.circle_stroke(center, 11.0, Stroke::new(1.0_f32, HAIRLINE_STRONG));
+        p.text(
+            center,
+            Align2::CENTER_CENTER,
+            format!("{step}"),
+            mono_font(12.0),
+            INK,
+        );
+    }
+}
+
+/// Vector Spire Visor emblem matching the mockup (28px or 44px rounded dark tile + gold frame + teal crystal).
+pub fn ui_visor_emblem(ui: &mut Ui, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    let p = ui.painter();
+    let r = (size * 0.22).round().clamp(5.0, 12.0) as u8;
+    p.rect_filled(rect, CornerRadius::same(r), Color32::from_rgb(20, 31, 37));
+    p.rect_stroke(
+        rect,
+        CornerRadius::same(r),
+        Stroke::new(1.0_f32, GOLD_STROKE),
+        StrokeKind::Inside,
+    );
+    let s = size / 28.0;
+    let ox = rect.left();
+    let oy = rect.top();
+    let outer = vec![
+        pos2(ox + 6.0 * s, oy + 11.0 * s),
+        pos2(ox + 14.0 * s, oy + 7.5 * s),
+        pos2(ox + 22.0 * s, oy + 11.0 * s),
+        pos2(ox + 20.0 * s, oy + 17.5 * s),
+        pos2(ox + 14.0 * s, oy + 21.5 * s),
+        pos2(ox + 8.0 * s, oy + 17.5 * s),
+    ];
+    p.add(Shape::closed_line(outer, Stroke::new((1.5 * s).clamp(1.3, 2.2), GOLD)));
+    let inner = vec![
+        pos2(ox + 10.0 * s, oy + 13.0 * s),
+        pos2(ox + 14.0 * s, oy + 11.0 * s),
+        pos2(ox + 18.0 * s, oy + 13.0 * s),
+        pos2(ox + 14.0 * s, oy + 18.2 * s),
+    ];
+    p.add(Shape::convex_polygon(
+        inner,
+        Color32::from_rgba_unmultiplied(71, 184, 154, 215),
+        Stroke::NONE,
+    ));
 }
 
 pub fn paint_divider(painter: &Painter, left: f32, right: f32, y: f32, tone: FrameTone) {
     let color = match tone {
-        FrameTone::Gold => Color32::from_rgb(104, 82, 46),
-        FrameTone::Iron => IRON_INNER,
-        FrameTone::Crimson => Color32::from_rgb(98, 48, 52),
+        FrameTone::Gold => Color32::from_rgba_unmultiplied(212, 168, 87, 52),
+        FrameTone::Iron => HAIRLINE,
+        FrameTone::Crimson => Color32::from_rgba_unmultiplied(201, 89, 93, 52),
     };
     painter.line_segment([pos2(left, y), pos2(right, y)], Stroke::new(1.0_f32, color));
 }
@@ -174,7 +253,7 @@ pub fn measure_bar_note(
         text_w,
     );
     for section in &mut job.sections {
-        section.format.line_height = Some((font_size * 1.48).round());
+        section.format.line_height = Some((font_size * 1.44).round());
     }
     painter.layout_job(job)
 }
@@ -197,7 +276,7 @@ pub fn paint_bar_note(
     h
 }
 
-/// Interactive `egui::Ui` container painted with the forged STS2 double-bevel frame behind its widgets.
+/// Interactive `egui::Ui` container painted with the clean 12px-radius mockup card frame.
 pub fn bevel_box<R>(
     ui: &mut Ui,
     tone: FrameTone,
@@ -216,9 +295,218 @@ pub fn bevel_box<R>(
     ui.painter()
         .set(bg_idx, Shape::Vec(bevel_panel_shapes(rect, tone, fill, rivets)));
     if let Some(tab) = corner_tab {
-        paint_corner_tab(ui.painter(), rect, tab, tone, 12.0);
+        paint_corner_tab(ui.painter(), rect, tab, tone, 11.5);
     }
     inner
+}
+
+/// Mockup top stat KPI card (`Run win rate`, `Incoming threat`, `Recommended line`).
+pub fn ui_kpi_card(
+    ui: &mut Ui,
+    label: &str,
+    top_right: Option<(&str, Color32)>,
+    primary: &str,
+    primary_color: Color32,
+    sub: Option<(&str, Color32)>,
+    accent_gold: bool,
+) {
+    let tone = if accent_gold {
+        FrameTone::Gold
+    } else {
+        FrameTone::Iron
+    };
+    bevel_box(
+        ui,
+        tone,
+        SURFACE,
+        false,
+        Margin::symmetric(16, 12),
+        None,
+        |ui| {
+            ui.set_min_height(56.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(label)
+                        .size(12.0)
+                        .color(if accent_gold { GOLD } else { MUTED }),
+                );
+                if let Some((tr_text, tr_col)) = top_right {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new(tr_text)
+                                .font(smart_font(tr_text, 11.5))
+                                .color(tr_col),
+                        );
+                    });
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.label(
+                    egui::RichText::new(primary)
+                        .font(bold_font(22.0))
+                        .color(primary_color),
+                );
+                if let Some((sub_text, sub_col)) = sub {
+                    if !sub_text.is_empty() {
+                        ui.label(
+                            egui::RichText::new(sub_text)
+                                .font(smart_font(sub_text, 12.0))
+                                .color(sub_col),
+                        );
+                    }
+                }
+            });
+        },
+    );
+}
+
+/// Compact inline pill tag (e.g., `Top pick`, `Tier S`, `SALE`, `Active`).
+pub fn ui_pill_badge(ui: &mut Ui, text: &str, text_color: Color32, fill: Color32, stroke: Color32) {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), bold_font(11.0), text_color);
+    let size = vec2(galley.size().x + 12.0, 20.0);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let p = ui.painter();
+    let r = CornerRadius::same(5);
+    p.rect_filled(rect, r, fill);
+    p.rect_stroke(rect, r, Stroke::new(1.0_f32, stroke), StrokeKind::Inside);
+    p.galley(
+        pos2(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        text_color,
+    );
+}
+
+/// Quiet header action button (`AI explain`, `SpireNet Logs`, `Settings`).
+pub fn ui_header_button(ui: &mut Ui, label: &str, gold: bool) -> Response {
+    let text_color = if gold { GOLD } else { INK };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), bold_font(12.5), text_color);
+    let size = vec2((galley.size().x + 24.0).max(84.0), 30.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let fill = if resp.hovered() {
+        SURFACE_ELEVATED
+    } else if gold {
+        SURFACE_ELEVATED
+    } else {
+        SURFACE
+    };
+    let stroke = if gold || resp.hovered() {
+        GOLD_STROKE
+    } else {
+        HAIRLINE_STRONG
+    };
+    let p = ui.painter();
+    let r = CornerRadius::same(8);
+    p.rect_filled(rect, r, fill);
+    p.rect_stroke(rect, r, Stroke::new(1.0_f32, stroke), StrokeKind::Inside);
+    p.galley(
+        pos2(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        text_color,
+    );
+    resp
+}
+
+/// Quiet status toggle pill with leading indicator dot (`● Combat AI on`, `● AI Recs on`).
+pub fn ui_status_toggle(ui: &mut Ui, label: &str, active: bool) -> Response {
+    let text_color = if active { INK } else { MUTED };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), bold_font(12.5), text_color);
+    let size = vec2(galley.size().x + 34.0, 30.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let fill = if resp.hovered() {
+        SURFACE_ELEVATED
+    } else {
+        SURFACE
+    };
+    let stroke = if active {
+        POSITIVE_STROKE
+    } else {
+        HAIRLINE_STRONG
+    };
+    let p = ui.painter();
+    let r = CornerRadius::same(8);
+    p.rect_filled(rect, r, fill);
+    p.rect_stroke(rect, r, Stroke::new(1.0_f32, stroke), StrokeKind::Inside);
+    p.circle_filled(
+        pos2(rect.left() + 14.0, rect.center().y),
+        3.2,
+        if active { POSITIVE } else { DIM },
+    );
+    p.galley(
+        pos2(rect.left() + 24.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        text_color,
+    );
+    resp
+}
+
+/// Smooth macOS-style pill toggle switch row matching the Settings mockups.
+pub fn ui_toggle_row(ui: &mut Ui, checked: &mut bool, label: &str, enabled: bool) -> Response {
+    let width = ui.available_width().max(160.0);
+    let (rect, mut resp) = ui.allocate_exact_size(
+        vec2(width, 28.0),
+        if enabled { Sense::click() } else { Sense::hover() },
+    );
+    if enabled && resp.clicked() {
+        *checked = !*checked;
+        resp.mark_changed();
+    }
+    let p = ui.painter();
+    let text_col = if !enabled {
+        DIM
+    } else if *checked || resp.hovered() {
+        INK
+    } else {
+        MUTED
+    };
+    let galley = p.layout(
+        label.to_owned(),
+        FontId::proportional(13.0),
+        text_col,
+        (width - 48.0).max(80.0),
+    );
+    p.galley(
+        pos2(rect.left(), rect.center().y - galley.size().y * 0.5),
+        galley,
+        text_col,
+    );
+
+    let sw_w = 36.0;
+    let sw_h = 19.0;
+    let sw_rect = Rect::from_min_size(
+        pos2(rect.right() - sw_w, rect.center().y - sw_h * 0.5),
+        vec2(sw_w, sw_h),
+    );
+    let sw_r = CornerRadius::same(10);
+    let (track_fill, track_stroke, knob_x, knob_col) = if *checked && enabled {
+        (POSITIVE_TINT, POSITIVE_STROKE, sw_rect.right() - 9.5, POSITIVE)
+    } else if *checked {
+        (SURFACE_ELEVATED, HAIRLINE, sw_rect.right() - 9.5, DIM)
+    } else {
+        (BG, HAIRLINE_STRONG, sw_rect.left() + 9.5, DIM)
+    };
+    p.rect_filled(sw_rect, sw_r, track_fill);
+    p.rect_stroke(
+        sw_rect,
+        sw_r,
+        Stroke::new(1.0_f32, track_stroke),
+        StrokeKind::Inside,
+    );
+    p.circle_filled(pos2(knob_x, sw_rect.center().y), 6.5, knob_col);
+    resp
 }
 
 pub fn ui_divider(ui: &mut Ui, tone: FrameTone) {
@@ -234,68 +522,106 @@ pub fn ui_cost_emblem(ui: &mut Ui, cost: &str) {
 
 pub fn ui_ledger_row(ui: &mut Ui, label: &str, value: &str, value_color: Color32) {
     let width = ui.available_width().max(80.0);
-    let font_size = 12.5;
+    let font_size = 12.0;
     let label_g = ui
         .painter()
         .layout_no_wrap(label.to_owned(), FontId::proportional(font_size), DIM);
-    let max_val_w = (width - label_g.size().x - 16.0).max(40.0);
+    let max_val_w = (width - label_g.size().x - 14.0).max(40.0);
     let val_g = ui.painter().layout(
         value.to_owned(),
-        FontId::proportional(font_size),
+        smart_font(value, font_size),
         value_color,
         max_val_w,
     );
     let label_w = label_g.size().x;
     let val_w = val_g.size().x;
-    let h = label_g.size().y.max(val_g.size().y).max(20.0);
+    let h = label_g.size().y.max(val_g.size().y).max(19.0);
     let (rect, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
     let p = ui.painter();
     p.galley(pos2(rect.left(), rect.top() + 1.0), label_g, DIM);
-    let val_x = (rect.right() - val_w).max(rect.left() + label_w + 12.0);
+    let val_x = (rect.right() - val_w).max(rect.left() + label_w + 10.0);
     p.galley(pos2(val_x, rect.top() + 1.0), val_g, value_color);
 }
 
+/// Compact keycap + label chip (used in Waiting/Combat/Settings shortcut grids).
+pub fn ui_shortcut_chip(ui: &mut Ui, key: &str, description: &str, highlight: bool) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let key_col = if highlight { GOLD } else { INK };
+        let g = ui
+            .painter()
+            .layout_no_wrap(key.to_owned(), mono_font(11.0), key_col);
+        let w = (g.size().x + 14.0).max(28.0);
+        let (rect, _) = ui.allocate_exact_size(vec2(w, 22.0), Sense::hover());
+        let p = ui.painter();
+        let r = CornerRadius::same(4);
+        p.rect_filled(rect, r, BG);
+        p.rect_stroke(
+            rect,
+            r,
+            Stroke::new(1.0_f32, HAIRLINE_STRONG),
+            StrokeKind::Inside,
+        );
+        p.galley(
+            pos2(
+                rect.center().x - g.size().x * 0.5,
+                rect.center().y - g.size().y * 0.5,
+            ),
+            g,
+            key_col,
+        );
+        ui.label(egui::RichText::new(description).size(12.0).color(INK));
+    });
+}
+
 /// Tactile keyboard shortcut row: aligned keycaps on the left, description on the right.
+#[allow(dead_code)]
 pub fn ui_shortcut_row(ui: &mut Ui, keys: &[&str], description: &str) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        let keycap_col = 184.0;
+        let keycap_col = 166.0;
         ui.allocate_ui_with_layout(
-            vec2(keycap_col, 26.0),
-            egui::Layout::left_to_right(egui::Align::Center),
+            vec2(keycap_col, 24.0),
+            Layout::left_to_right(Align::Center),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 for (i, k) in keys.iter().enumerate() {
                     if i > 0 {
-                        ui.label(egui::RichText::new("+").size(11.5).color(DIM));
+                        ui.label(egui::RichText::new("+").size(11.0).color(DIM));
                     }
-                    let g = ui.painter().layout_no_wrap(
-                        (*k).to_owned(),
-                        bold_font(12.0),
-                        INK,
-                    );
-                    let w = (g.size().x + 12.0).max(24.0);
-                    let (rect, _) = ui.allocate_exact_size(vec2(w, 22.0), Sense::hover());
+                    let g = ui
+                        .painter()
+                        .layout_no_wrap((*k).to_owned(), mono_font(11.0), INK);
+                    let w = (g.size().x + 10.0).max(22.0);
+                    let (rect, _) = ui.allocate_exact_size(vec2(w, 21.0), Sense::hover());
                     let p = ui.painter();
                     let r = CornerRadius::same(4);
-                    p.rect_filled(rect, r, SURFACE_ELEVATED);
-                    p.rect_stroke(rect, r, Stroke::new(1.0_f32, OUTLINE), StrokeKind::Inside);
+                    p.rect_filled(rect, r, BG);
+                    p.rect_stroke(
+                        rect,
+                        r,
+                        Stroke::new(1.0_f32, HAIRLINE_STRONG),
+                        StrokeKind::Inside,
+                    );
                     p.galley(
-                        pos2(rect.center().x - g.size().x * 0.5, rect.center().y - g.size().y * 0.5),
+                        pos2(
+                            rect.center().x - g.size().x * 0.5,
+                            rect.center().y - g.size().y * 0.5,
+                        ),
                         g,
                         INK,
                     );
                 }
             },
         );
-        ui.label(egui::RichText::new(description).size(13.5).color(INK));
+        ui.label(egui::RichText::new(description).size(12.5).color(INK));
     });
 }
 
 pub fn ui_bar_note(ui: &mut Ui, bar_color: Color32, text: &str, text_color: Color32) {
     let width = ui.available_width().max(60.0);
-    let galley = measure_bar_note(ui.painter(), width, text, 13.5);
-    let h = galley.size().y.max(18.0);
+    let galley = measure_bar_note(ui.painter(), width, text, 13.0);
+    let h = galley.size().y.max(17.0);
     let (rect, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
     paint_bar_note(ui.painter(), rect.left(), rect.top(), bar_color, galley, text_color);
 }
@@ -303,70 +629,95 @@ pub fn ui_bar_note(ui: &mut Ui, bar_color: Color32, text: &str, text_color: Colo
 /// Horizontal stat bar with quiet track from the neutral ramp.
 pub fn ui_stat_bar(ui: &mut Ui, label: &str, fraction: f32, value_text: &str, color: Color32) {
     let width = ui.available_width().max(100.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 32.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 28.0), Sense::hover());
     let p = ui.painter();
 
     p.text(
         pos2(rect.left(), rect.top()),
         Align2::LEFT_TOP,
         label,
-        FontId::proportional(12.5),
+        FontId::proportional(11.5),
         MUTED,
     );
     p.text(
         pos2(rect.right(), rect.top()),
         Align2::RIGHT_TOP,
         value_text,
-        bold_font(13.0),
+        mono_font(11.5),
         color,
     );
 
     let track = Rect::from_min_max(
-        pos2(rect.left(), rect.top() + 20.0),
-        pos2(rect.right(), rect.top() + 26.0),
+        pos2(rect.left(), rect.top() + 18.0),
+        pos2(rect.right(), rect.top() + 24.0),
     );
     let track_r = CornerRadius::same(3);
-    p.rect_filled(track, track_r, BG);
-    p.rect_stroke(track, track_r, Stroke::new(1.0_f32, IRON_INNER), StrokeKind::Inside);
+    p.rect_filled(track, track_r, Color32::from_rgb(35, 45, 53));
     let frac = fraction.clamp(0.0, 1.0);
     if frac > 0.01 {
         let fill_w = (track.width() * frac).max(6.0);
         let fill_rect = Rect::from_min_size(track.min, vec2(fill_w, track.height()));
-        p.rect_filled(fill_rect.shrink(1.0), CornerRadius::same(2), color);
+        p.rect_filled(fill_rect, CornerRadius::same(3), color);
     }
 }
 
-/// Sidebar navigation item with signature tarnished-gold left indicator bar when selected.
-pub fn ui_nav_item(ui: &mut Ui, label: &str, selected: bool) -> Response {
+#[derive(Clone, Copy)]
+pub enum NavIcon {
+    Live,
+    Settings,
+}
+
+/// Sidebar navigation item with crisp 1.5px vector icon and signature gold left pill when selected.
+pub fn ui_nav_item_icon(ui: &mut Ui, label: &str, icon: NavIcon, selected: bool) -> Response {
     let width = ui.available_width().max(100.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 36.0), Sense::click());
     let p = ui.painter();
     let radius = CornerRadius::same(8);
     if selected {
-        p.rect_filled(rect, radius, SURFACE_ELEVATED);
-        p.rect_stroke(rect, radius, Stroke::new(1.0_f32, OUTLINE), StrokeKind::Inside);
+        p.rect_filled(rect, radius, NAV_ACTIVE);
+        p.rect_stroke(rect, radius, Stroke::new(1.0_f32, HAIRLINE), StrokeKind::Inside);
         let bar = Rect::from_min_max(
-            pos2(rect.left() + 1.0, rect.top() + 8.0),
-            pos2(rect.left() + 4.0, rect.bottom() - 8.0),
+            pos2(rect.left(), rect.top() + 8.0),
+            pos2(rect.left() + 3.0, rect.bottom() - 8.0),
         );
         p.rect_filled(bar, CornerRadius::same(2), GOLD);
     } else if resp.hovered() {
         p.rect_filled(rect, radius, SURFACE);
     }
-    let text_color = if selected {
+    let icon_col = if selected {
         INK
     } else if resp.hovered() {
         INK
     } else {
-        MUTED
+        Color32::from_rgb(127, 140, 150)
     };
+    let ic = pos2(rect.left() + 22.0, rect.center().y);
+    let s = Stroke::new(1.5_f32, icon_col);
+    match icon {
+        NavIcon::Live => {
+            p.circle_stroke(ic, 6.0, s);
+            p.circle_stroke(ic, 2.0, s);
+            p.line_segment([pos2(ic.x, ic.y - 7.5), pos2(ic.x, ic.y - 5.5)], s);
+            p.line_segment([pos2(ic.x, ic.y + 5.5), pos2(ic.x, ic.y + 7.5)], s);
+        }
+        NavIcon::Settings => {
+            let bg_c = if selected { NAV_ACTIVE } else { super::theme::SIDEBAR };
+            p.line_segment([pos2(ic.x - 6.0, ic.y - 3.0), pos2(ic.x + 6.0, ic.y - 3.0)], s);
+            p.circle_filled(pos2(ic.x - 2.0, ic.y - 3.0), 2.2, bg_c);
+            p.circle_stroke(pos2(ic.x - 2.0, ic.y - 3.0), 2.0, s);
+            p.line_segment([pos2(ic.x - 6.0, ic.y + 3.0), pos2(ic.x + 6.0, ic.y + 3.0)], s);
+            p.circle_filled(pos2(ic.x + 2.0, ic.y + 3.0), 2.2, bg_c);
+            p.circle_stroke(pos2(ic.x + 2.0, ic.y + 3.0), 2.0, s);
+        }
+    }
+    let text_color = if selected || resp.hovered() { INK } else { MUTED };
     let font = if selected {
-        bold_font(14.5)
+        bold_font(14.0)
     } else {
-        FontId::proportional(14.5)
+        FontId::proportional(14.0)
     };
     p.text(
-        pos2(rect.left() + 14.0, rect.center().y),
+        pos2(rect.left() + 40.0, rect.center().y),
         Align2::LEFT_CENTER,
         label,
         font,
@@ -418,22 +769,22 @@ pub fn wr_color(insight: &OptionInsight, all_insights: &[OptionInsight], is_sele
     }
 }
 
-/// Quiet rounded button built from the slate-ink neutral ramp and tarnished-gold primary accent.
+/// Quiet rounded button matching the mockup (Gold-tinted primary, dark slate secondary, crimson destructive).
 pub fn ui_button(ui: &mut Ui, label: &str, tone: FrameTone, enabled: bool) -> Response {
     let text_color = if !enabled {
         DIM
     } else {
         match tone {
-            FrameTone::Gold => Color32::from_rgb(20, 18, 14),
+            FrameTone::Gold => GOLD,
             FrameTone::Iron => INK,
             FrameTone::Crimson => DANGER,
         }
     };
-    let font = bold_font(13.5);
+    let font = bold_font(12.5);
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), font, text_color);
-    let size = vec2((galley.size().x + 32.0).max(88.0), 34.0);
+    let size = vec2((galley.size().x + 28.0).max(84.0), 32.0);
     let sense = if enabled {
         Sense::click()
     } else {
@@ -444,39 +795,39 @@ pub fn ui_button(ui: &mut Ui, label: &str, tone: FrameTone, enabled: bool) -> Re
         SURFACE_ALT
     } else if resp.is_pointer_button_down_on() {
         match tone {
-            FrameTone::Gold => Color32::from_rgb(198, 152, 76),
-            FrameTone::Iron => Color32::from_rgb(36, 46, 56),
-            FrameTone::Crimson => Color32::from_rgb(60, 28, 32),
+            FrameTone::Gold => GOLD_DARK,
+            FrameTone::Iron => SURFACE_ELEVATED,
+            FrameTone::Crimson => DANGER_DARK,
         }
     } else if resp.hovered() {
         match tone {
-            FrameTone::Gold => Color32::from_rgb(240, 192, 110),
+            FrameTone::Gold => Color32::from_rgba_unmultiplied(212, 168, 87, 64),
             FrameTone::Iron => SURFACE_ELEVATED,
             FrameTone::Crimson => DANGER_DARK,
         }
     } else {
         match tone {
-            FrameTone::Gold => GOLD,
-            FrameTone::Iron => SURFACE,
-            FrameTone::Crimson => Color32::from_rgb(34, 22, 26),
+            FrameTone::Gold => GOLD_TINT,
+            FrameTone::Iron => BG,
+            FrameTone::Crimson => BG,
         }
     };
     let stroke_color = if !enabled {
         IRON_INNER
     } else if resp.hovered() {
         match tone {
-            FrameTone::Gold => Color32::from_rgb(248, 210, 138),
-            FrameTone::Iron => Color32::from_rgb(72, 88, 102),
+            FrameTone::Gold => GOLD,
+            FrameTone::Iron => HAIRLINE_STRONG,
             FrameTone::Crimson => DANGER,
         }
     } else {
         match tone {
-            FrameTone::Gold => GOLD_DIM,
-            FrameTone::Iron => OUTLINE,
-            FrameTone::Crimson => Color32::from_rgb(130, 62, 66),
+            FrameTone::Gold => GOLD_STROKE,
+            FrameTone::Iron => HAIRLINE_STRONG,
+            FrameTone::Crimson => DANGER_STROKE,
         }
     };
-    let radius = CornerRadius::same(8);
+    let radius = CornerRadius::same(7);
     let p = ui.painter();
     p.rect_filled(rect, radius, fill);
     p.rect_stroke(rect, radius, Stroke::new(1.0_f32, stroke_color), StrokeKind::Inside);
@@ -488,36 +839,32 @@ pub fn ui_button(ui: &mut Ui, label: &str, tone: FrameTone, enabled: bool) -> Re
     resp
 }
 
-/// Horizontal sub-tab / segmented toggle button with clean neutral step and subtle gold underline.
+/// Horizontal sub-tab / segmented toggle pill matching the mockup (gold border + gold text when active).
 pub fn ui_tab_button(ui: &mut Ui, label: &str, selected: bool) -> Response {
     let font = if selected {
-        bold_font(13.5)
+        bold_font(12.5)
     } else {
-        FontId::proportional(13.5)
+        FontId::proportional(12.5)
     };
     let measure = ui
         .painter()
         .layout_no_wrap(label.to_owned(), font.clone(), MUTED);
-    let size = vec2(measure.size().x + 24.0, 32.0);
+    let size = vec2(measure.size().x + 22.0, 29.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let p = ui.painter();
-    let radius = CornerRadius::same(6);
+    let radius = CornerRadius::same(7);
     if selected {
         p.rect_filled(rect, radius, SURFACE_ELEVATED);
-        p.rect_stroke(rect, radius, Stroke::new(1.0_f32, OUTLINE), StrokeKind::Inside);
-        p.rect_filled(
-            Rect::from_min_max(
-                pos2(rect.left() + 8.0, rect.bottom() - 2.5),
-                pos2(rect.right() - 8.0, rect.bottom() - 0.5),
-            ),
-            CornerRadius::same(1),
-            GOLD,
-        );
+        p.rect_stroke(rect, radius, Stroke::new(1.0_f32, GOLD_STROKE), StrokeKind::Inside);
     } else if resp.hovered() {
-        p.rect_filled(rect, radius, SURFACE);
+        p.rect_filled(rect, radius, SURFACE_ELEVATED);
+        p.rect_stroke(rect, radius, Stroke::new(1.0_f32, HAIRLINE), StrokeKind::Inside);
+    } else {
+        p.rect_filled(rect, radius, BG);
+        p.rect_stroke(rect, radius, Stroke::new(1.0_f32, HAIRLINE), StrokeKind::Inside);
     }
     let text_color = if selected {
-        INK
+        GOLD
     } else if resp.hovered() {
         INK
     } else {
@@ -535,7 +882,7 @@ pub fn ui_tab_button(ui: &mut Ui, label: &str, selected: bool) -> Response {
     resp
 }
 
-/// Styled single-line input sized to align cleanly with `ui_button` (34px height).
+/// Styled single-line input sized to align cleanly with `ui_button` (32px height).
 pub fn singleline_input<'a>(
     text: &'a mut String,
     hint: &'a str,
@@ -544,19 +891,20 @@ pub fn singleline_input<'a>(
     egui::TextEdit::singleline(text)
         .hint_text(egui::RichText::new(hint).color(DIM))
         .desired_width(width)
-        .min_size(vec2(width.min(80.0), 34.0))
-        .margin(Margin::symmetric(10, 7))
-        .vertical_align(egui::Align::Center)
+        .min_size(vec2(width.min(80.0), 32.0))
+        .margin(Margin::symmetric(10, 6))
+        .vertical_align(Align::Center)
 }
 
-/// Leading status indicator for `ui_sub_nav_item` (vector-drawn so it never depends on font glyphs).
+/// Leading status indicator for `ui_sub_nav_item`.
+#[allow(dead_code)]
 #[derive(Clone, Copy)]
 pub enum SubNavIndicator {
     Check(Color32),
     Dash(Color32),
 }
 
-/// Secondary sidebar row for nested settings (e.g. AI tab) with cohesive slate + gold styling.
+/// Secondary sidebar row for nested settings (AI tab sub-rail) matching `09-settings-ai.svg`.
 pub fn ui_sub_nav_item(
     ui: &mut Ui,
     label: &str,
@@ -565,19 +913,14 @@ pub fn ui_sub_nav_item(
     selected: bool,
 ) -> Response {
     let width = ui.available_width().max(120.0);
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
     let p = ui.painter();
-    let radius = CornerRadius::same(6);
+    let radius = CornerRadius::same(7);
     if selected {
         p.rect_filled(rect, radius, SURFACE_ELEVATED);
-        p.rect_stroke(rect, radius, Stroke::new(1.0_f32, OUTLINE), StrokeKind::Inside);
-        let bar = Rect::from_min_max(
-            pos2(rect.left() + 1.0, rect.top() + 6.0),
-            pos2(rect.left() + 3.5, rect.bottom() - 6.0),
-        );
-        p.rect_filled(bar, CornerRadius::same(2), GOLD);
+        p.rect_stroke(rect, radius, Stroke::new(1.0_f32, GOLD_STROKE), StrokeKind::Inside);
     } else if resp.hovered() {
-        p.rect_filled(rect, radius, SURFACE);
+        p.rect_filled(rect, radius, SURFACE_ALT);
     }
 
     let mut x = rect.left() + 12.0;
@@ -585,35 +928,25 @@ pub fn ui_sub_nav_item(
         let cy = rect.center().y;
         match ind {
             SubNavIndicator::Check(color) => {
-                let s = Stroke::new(1.6_f32, color);
-                p.line_segment([pos2(x + 1.0, cy + 0.5), pos2(x + 4.0, cy + 3.5)], s);
-                p.line_segment([pos2(x + 4.0, cy + 3.5), pos2(x + 9.5, cy - 3.5)], s);
+                p.circle_filled(pos2(x + 3.5, cy), 3.5, color);
             }
-            SubNavIndicator::Dash(color) => {
-                p.line_segment(
-                    [pos2(x + 1.5, cy), pos2(x + 8.0, cy)],
-                    Stroke::new(1.4_f32, color),
-                );
+            SubNavIndicator::Dash(_) => {
+                p.circle_filled(pos2(x + 3.5, cy), 3.5, Color32::from_rgb(42, 52, 59));
             }
         }
-        x += 16.0;
+        x += 15.0;
     }
 
     let mut right_limit = rect.right() - 8.0;
     if let Some(badge) = trailing_badge {
-        let bg = p.layout_no_wrap(badge.to_owned(), bold_font(10.5), GOLD);
-        let bw = bg.size().x + 10.0;
+        let is_positive = badge == "Saved" || badge == "등록됨";
+        let b_col = if is_positive { POSITIVE } else { GOLD };
+        let bg = p.layout_no_wrap(badge.to_owned(), mono_font(10.5), b_col);
+        let bw = bg.size().x + 8.0;
         let bh = 18.0;
         let badge_rect = Rect::from_min_size(
             pos2(rect.right() - bw - 6.0, rect.center().y - bh * 0.5),
             vec2(bw, bh),
-        );
-        p.rect_filled(badge_rect, CornerRadius::same(4), GOLD_DARK);
-        p.rect_stroke(
-            badge_rect,
-            CornerRadius::same(4),
-            Stroke::new(1.0_f32, GOLD_DIM),
-            StrokeKind::Inside,
         );
         p.galley(
             pos2(
@@ -621,20 +954,22 @@ pub fn ui_sub_nav_item(
                 badge_rect.center().y - bg.size().y * 0.5,
             ),
             bg,
-            GOLD,
+            b_col,
         );
         right_limit = badge_rect.left() - 6.0;
     }
 
-    let text_color = if selected || resp.hovered() {
+    let text_color = if selected {
+        GOLD
+    } else if resp.hovered() {
         INK
     } else {
         MUTED
     };
     let font = if selected {
-        bold_font(13.0)
+        bold_font(12.5)
     } else {
-        FontId::proportional(13.0)
+        FontId::proportional(12.5)
     };
     let avail = (right_limit - x).max(20.0);
     let galley = p.layout(label.to_owned(), font, text_color, avail);
@@ -646,10 +981,20 @@ pub fn ui_sub_nav_item(
     resp
 }
 
-/// Labeled section container on the 4px spacing grid.
+/// Labeled section card with optional right-aligned status text in the card header.
 pub fn section_box<R>(
     ui: &mut Ui,
     title: &str,
+    tone: FrameTone,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> InnerResponse<R> {
+    section_box_with_meta(ui, title, None, tone, add_contents)
+}
+
+pub fn section_box_with_meta<R>(
+    ui: &mut Ui,
+    title: &str,
+    meta: Option<(&str, Color32)>,
     tone: FrameTone,
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> InnerResponse<R> {
@@ -658,17 +1003,125 @@ pub fn section_box<R>(
         tone,
         SURFACE,
         false,
-        Margin::symmetric(20, 16),
+        Margin::symmetric(18, 14),
         None,
         |ui| {
-            ui.label(
-                egui::RichText::new(title)
-                    .font(bold_font(15.5))
-                    .color(if tone == FrameTone::Gold { GOLD } else { INK }),
-            );
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(title)
+                        .font(bold_font(14.5))
+                        .color(if tone == FrameTone::Gold { GOLD } else { INK }),
+                );
+                if let Some((m_text, m_col)) = meta {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new(m_text)
+                                .font(smart_font(m_text, 11.5))
+                                .color(m_col),
+                        );
+                    });
+                }
+            });
             ui_divider(ui, tone);
             ui.add_space(4.0);
             add_contents(ui)
         },
     )
+}
+
+/// Responsive 2-column split helper passing shared mutable state to avoid dual-closure borrow conflicts.
+pub fn two_column_split_with<S>(
+    ui: &mut Ui,
+    min_split_width: f32,
+    left_ratio: f32,
+    gap: f32,
+    state: &mut S,
+    left: impl FnOnce(&mut Ui, &mut S),
+    right: impl FnOnce(&mut Ui, &mut S),
+) {
+    let avail = ui.available_width();
+    if avail >= min_split_width {
+        let left_w = ((avail - gap) * left_ratio).floor();
+        let right_w = (avail - gap - left_w).max(200.0);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.allocate_ui_with_layout(
+                vec2(left_w, 0.0),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_width(left_w);
+                    left(ui, state);
+                },
+            );
+            ui.allocate_ui_with_layout(
+                vec2(right_w, 0.0),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_width(right_w);
+                    right(ui, state);
+                },
+            );
+        });
+    } else {
+        left(ui, state);
+        ui.add_space(12.0);
+        right(ui, state);
+    }
+}
+
+/// Responsive 2-column split helper for independent closures.
+pub fn two_column_split(
+    ui: &mut Ui,
+    min_split_width: f32,
+    left_ratio: f32,
+    gap: f32,
+    left: impl FnOnce(&mut Ui),
+    right: impl FnOnce(&mut Ui),
+) {
+    let mut unit = ();
+    two_column_split_with(
+        ui,
+        min_split_width,
+        left_ratio,
+        gap,
+        &mut unit,
+        |ui, _| left(ui),
+        |ui, _| right(ui),
+    );
+}
+
+/// Responsive 3-column KPI strip helper.
+pub fn three_column_strip(
+    ui: &mut Ui,
+    gap: f32,
+    c1: impl FnOnce(&mut Ui),
+    c2: impl FnOnce(&mut Ui),
+    c3: impl FnOnce(&mut Ui),
+) {
+    let avail = ui.available_width();
+    if avail >= 580.0 {
+        let w = ((avail - gap * 2.0) / 3.0).floor();
+        let w3 = (avail - gap * 2.0 - w * 2.0).max(160.0);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.allocate_ui_with_layout(vec2(w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(w);
+                c1(ui);
+            });
+            ui.allocate_ui_with_layout(vec2(w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(w);
+                c2(ui);
+            });
+            ui.allocate_ui_with_layout(vec2(w3, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(w3);
+                c3(ui);
+            });
+        });
+    } else {
+        c1(ui);
+        ui.add_space(8.0);
+        c2(ui);
+        ui.add_space(8.0);
+        c3(ui);
+    }
 }
