@@ -16,27 +16,11 @@ pub enum FrameTone {
 }
 
 impl FrameTone {
-    pub fn outer_stroke(self) -> Color32 {
-        match self {
-            Self::Gold => GOLD,
-            Self::Iron => IRON_OUTER,
-            Self::Crimson => Color32::from_rgb(176, 78, 78),
-        }
-    }
-
     pub fn inner_stroke(self) -> Color32 {
         match self {
             Self::Gold => GOLD_DIM,
             Self::Iron => IRON_INNER,
             Self::Crimson => Color32::from_rgb(108, 48, 52),
-        }
-    }
-
-    pub fn rivet_color(self) -> Color32 {
-        match self {
-            Self::Gold => GOLD,
-            Self::Iron => Color32::from_rgb(104, 112, 130),
-            Self::Crimson => DANGER,
         }
     }
 
@@ -175,7 +159,7 @@ pub fn paint_divider(painter: &Painter, left: f32, right: f32, y: f32, tone: Fra
     painter.line_segment([pos2(left, y), pos2(right, y)], Stroke::new(1.0_f32, color));
 }
 
-/// Measures a wrapped vertical-bar note row.
+/// Measures a wrapped vertical-bar note row with comfortable Korean line height.
 pub fn measure_bar_note(
     painter: &Painter,
     max_width: f32,
@@ -183,7 +167,16 @@ pub fn measure_bar_note(
     font_size: f32,
 ) -> std::sync::Arc<egui::Galley> {
     let text_w = (max_width - 10.0).max(40.0);
-    painter.layout(text.to_owned(), FontId::proportional(font_size), INK, text_w)
+    let mut job = egui::text::LayoutJob::simple(
+        text.to_owned(),
+        FontId::proportional(font_size),
+        INK,
+        text_w,
+    );
+    for section in &mut job.sections {
+        section.format.line_height = Some((font_size * 1.48).round());
+    }
+    painter.layout_job(job)
 }
 
 /// Paints a vertical color-bar note (`| + Synergy: Vajra`). Returns exact vertical height used.
@@ -266,7 +259,7 @@ pub fn ui_ledger_row(ui: &mut Ui, label: &str, value: &str, value_color: Color32
 pub fn ui_shortcut_row(ui: &mut Ui, keys: &[&str], description: &str) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        let keycap_col = 160.0;
+        let keycap_col = 184.0;
         ui.allocate_ui_with_layout(
             vec2(keycap_col, 26.0),
             egui::Layout::left_to_right(egui::Align::Center),
@@ -568,12 +561,6 @@ pub fn ui_button(ui: &mut Ui, label: &str, tone: FrameTone, enabled: bool) -> Re
     let p = ui.painter();
     p.rect_filled(rect, radius, fill);
     p.rect_stroke(rect, radius, Stroke::new(1.0_f32, stroke_color), StrokeKind::Inside);
-    if enabled && tone == FrameTone::Iron {
-        p.line_segment(
-            [pos2(rect.left() + 8.0, rect.top() + 1.0), pos2(rect.right() - 8.0, rect.top() + 1.0)],
-            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(242, 238, 229, 20)),
-        );
-    }
     let text_pos = pos2(
         rect.center().x - galley.size().x * 0.5,
         rect.center().y - galley.size().y * 0.5,
@@ -623,6 +610,117 @@ pub fn ui_tab_button(ui: &mut Ui, label: &str, selected: bool) -> Response {
             rect.center().x - galley.size().x * 0.5,
             rect.center().y - galley.size().y * 0.5,
         ),
+        galley,
+        text_color,
+    );
+    resp
+}
+
+/// Styled single-line input sized to align cleanly with `ui_button` (34px height).
+pub fn singleline_input<'a>(
+    text: &'a mut String,
+    hint: &'a str,
+    width: f32,
+) -> egui::TextEdit<'a> {
+    egui::TextEdit::singleline(text)
+        .hint_text(egui::RichText::new(hint).color(DIM))
+        .desired_width(width)
+        .min_size(vec2(width.min(80.0), 34.0))
+        .margin(Margin::symmetric(10, 7))
+        .vertical_align(egui::Align::Center)
+}
+
+/// Leading status indicator for `ui_sub_nav_item` (vector-drawn so it never depends on font glyphs).
+#[derive(Clone, Copy)]
+pub enum SubNavIndicator {
+    Check(Color32),
+    Dash(Color32),
+}
+
+/// Secondary sidebar row for nested settings (e.g. AI tab) with cohesive slate + gold styling.
+pub fn ui_sub_nav_item(
+    ui: &mut Ui,
+    label: &str,
+    indicator: Option<SubNavIndicator>,
+    trailing_badge: Option<&str>,
+    selected: bool,
+) -> Response {
+    let width = ui.available_width().max(120.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
+    let p = ui.painter();
+    let radius = CornerRadius::same(6);
+    if selected {
+        p.rect_filled(rect, radius, SURFACE_ELEVATED);
+        p.rect_stroke(rect, radius, Stroke::new(1.0_f32, OUTLINE), StrokeKind::Inside);
+        let bar = Rect::from_min_max(
+            pos2(rect.left() + 1.0, rect.top() + 6.0),
+            pos2(rect.left() + 3.5, rect.bottom() - 6.0),
+        );
+        p.rect_filled(bar, CornerRadius::same(2), GOLD);
+    } else if resp.hovered() {
+        p.rect_filled(rect, radius, SURFACE);
+    }
+
+    let mut x = rect.left() + 12.0;
+    if let Some(ind) = indicator {
+        let cy = rect.center().y;
+        match ind {
+            SubNavIndicator::Check(color) => {
+                let s = Stroke::new(1.6_f32, color);
+                p.line_segment([pos2(x + 1.0, cy + 0.5), pos2(x + 4.0, cy + 3.5)], s);
+                p.line_segment([pos2(x + 4.0, cy + 3.5), pos2(x + 9.5, cy - 3.5)], s);
+            }
+            SubNavIndicator::Dash(color) => {
+                p.line_segment(
+                    [pos2(x + 1.5, cy), pos2(x + 8.0, cy)],
+                    Stroke::new(1.4_f32, color),
+                );
+            }
+        }
+        x += 16.0;
+    }
+
+    let mut right_limit = rect.right() - 8.0;
+    if let Some(badge) = trailing_badge {
+        let bg = p.layout_no_wrap(badge.to_owned(), bold_font(10.5), GOLD);
+        let bw = bg.size().x + 10.0;
+        let bh = 18.0;
+        let badge_rect = Rect::from_min_size(
+            pos2(rect.right() - bw - 6.0, rect.center().y - bh * 0.5),
+            vec2(bw, bh),
+        );
+        p.rect_filled(badge_rect, CornerRadius::same(4), GOLD_DARK);
+        p.rect_stroke(
+            badge_rect,
+            CornerRadius::same(4),
+            Stroke::new(1.0_f32, GOLD_DIM),
+            StrokeKind::Inside,
+        );
+        p.galley(
+            pos2(
+                badge_rect.center().x - bg.size().x * 0.5,
+                badge_rect.center().y - bg.size().y * 0.5,
+            ),
+            bg,
+            GOLD,
+        );
+        right_limit = badge_rect.left() - 6.0;
+    }
+
+    let text_color = if selected || resp.hovered() {
+        INK
+    } else {
+        MUTED
+    };
+    let font = if selected {
+        bold_font(13.0)
+    } else {
+        FontId::proportional(13.0)
+    };
+    let avail = (right_limit - x).max(20.0);
+    let galley = p.layout(label.to_owned(), font, text_color, avail);
+    p.galley(
+        pos2(x, rect.center().y - galley.size().y * 0.5),
         galley,
         text_color,
     );

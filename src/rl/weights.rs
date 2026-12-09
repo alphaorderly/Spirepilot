@@ -305,6 +305,7 @@ pub fn atomic_install_weight(
 }
 
 /// Restore `<canonical>.prev` over `<canonical>` if the active weight ever fails to load.
+#[cfg(test)]
 pub fn rollback_weight(models_dir: &Path, net_id: &str) -> Result<PathBuf, String> {
     let fname = canonical_filename(net_id)
         .ok_or_else(|| format!("Unknown RL weight net id: {net_id}"))?;

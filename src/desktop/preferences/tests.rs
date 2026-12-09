@@ -142,3 +142,39 @@
         assert!(btn_y < notice_y && notice_y < hint_y);
         assert!(prefs.notice.is_empty());
     }
+
+    #[test]
+    fn theme_setup_locks_dark_visuals_for_both_themes() {
+        let ctx = egui::Context::default();
+        super::super::theme::setup(&ctx);
+        assert_eq!(ctx.theme(), egui::Theme::Dark);
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            let style = ctx.style_of(theme);
+            assert_eq!(style.visuals.extreme_bg_color, super::super::theme::SIDEBAR);
+            assert_eq!(style.visuals.selection.bg_fill, super::super::theme::GOLD_DARK);
+            assert_eq!(style.visuals.widgets.inactive.fg_stroke.color, INK);
+            assert!(!style.spacing.scroll.floating);
+        }
+    }
+
+    #[test]
+    fn dirty_state_tracks_edits_and_discard_restores_saved_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut coach = Coach::open(dir.path().into());
+        coach.set_offline(true);
+        let mut prefs = Preferences::new(&coach.settings);
+        assert!(!prefs.has_unsaved_changes(&coach));
+
+        prefs.draft.font_size = 18.0;
+        assert!(prefs.has_unsaved_changes(&coach));
+
+        prefs.discard_changes(&coach);
+        assert!(!prefs.has_unsaved_changes(&coach));
+        assert_eq!(prefs.draft.font_size, coach.settings.font_size);
+
+        coach.save_codex_key_and_test("sk-codex-abcdef1234").unwrap();
+        assert_eq!(
+            coach.masked_codex_key().as_deref(),
+            Some("sk-codex-••••1234")
+        );
+    }

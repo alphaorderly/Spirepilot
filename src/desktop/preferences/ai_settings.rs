@@ -2,8 +2,11 @@
 
 use super::super::{
     icons::{self, UiIcon},
-    style_kit::{section_box, ui_bar_note, ui_button, ui_tab_button, FrameTone},
-    theme::{tr, CAUTION, DIM, MUTED, POSITIVE},
+    style_kit::{
+        section_box, singleline_input, ui_bar_note, ui_button, ui_divider, ui_ledger_row,
+        ui_sub_nav_item, ui_tab_button, FrameTone, SubNavIndicator,
+    },
+    theme::{body_text, bold_font, tr, CAUTION, DIM, GOLD, INK, MUTED, POSITIVE},
 };
 use super::Preferences;
 use crate::coach::{Coach, Profile, ProfileConnection, PROVIDERS};
@@ -14,7 +17,7 @@ use crate::rl::{
     },
     RlEngineKind, RlSearchMode, SpireNetDevice, SpireNetStatus, WeightStatus,
 };
-use eframe::egui::{self, ComboBox, RichText, TextEdit};
+use eframe::egui::{self, ComboBox, RichText};
 
 /// What the AI tab shows beside its sidebar. The selected profile lives in `Preferences::selected`.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -24,7 +27,7 @@ pub enum AiPage {
     Profile,
 }
 
-const SIDEBAR_WIDTH: f32 = 220.0;
+const SIDEBAR_WIDTH: f32 = 212.0;
 const NARROW: f32 = 640.0;
 
 fn provider_name(id: &str) -> &'static str {
@@ -35,11 +38,71 @@ fn provider_name(id: &str) -> &'static str {
         .unwrap_or("?")
 }
 
+fn provider_keys_url(id: &str) -> Option<&'static str> {
+    match id {
+        "openai" => Some("https://platform.openai.com/api-keys"),
+        "anthropic" => Some("https://console.anthropic.com/settings/keys"),
+        "deepseek" => Some("https://platform.deepseek.com/api_keys"),
+        "zai" => Some("https://open.bigmodel.cn/usercenter/apikeys"),
+        _ => None,
+    }
+}
+
+fn effort_label(value: &str, en: bool) -> &'static str {
+    if en {
+        return match value {
+            "" => "Model default",
+            "none" => "None",
+            "minimal" => "Minimal",
+            "low" => "Low",
+            "medium" => "Medium",
+            "high" => "High",
+            "xhigh" => "Extra high",
+            "max" => "Max",
+            "enabled" => "Enabled",
+            _ => "Custom",
+        };
+    }
+    match value {
+        "" => "모델 기본값",
+        "none" => "없음",
+        "minimal" => "최소",
+        "low" => "낮음",
+        "medium" => "보통",
+        "high" => "높음",
+        "xhigh" => "매우 높음",
+        "max" => "최대",
+        "enabled" => "사용",
+        _ => "사용자 지정",
+    }
+}
+
+fn thinking_label(value: &str, en: bool) -> &'static str {
+    if en {
+        return match value {
+            "" => "Model default",
+            "disabled" => "Disabled",
+            "adaptive" => "Adaptive",
+            "between_tools" => "Between tools",
+            _ => "Custom",
+        };
+    }
+    match value {
+        "" => "모델 기본값",
+        "disabled" => "끄기",
+        "adaptive" => "자동 (Adaptive)",
+        "between_tools" => "도구 호출 간",
+        _ => "사용자 지정",
+    }
+}
+
 impl Preferences {
     pub(super) fn ai_settings(&mut self, ui: &mut egui::Ui, coach: &mut Coach, en: bool) {
         if ui.available_width() < NARROW {
-            self.ai_sidebar(ui, coach, en);
-            ui.separator();
+            self.ai_compact_nav(ui, coach, en);
+            ui.add_space(6.0);
+            ui_divider(ui, FrameTone::Iron);
+            ui.add_space(6.0);
             self.ai_page(ui, coach, en);
             return;
         }
@@ -48,7 +111,9 @@ impl Preferences {
                 ui.set_width(SIDEBAR_WIDTH);
                 self.ai_sidebar(ui, coach, en);
             });
+            ui.add_space(4.0);
             ui.separator();
+            ui.add_space(4.0);
             ui.vertical(|ui| self.ai_page(ui, coach, en));
         });
     }
@@ -58,78 +123,141 @@ impl Preferences {
             self.ai_page = page;
             self.provider_key.clear();
             self.confirm_delete_provider_key = false;
+            self.confirm_delete_profile = false;
             self.notice.clear();
             coach.models.clear();
             coach.clear_profile_test();
         }
     }
 
-    fn ai_sidebar(&mut self, ui: &mut egui::Ui, coach: &mut Coach, en: bool) {
-        ui.spacing_mut().item_spacing.y = 4.0;
-        let heading = |ui: &mut egui::Ui, text: &str| {
-            ui.add_space(16.0);
-            ui.label(RichText::new(text).size(12.5).color(DIM));
-            ui.add_space(2.0);
-        };
-        if ui
-            .selectable_label(
-                self.ai_page == AiPage::Roles,
+    fn create_new_profile(&mut self, coach: &mut Coach, en: bool) {
+        let mut p = Profile::new();
+        p.name = tr(en, "새 프로필", "New profile").into();
+        let id = p.id.clone();
+        self.draft.profiles.push(p);
+        self.open_profile(id, coach);
+    }
+
+    /// Compact horizontal selector used on narrower windows instead of a tall vertical stack.
+    fn ai_compact_nav(&mut self, ui: &mut egui::Ui, coach: &mut Coach, en: bool) {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.horizontal_wrapped(|ui| {
+            if ui_tab_button(
+                ui,
                 tr(en, "RL 엔진 · AI 설명", "RL Engine & AI"),
+                self.ai_page == AiPage::Roles,
             )
             .clicked()
+            {
+                self.open_page(AiPage::Roles, coach);
+            }
+            for (id, name) in PROVIDERS {
+                let saved = coach.provider_has_key(id);
+                let label = if saved {
+                    format!("{name} · {}", tr(en, "등록됨", "Saved"))
+                } else {
+                    name.to_owned()
+                };
+                if ui_tab_button(ui, &label, self.ai_page == AiPage::Key(id)).clicked() {
+                    self.open_page(AiPage::Key(id), coach);
+                }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(tr(en, "프로필", "Profiles")).size(12.5).color(DIM));
+            let mut open_id = None;
+            for p in &self.draft.profiles {
+                let is_active = p.id == self.draft.ai_profile;
+                let selected = self.ai_page == AiPage::Profile && self.selected == p.id;
+                let label = if is_active {
+                    format!("{} ({})", p.name, tr(en, "활성", "Active"))
+                } else {
+                    p.name.clone()
+                };
+                if ui_tab_button(ui, &label, selected).clicked() {
+                    open_id = Some(p.id.clone());
+                }
+            }
+            if let Some(id) = open_id {
+                self.open_profile(id, coach);
+            }
+            if ui_tab_button(ui, tr(en, "+ 추가", "+ New"), false).clicked() {
+                self.create_new_profile(coach, en);
+            }
+        });
+    }
+
+    fn ai_sidebar(&mut self, ui: &mut egui::Ui, coach: &mut Coach, en: bool) {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        if ui_sub_nav_item(
+            ui,
+            tr(en, "RL 엔진 · AI 설명", "RL Engine & AI"),
+            None,
+            None,
+            self.ai_page == AiPage::Roles,
+        )
+        .clicked()
         {
             self.open_page(AiPage::Roles, coach);
         }
 
-        heading(ui, tr(en, "API 키", "API keys"));
+        ui.add_space(14.0);
+        ui.label(RichText::new(tr(en, "API 키", "API keys")).size(12.0).color(DIM));
+        ui.add_space(2.0);
         for (id, name) in PROVIDERS {
             let saved = coach.provider_has_key(id);
             let users = self.draft.key_users(id).len();
             let label = match (saved, users) {
                 (true, 0) => name.to_string(),
                 (true, n) => format!("{name} · {n}"),
-                (false, _) => format!("– {name}"),
+                (false, _) => name.to_string(),
             };
-            let text = RichText::new(label).color(if saved { POSITIVE } else { MUTED });
-            let clicked = ui.horizontal(|ui| {
-                if saved {
-                    icons::show(ui, UiIcon::CheckMark, 13.0);
-                }
-                ui.selectable_label(self.ai_page == AiPage::Key(id), text).clicked()
-            }).inner;
-            if clicked {
+            let leading = if saved {
+                Some(SubNavIndicator::Check(POSITIVE))
+            } else {
+                Some(SubNavIndicator::Dash(DIM))
+            };
+            if ui_sub_nav_item(ui, &label, leading, None, self.ai_page == AiPage::Key(id))
+                .clicked()
+            {
                 self.open_page(AiPage::Key(id), coach);
             }
         }
 
+        ui.add_space(14.0);
         ui.horizontal(|ui| {
-            heading(ui, tr(en, "프로필", "Profiles"));
-            if ui.small_button("+").on_hover_text(tr(en, "새 프로필", "New profile")).clicked() {
-                let mut p = Profile::new();
-                p.name = tr(en, "새 프로필", "New profile").into();
-                let id = p.id.clone();
-                self.draft.profiles.push(p);
-                self.open_profile(id, coach);
-            }
+            ui.label(RichText::new(tr(en, "프로필", "Profiles")).size(12.0).color(DIM));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .small_button(RichText::new("+").font(bold_font(12.5)).color(INK))
+                    .on_hover_text(tr(en, "새 프로필 추가", "New profile"))
+                    .clicked()
+                {
+                    self.create_new_profile(coach, en);
+                }
+            });
         });
+        ui.add_space(2.0);
+
         let mut action = None;
         for p in &self.draft.profiles {
             let is_active = p.id == self.draft.ai_profile;
             let mut label = p.name.clone();
             if coach.settings.profile(&p.id).ok() != Some(p) {
-                label.push_str("  •");
+                label.push_str(" •");
             }
             let selected = self.ai_page == AiPage::Profile && self.selected == p.id;
-            let row = ui.horizontal(|ui| {
-                let r = ui
-                    .selectable_label(selected, label)
-                    .on_hover_text(format!("{} · {}", provider_name(&p.provider), p.model));
+            let badge = is_active.then(|| tr(en, "활성", "Active"));
+            let row = ui_sub_nav_item(ui, &label, None, badge, selected).on_hover_text(format!(
+                "{} · {}{}",
+                provider_name(&p.provider),
+                p.model,
                 if is_active {
-                    icons::show(ui, UiIcon::AiStrategist, 14.0)
-                        .on_hover_text(tr(en, "AI 설명 프로필", "AI explanation profile"));
+                    tr(en, " (현재 AI 설명 프로필)", " (active AI profile)")
+                } else {
+                    ""
                 }
-                r
-            }).inner;
+            ));
             if row.clicked() {
                 action = Some((p.id.clone(), false));
             }
@@ -164,14 +292,6 @@ impl Preferences {
         self.open_page(AiPage::Profile, coach);
     }
 
-    fn ai_page(&mut self, ui: &mut egui::Ui, coach: &mut Coach, en: bool) {
-        match self.ai_page {
-            AiPage::Roles => self.roles_page(ui, coach, en),
-            AiPage::Key(provider) => self.key_page(ui, coach, provider, en),
-            AiPage::Profile => self.profile_page(ui, coach, en),
-        }
-    }
-
     fn profile_combo(&mut self, ui: &mut egui::Ui, salt: &str, en: bool) {
         let current = self.draft.ai_profile.clone();
         let none = tr(en, "사용 안 함", "None");
@@ -182,13 +302,28 @@ impl Preferences {
             .find(|p| p.id == current)
             .map_or(none.to_owned(), |p| format!("{} · {}", p.name, p.model));
         let mut chosen = current.clone();
-        ComboBox::from_id_salt(salt).selected_text(shown).show_ui(ui, |ui| {
-            for p in &self.draft.profiles {
-                ui.selectable_value(&mut chosen, p.id.clone(), format!("{} · {}", p.name, p.model));
-            }
-        });
+        ComboBox::from_id_salt(salt)
+            .width(240.0)
+            .selected_text(shown)
+            .show_ui(ui, |ui| {
+                for p in &self.draft.profiles {
+                    ui.selectable_value(
+                        &mut chosen,
+                        p.id.clone(),
+                        format!("{} · {}", p.name, p.model),
+                    );
+                }
+            });
         if chosen != current {
             self.draft.ai_profile = chosen;
+        }
+    }
+
+    fn ai_page(&mut self, ui: &mut egui::Ui, coach: &mut Coach, en: bool) {
+        match self.ai_page {
+            AiPage::Roles => self.roles_page(ui, coach, en),
+            AiPage::Key(provider) => self.key_page(ui, coach, provider, en),
+            AiPage::Profile => self.profile_page(ui, coach, en),
         }
     }
 
@@ -220,7 +355,7 @@ impl Preferences {
                         "Per-character 20-28M specialist models (v2.2 / Calc6r6, 91.8% A10 aggregate WR). Provides live P(Win), state value V, post-combat HP, and entropy.",
                     ),
                 };
-                ui.label(RichText::new(engine_desc).size(12.5).color(MUTED));
+                ui.label(body_text(engine_desc, 12.5, MUTED));
 
                 ui.checkbox(
                     &mut self.draft.rl_enabled,
@@ -258,7 +393,7 @@ impl Preferences {
                     ),
                 );
 
-                ui.separator();
+                ui_divider(ui, FrameTone::Iron);
 
                 match self.draft.rl_engine {
                     RlEngineKind::SpireMentor => {
@@ -297,7 +432,7 @@ impl Preferences {
                                 "Uses deeper PIMC simulations in combat for thorough turn planning.",
                             ),
                         };
-                        ui.label(RichText::new(mode_desc).size(12.5).color(MUTED));
+                        ui.label(body_text(mode_desc, 12.5, MUTED));
 
                         ui.checkbox(
                             &mut self.draft.rl_auto_update_weights,
@@ -373,7 +508,7 @@ impl Preferences {
                             ) {
                                 ui.spinner();
                             }
-                            ui.colored_label(status_line.0, status_line.1);
+                            ui.label(body_text(status_line.1, 13.0, status_line.0));
                         });
                         let checking = matches!(
                             coach.weight_status,
@@ -401,6 +536,17 @@ impl Preferences {
                                 }
                             }
                         });
+                        if cfg!(target_os = "macos") {
+                            ui.label(body_text(
+                                tr(
+                                    en,
+                                    "macOS(Apple Silicon)에서는 단일 프레임 추론 시 'CPU 전용'이 모델 로딩(~0.3초 vs MPS ~4.7초) 및 응답 지연이 더 안정적일 수 있습니다.",
+                                    "On Apple Silicon macOS, 'CPU only' often loads faster (~0.3s vs ~4.7s MPS) with lower single-frame sync overhead.",
+                                ),
+                                12.0,
+                                DIM,
+                            ));
+                        }
                         let shared_path = discover_spireadvisor_models_dir();
                         let share_label = if let Some(ref p) = shared_path {
                             if en {
@@ -419,13 +565,15 @@ impl Preferences {
                         ui.checkbox(&mut self.draft.share_spireadvisor_models, share_label);
 
                         if coach.spireadvisor_conflict {
-                            ui.colored_label(
+                            ui_bar_note(
+                                ui,
                                 CAUTION,
                                 tr(
                                     en,
-                                    "⚠ 게임에 SpireAdvisor 모드가 함께 로드되어 있습니다. 중복 오버레이/훅을 피하려면 둘 중 하나만 활성화하세요.",
-                                    "⚠ SpireAdvisor mod is also loaded in-game. Disable one mod to avoid duplicate overlays.",
+                                    "게임에 SpireAdvisor 모드가 함께 로드되어 있습니다. 중복 오버레이/훅을 피하려면 둘 중 하나만 활성화하세요.",
+                                    "SpireAdvisor mod is also loaded in-game. Disable one mod to avoid duplicate overlays.",
                                 ),
+                                CAUTION,
                             );
                         }
 
@@ -505,7 +653,7 @@ impl Preferences {
                             if sn_spin {
                                 ui.spinner();
                             }
-                            ui.colored_label(sn_color, sn_text);
+                            ui.label(body_text(sn_text, 13.0, sn_color));
                         });
 
                         let discovered = discover_models(
@@ -552,7 +700,7 @@ impl Preferences {
                                 .find(|m| !m.is_dread && m.character.as_deref() == Some(entry.character));
                             ui.horizontal(|ui| {
                                 let name = if en { entry.label_en } else { entry.label_ko };
-                                ui.label(RichText::new(name).strong());
+                                ui.label(RichText::new(name).font(bold_font(13.0)).color(INK));
                                 ui.label(RichText::new(entry.arch_label).size(12.0).color(DIM));
                                 match found {
                                     Some(m) if m.source == ModelSource::SharedSpireAdvisor => {
@@ -588,6 +736,11 @@ impl Preferences {
             },
         );
 
+        if self.draft.rl_engine == RlEngineKind::SpireNet {
+            ui.add_space(12.0);
+            super::super::show_spirenet_log_panel(ui, coach, en, 190.0);
+        }
+
         ui.add_space(12.0);
         section_box(
             ui,
@@ -620,20 +773,26 @@ impl Preferences {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             icons::show(ui, UiIcon::AiStrategist, 16.0);
-                            ui.label(tr(en, "AI 프로필", "AI Profile"));
+                            ui.label(RichText::new(tr(en, "AI 프로필", "AI Profile")).color(MUTED));
                         });
                         self.profile_combo(ui, "ai_profile", en);
                         ui.end_row();
                     });
-                ui.label(
-                    RichText::new(tr(
-                        en,
-                        "솔로 화면에서는 버튼 또는 단축키(Opt/Alt+Shift+R)를 누를 때만 AI가 호출됩니다. 멀티플레이(협동)에서는 전투 AI 추천을 제공하지 않으며, 위 옵션을 켜면 아군의 덱·유물·포션·상태까지 함께 분석해 보상·상점·지도·이벤트·휴식 등 비전투 화면에서 AI가 자동으로 추천합니다(동일 화면 캐시·상점 묶음 추적으로 중복 호출 방지).",
-                        "Solo screens remain manual-only (button or Alt/Opt+Shift+R). Co-op multiplayer disables combat AI and focuses on non-combat screens (rewards, shops, map, events, rest), incorporating teammates' decks, relics, potions, and status with caching and shop bundle tracking to avoid redundant calls.",
-                    ))
-                    .size(12.5)
-                    .color(MUTED),
-                );
+                let shortcut_hint = if cfg!(target_os = "macos") {
+                    "Option+Shift+R"
+                } else {
+                    "Alt+Shift+R"
+                };
+                let coop_desc = if en {
+                    format!(
+                        "Solo screens remain manual-only (button or {shortcut_hint}). Co-op multiplayer disables combat AI and focuses on non-combat screens (rewards, shops, map, events, rest), incorporating teammates' decks, relics, potions, and status with caching and shop bundle tracking to avoid redundant calls."
+                    )
+                } else {
+                    format!(
+                        "솔로 화면에서는 버튼 또는 단축키({shortcut_hint})를 누를 때만 AI가 호출됩니다. 멀티플레이(협동)에서는 전투 AI 추천을 제공하지 않으며, 위 옵션을 켜면 아군의 덱·유물·포션·상태까지 함께 분석해 보상·상점·지도·이벤트·휴식 등 비전투 화면에서 AI가 자동으로 추천합니다(동일 화면 캐시·상점 묶음 추적으로 중복 호출 방지)."
+                    )
+                };
+                ui.label(body_text(coop_desc, 12.5, MUTED));
                 let ready = self
                     .draft
                     .profile(&self.draft.ai_profile)
@@ -652,101 +811,139 @@ impl Preferences {
                 }
             },
         );
-
-        ui.add_space(8.0);
-        if ui_button(
-            ui,
-            tr(en, "설정 저장", "Save settings"),
-            FrameTone::Gold,
-            true,
-        )
-        .clicked()
-        {
-            self.key.clear();
-            self.save(coach, en);
-        }
     }
 
     fn key_page(&mut self, ui: &mut egui::Ui, coach: &mut Coach, provider: &'static str, en: bool) {
         let name = provider_name(provider);
         let saved = coach.provider_has_key(provider);
+        let masked_preview = if saved {
+            coach.masked_provider_key(provider)
+        } else {
+            None
+        };
+        let storage_display = coach.key_storage_display(&format!("{provider}.txt"));
         let users: Vec<String> = self.draft.key_users(provider).iter().map(|p| p.name.clone()).collect();
-        section_box(ui, &format!("{name} {}", tr(en, "공용 API 키", "shared API key")), FrameTone::Iron, |ui| {
-            ui.spacing_mut().item_spacing.y = 8.0;
-            ui.label(
-                RichText::new(if saved { tr(en, "키 저장됨", "Key saved") } else { tr(en, "저장된 키 없음", "No key saved") })
-                    .color(if saved { POSITIVE } else { MUTED }),
-            );
-            ui.label(
-                RichText::new(if users.is_empty() {
-                    tr(en, "이 키를 쓰는 프로필이 없습니다.", "No profile uses this key.").to_owned()
-                } else {
-                    format!("{}: {}", tr(en, "사용 중인 프로필", "Used by"), users.join(", "))
-                })
-                .size(12.5)
-                .color(MUTED),
-            );
-            let input = ui.add(
-                TextEdit::singleline(&mut self.provider_key)
-                    .password(true)
-                    .desired_width(f32::INFINITY)
-                    .hint_text(tr(en, "새 키를 붙여 넣으세요", "Paste a new key")),
-            );
-            if input.changed() {
-                coach.clear_profile_test();
-                self.confirm_delete_provider_key = false;
-            }
-            let busy = matches!(coach.profile_connection, ProfileConnection::Testing | ProfileConnection::FetchingModels);
-            let mut probe = Profile::new();
-            probe.provider = provider.into();
-            probe.model = Profile::default_model(provider).into();
-            ui.horizontal_wrapped(|ui| {
-                let typed = !self.provider_key.trim().is_empty();
-                if ui_button(ui, tr(en, "키 저장", "Save key"), FrameTone::Gold, typed).clicked() {
-                    self.notice = match coach.set_provider_key(provider, &self.provider_key) {
-                        Ok(()) => {
-                            self.provider_key.clear();
-                            tr(en, "키를 저장했습니다.", "Key saved.").into()
-                        }
-                        Err(e) => e,
-                    };
-                }
-                if ui_button(ui, tr(en, "연결 테스트", "Test connection"), FrameTone::Iron, !busy && (typed || saved)).clicked() {
-                    let _ = coach.test_draft(&probe, &self.provider_key);
-                }
-                if saved {
-                    let label = if self.confirm_delete_provider_key {
-                        tr(en, "삭제 확인", "Confirm deletion")
-                    } else {
-                        tr(en, "키 삭제", "Delete key")
-                    };
-                    if ui_button(ui, label, FrameTone::Crimson, true).clicked() {
-                        if self.confirm_delete_provider_key {
-                            self.confirm_delete_provider_key = false;
-                            self.notice = coach
-                                .set_provider_key(provider, "")
-                                .map(|_| tr(en, "키를 삭제했습니다.", "Key deleted.").into())
-                                .unwrap_or_else(|e| e);
-                        } else {
-                            self.confirm_delete_provider_key = true;
-                        }
-                    }
-                }
-            });
-            if self.confirm_delete_provider_key && !users.is_empty() {
-                ui_bar_note(
+        section_box(
+            ui,
+            &format!("{name} {}", tr(en, "공용 API 키", "shared API key")),
+            FrameTone::Iron,
+            |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                ui_ledger_row(
                     ui,
-                    CAUTION,
-                    &format!(
-                        "{} {}",
-                        users.len(),
-                        tr(en, "개 프로필이 이 키를 잃습니다.", "profile(s) will lose this key.")
-                    ),
-                    CAUTION,
+                    tr(en, "상태", "Status"),
+                    if saved {
+                        tr(en, "이 기기에 키 저장됨", "Key saved on this device")
+                    } else {
+                        tr(en, "저장된 키 없음", "No key saved")
+                    },
+                    if saved { POSITIVE } else { MUTED },
                 );
-            }
-            connection_status(ui, coach, en);
-        });
+                if let Some(preview) = &masked_preview {
+                    ui_ledger_row(ui, tr(en, "등록된 키", "Saved key"), preview, INK);
+                }
+                let users_text = if users.is_empty() {
+                    tr(en, "없음", "None").to_owned()
+                } else {
+                    users.join(", ")
+                };
+                ui_ledger_row(
+                    ui,
+                    tr(en, "사용 중인 프로필", "Used by"),
+                    &users_text,
+                    if users.is_empty() { DIM } else { MUTED },
+                );
+                ui_ledger_row(ui, tr(en, "저장 위치", "Storage"), &storage_display, MUTED);
+                if let Some(url) = provider_keys_url(provider) {
+                    ui.hyperlink_to(
+                        RichText::new(format!(
+                            "{name} {}",
+                            tr(en, "API 키 발급 페이지 열기", "API keys dashboard")
+                        ))
+                        .color(GOLD),
+                        url,
+                    );
+                }
+
+                ui.add_space(4.0);
+                let input = ui.add(
+                    singleline_input(
+                        &mut self.provider_key,
+                        tr(en, "새 키를 붙여 넣으세요", "Paste a new key"),
+                        f32::INFINITY,
+                    )
+                    .password(true),
+                );
+                if input.changed() {
+                    coach.clear_profile_test();
+                    self.confirm_delete_provider_key = false;
+                }
+                let busy = matches!(
+                    coach.profile_connection,
+                    ProfileConnection::Testing | ProfileConnection::FetchingModels
+                );
+                let mut probe = Profile::new();
+                probe.provider = provider.into();
+                probe.model = Profile::default_model(provider).into();
+                ui.horizontal_wrapped(|ui| {
+                    let typed = !self.provider_key.trim().is_empty();
+                    if ui_button(ui, tr(en, "키 저장", "Save key"), FrameTone::Gold, typed)
+                        .clicked()
+                    {
+                        self.notice = match coach.set_provider_key(provider, &self.provider_key) {
+                            Ok(()) => {
+                                self.provider_key.clear();
+                                tr(en, "키를 저장했습니다.", "Key saved.").into()
+                            }
+                            Err(e) => e,
+                        };
+                    }
+                    if ui_button(
+                        ui,
+                        tr(en, "연결 테스트", "Test connection"),
+                        FrameTone::Iron,
+                        !busy && (typed || saved),
+                    )
+                    .clicked()
+                    {
+                        let _ = coach.test_draft(&probe, &self.provider_key);
+                    }
+                    if saved {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let label = if self.confirm_delete_provider_key {
+                                tr(en, "삭제 확인", "Confirm deletion")
+                            } else {
+                                tr(en, "키 삭제", "Delete key")
+                            };
+                            if ui_button(ui, label, FrameTone::Crimson, true).clicked() {
+                                if self.confirm_delete_provider_key {
+                                    self.confirm_delete_provider_key = false;
+                                    self.notice = coach
+                                        .set_provider_key(provider, "")
+                                        .map(|_| tr(en, "키를 삭제했습니다.", "Key deleted.").into())
+                                        .unwrap_or_else(|e| e);
+                                } else {
+                                    self.confirm_delete_provider_key = true;
+                                }
+                            }
+                        });
+                    }
+                });
+                if self.confirm_delete_provider_key && !users.is_empty() {
+                    ui_bar_note(
+                        ui,
+                        CAUTION,
+                        &format!(
+                            "{} {}",
+                            users.len(),
+                            tr(en, "개 프로필이 이 키를 잃습니다.", "profile(s) will lose this key.")
+                        ),
+                        CAUTION,
+                    );
+                }
+                connection_status(ui, coach, en);
+            },
+        );
     }
 
     fn profile_page(&mut self, ui: &mut egui::Ui, coach: &mut Coach, en: bool) {
@@ -754,120 +951,226 @@ impl Preferences {
             self.ai_page = AiPage::Roles;
             return;
         };
+        let is_active_profile = self.draft.ai_profile == self.selected;
+        let profile_dirty = coach.settings.profile(&self.selected).ok()
+            != Some(&self.draft.profiles[index])
+            || !self.key.trim().is_empty()
+            || coach.settings.ai_profile != self.draft.ai_profile;
         let mut delete = false;
+        let mut fetch_models = false;
         section_box(ui, tr(en, "프로필", "Profile"), FrameTone::Iron, |ui| {
-            ui.spacing_mut().item_spacing.y = 8.0;
-            let p = &mut self.draft.profiles[index];
-            egui::Grid::new("profile_fields").num_columns(2).spacing([14., 8.]).show(ui, |ui| {
-                ui.label(tr(en, "이름", "Name"));
-                ui.text_edit_singleline(&mut p.name);
-                ui.end_row();
-                ui.label(tr(en, "제공자", "Provider"));
-                let old = p.provider.clone();
-                ComboBox::from_id_salt("provider").selected_text(provider_name(&p.provider)).show_ui(ui, |ui| {
-                    for (id, name) in PROVIDERS {
-                        ui.selectable_value(&mut p.provider, id.into(), name);
-                    }
-                });
-                ui.end_row();
-                if old != p.provider {
-                    p.key_ref.clear();
-                    p.model = Profile::default_model(&p.provider).into();
-                    p.thinking.clear();
-                    p.effort.clear();
-                    self.key.clear();
-                    self.confirm_delete_key = false;
-                    coach.models.clear();
-                    coach.clear_profile_test();
-                }
-                let previous_model = p.model.clone();
-                ui.label(tr(en, "모델 ID", "Model ID"));
-                ui.text_edit_singleline(&mut p.model);
-                ui.end_row();
-                if !coach.models.is_empty() {
-                    ui.label(tr(en, "모델 목록", "Available models"));
-                    ComboBox::from_id_salt("remote_models")
-                        .selected_text(tr(en, "모델 선택", "Choose model"))
-                        .show_ui(ui, |ui| {
-                            for model in &coach.models {
-                                ui.selectable_value(&mut p.model, model.clone(), model);
-                            }
-                        });
-                    ui.end_row();
-                }
-                let efforts = p.efforts();
-                if previous_model != p.model && !efforts.contains(&p.effort.as_str()) {
-                    p.effort.clear();
-                }
-                if !efforts.is_empty() {
-                    ui.label(tr(en, "추론 강도", "Reasoning effort"));
-                    let default = tr(en, "모델 기본값", "Model default");
-                    ComboBox::from_id_salt("effort")
-                        .selected_text(if p.effort.is_empty() { default } else { &p.effort })
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut p.effort, String::new(), default);
-                            for &v in efforts {
-                                ui.selectable_value(&mut p.effort, v.into(), v);
-                            }
-                        });
-                    ui.end_row();
-                }
-                if p.provider == "anthropic" {
-                    ui.label(tr(en, "사고 모드", "Thinking mode"));
-                    let default = tr(en, "모델 기본값", "Model default");
-                    ComboBox::from_id_salt("thinking")
-                        .selected_text(if p.thinking.is_empty() { default } else { &p.thinking })
-                        .show_ui(ui, |ui| {
-                            for v in ["", "disabled", "adaptive", "between_tools"] {
-                                ui.selectable_value(&mut p.thinking, v.into(), if v.is_empty() { default } else { v });
-                            }
-                        });
-                    ui.end_row();
-                }
-                ui.label(tr(en, "최대 응답 토큰", "Max output tokens"));
-                ui.add(egui::DragValue::new(&mut p.max_tokens).range(64..=16384).speed(64.));
-                ui.end_row();
-
-                ui.label(tr(en, "API 키", "API key"));
-                let shared = p.key_ref.is_empty() || p.key_ref == p.provider;
-                let mut dedicated = !shared;
-                ui.horizontal(|ui| {
-                    let has_shared = coach.provider_has_key(&p.provider);
-                    let shared_label = format!(
-                        "{} {}{}",
-                        tr(en, "공용", "Shared"),
-                        provider_name(&p.provider),
-                        if has_shared {
-                            tr(en, " (등록됨)", " (saved)")
-                        } else {
-                            tr(en, " (미등록)", " (none)")
-                        }
+            ui.spacing_mut().item_spacing.y = 10.0;
+            // Active profile status / quick activation bar
+            ui.horizontal_wrapped(|ui| {
+                if is_active_profile {
+                    icons::show(ui, UiIcon::AiStrategist, 16.0);
+                    ui.label(
+                        RichText::new(tr(
+                            en,
+                            "현재 활성 AI 설명 프로필입니다.",
+                            "Currently active AI explanation profile.",
+                        ))
+                        .font(bold_font(13.0))
+                        .color(GOLD),
                     );
-                    ui.radio_value(&mut dedicated, false, shared_label);
-                    ui.radio_value(&mut dedicated, true, tr(en, "이 프로필 전용", "Dedicated"));
-                });
-                ui.end_row();
-                if dedicated == shared {
-                    p.key_ref = if dedicated { format!("{}-{}", p.provider, p.id) } else { String::new() };
-                    self.key.clear();
-                    self.confirm_delete_key = false;
-                    coach.clear_profile_test();
+                } else {
+                    ui.label(
+                        RichText::new(tr(
+                            en,
+                            "대기 프로필 (활성화하면 AI 설명에 사용됩니다)",
+                            "Inactive profile (activate to use for AI explanations)",
+                        ))
+                        .size(12.5)
+                        .color(MUTED),
+                    );
+                    if ui_button(
+                        ui,
+                        tr(en, "활성 프로필로 지정", "Set as active"),
+                        FrameTone::Iron,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        self.draft.ai_profile = self.selected.clone();
+                    }
                 }
             });
+            ui_divider(ui, FrameTone::Iron);
+
+            let busy = matches!(
+                coach.profile_connection,
+                ProfileConnection::Testing | ProfileConnection::FetchingModels
+            );
+            let field_w = (ui.available_width() - 160.0).clamp(180.0, 380.0);
+            let p = &mut self.draft.profiles[index];
+            egui::Grid::new("profile_fields")
+                .num_columns(2)
+                .spacing([16., 10.])
+                .show(ui, |ui| {
+                    ui.label(RichText::new(tr(en, "이름", "Name")).color(MUTED));
+                    ui.add(singleline_input(
+                        &mut p.name,
+                        tr(en, "프로필 이름", "Profile name"),
+                        field_w,
+                    ));
+                    ui.end_row();
+
+                    ui.label(RichText::new(tr(en, "제공자", "Provider")).color(MUTED));
+                    let old = p.provider.clone();
+                    ComboBox::from_id_salt("provider")
+                        .width(180.0)
+                        .selected_text(provider_name(&p.provider))
+                        .show_ui(ui, |ui| {
+                            for (id, name) in PROVIDERS {
+                                ui.selectable_value(&mut p.provider, id.into(), name);
+                            }
+                        });
+                    ui.end_row();
+                    if old != p.provider {
+                        p.key_ref.clear();
+                        p.model = Profile::default_model(&p.provider).into();
+                        p.thinking.clear();
+                        p.effort.clear();
+                        self.key.clear();
+                        self.confirm_delete_key = false;
+                        coach.models.clear();
+                        coach.clear_profile_test();
+                    }
+
+                    let previous_model = p.model.clone();
+                    ui.label(RichText::new(tr(en, "모델 ID", "Model ID")).color(MUTED));
+                    ui.horizontal(|ui| {
+                        let model_w = (field_w - 134.0).max(140.0);
+                        ui.add(singleline_input(
+                            &mut p.model,
+                            tr(en, "예: gpt-5.4", "e.g. gpt-5.4"),
+                            model_w,
+                        ));
+                        if ui_button(
+                            ui,
+                            tr(en, "모델 목록 조회", "Fetch models"),
+                            FrameTone::Iron,
+                            !busy,
+                        )
+                        .clicked()
+                        {
+                            fetch_models = true;
+                        }
+                    });
+                    ui.end_row();
+
+                    if !coach.models.is_empty() {
+                        ui.label(RichText::new(tr(en, "모델 목록", "Available models")).color(MUTED));
+                        ComboBox::from_id_salt("remote_models")
+                            .width(field_w)
+                            .selected_text(tr(en, "모델 선택", "Choose model"))
+                            .show_ui(ui, |ui| {
+                                for model in &coach.models {
+                                    ui.selectable_value(&mut p.model, model.clone(), model);
+                                }
+                            });
+                        ui.end_row();
+                    }
+
+                    let efforts = p.efforts();
+                    if previous_model != p.model && !efforts.contains(&p.effort.as_str()) {
+                        p.effort.clear();
+                    }
+                    if !efforts.is_empty() {
+                        ui.label(RichText::new(tr(en, "추론 강도", "Reasoning effort")).color(MUTED));
+                        ComboBox::from_id_salt("effort")
+                            .width(180.0)
+                            .selected_text(effort_label(&p.effort, en))
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut p.effort,
+                                    String::new(),
+                                    effort_label("", en),
+                                );
+                                for &v in efforts {
+                                    ui.selectable_value(
+                                        &mut p.effort,
+                                        v.into(),
+                                        effort_label(v, en),
+                                    );
+                                }
+                            });
+                        ui.end_row();
+                    }
+                    if p.provider == "anthropic" {
+                        ui.label(RichText::new(tr(en, "사고 모드", "Thinking mode")).color(MUTED));
+                        ComboBox::from_id_salt("thinking")
+                            .width(180.0)
+                            .selected_text(thinking_label(&p.thinking, en))
+                            .show_ui(ui, |ui| {
+                                for v in ["", "disabled", "adaptive", "between_tools"] {
+                                    ui.selectable_value(
+                                        &mut p.thinking,
+                                        v.into(),
+                                        thinking_label(v, en),
+                                    );
+                                }
+                            });
+                        ui.end_row();
+                    }
+                    ui.label(RichText::new(tr(en, "최대 응답 토큰", "Max output tokens")).color(MUTED));
+                    ui.add(egui::DragValue::new(&mut p.max_tokens).range(64..=16384).speed(64.));
+                    ui.end_row();
+
+                    ui.label(RichText::new(tr(en, "API 키", "API key")).color(MUTED));
+                    let shared = p.key_ref.is_empty() || p.key_ref == p.provider;
+                    let mut dedicated = !shared;
+                    ui.horizontal_wrapped(|ui| {
+                        let has_shared = coach.provider_has_key(&p.provider);
+                        let shared_label = format!(
+                            "{} {}{}",
+                            tr(en, "공용", "Shared"),
+                            provider_name(&p.provider),
+                            if has_shared {
+                                tr(en, " (등록됨)", " (saved)")
+                            } else {
+                                tr(en, " (미등록)", " (none)")
+                            }
+                        );
+                        ui.radio_value(&mut dedicated, false, shared_label);
+                        ui.radio_value(&mut dedicated, true, tr(en, "이 프로필 전용", "Dedicated"));
+                    });
+                    ui.end_row();
+                    if dedicated == shared {
+                        p.key_ref = if dedicated {
+                            format!("{}-{}", p.provider, p.id)
+                        } else {
+                            String::new()
+                        };
+                        self.key.clear();
+                        self.confirm_delete_key = false;
+                        coach.clear_profile_test();
+                    }
+                });
 
             let edited = p.clone();
+            if fetch_models {
+                self.notice.clear();
+                let _ = coach.list_draft(&edited, &self.key);
+            }
             let dedicated = !(edited.key_ref.is_empty() || edited.key_ref == edited.provider);
             let saved_key = coach.profile_has_key(&edited);
             if dedicated {
                 let input = ui.add(
-                    TextEdit::singleline(&mut self.key)
-                        .password(true)
-                        .desired_width(f32::INFINITY)
-                        .hint_text(if saved_key {
-                            tr(en, "전용 키 저장됨 · 바꿀 때만 입력", "Dedicated key saved · enter only to replace")
+                    singleline_input(
+                        &mut self.key,
+                        if saved_key {
+                            tr(
+                                en,
+                                "전용 키 저장됨 · 바꿀 때만 입력",
+                                "Dedicated key saved · enter only to replace",
+                            )
                         } else {
                             tr(en, "전용 키 입력", "Enter a dedicated key")
-                        }),
+                        },
+                        f32::INFINITY,
+                    )
+                    .password(true),
                 );
                 if input.changed() {
                     coach.clear_profile_test();
@@ -877,40 +1180,66 @@ impl Preferences {
                 ui_bar_note(
                     ui,
                     CAUTION,
-                    tr(en, "공용 키가 없습니다. 왼쪽 API 키에서 저장하세요.", "No shared key yet. Save one under API keys."),
+                    tr(
+                        en,
+                        "공용 키가 없습니다. 왼쪽 API 키에서 저장하세요.",
+                        "No shared key yet. Save one under API keys.",
+                    ),
                     CAUTION,
                 );
             }
 
-            let busy = matches!(coach.profile_connection, ProfileConnection::Testing | ProfileConnection::FetchingModels);
             let mut remove_key = false;
+            ui_divider(ui, FrameTone::Iron);
             ui.horizontal_wrapped(|ui| {
-                if ui_button(ui, tr(en, "프로필 저장", "Save profile"), FrameTone::Gold, true).clicked() {
+                if ui_button(
+                    ui,
+                    tr(en, "프로필 저장", "Save profile"),
+                    FrameTone::Gold,
+                    profile_dirty,
+                )
+                .clicked()
+                {
                     self.save(coach, en);
                 }
-                if ui_button(ui, tr(en, "모델 목록 조회", "Fetch models"), FrameTone::Iron, !busy).clicked() {
-                    self.notice.clear();
-                    let _ = coach.list_draft(&edited, &self.key);
-                }
-                if ui_button(ui, tr(en, "연결 테스트", "Test connection"), FrameTone::Iron, !busy).clicked() {
+                if ui_button(
+                    ui,
+                    tr(en, "연결 테스트", "Test connection"),
+                    FrameTone::Iron,
+                    !busy && (saved_key || !self.key.trim().is_empty()),
+                )
+                .clicked()
+                {
                     self.notice.clear();
                     let _ = coach.test_draft(&edited, &self.key);
                 }
-                if dedicated && saved_key {
-                    let label = if self.confirm_delete_key {
-                        tr(en, "키 삭제 확인", "Confirm deletion")
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let deletable = self.draft.profiles.len() > 1;
+                    let del_label = if self.confirm_delete_profile {
+                        tr(en, "프로필 삭제 확인", "Confirm delete")
                     } else {
-                        tr(en, "전용 키 삭제", "Delete dedicated key")
+                        tr(en, "프로필 삭제", "Delete profile")
                     };
-                    if ui_button(ui, label, FrameTone::Crimson, true).clicked() {
-                        remove_key = self.confirm_delete_key;
-                        self.confirm_delete_key = !self.confirm_delete_key;
+                    if ui_button(ui, del_label, FrameTone::Crimson, deletable).clicked() {
+                        if self.confirm_delete_profile {
+                            delete = true;
+                            self.confirm_delete_profile = false;
+                        } else {
+                            self.confirm_delete_profile = true;
+                        }
                     }
-                }
-                let deletable = self.draft.profiles.len() > 1;
-                if ui_button(ui, tr(en, "프로필 삭제", "Delete profile"), FrameTone::Crimson, deletable).clicked() {
-                    delete = true;
-                }
+                    if dedicated && saved_key {
+                        let label = if self.confirm_delete_key {
+                            tr(en, "키 삭제 확인", "Confirm key delete")
+                        } else {
+                            tr(en, "전용 키 삭제", "Delete key")
+                        };
+                        if ui_button(ui, label, FrameTone::Crimson, true).clicked() {
+                            remove_key = self.confirm_delete_key;
+                            self.confirm_delete_key = !self.confirm_delete_key;
+                        }
+                    }
+                });
             });
             if remove_key {
                 coach.clear_profile_test();
@@ -930,8 +1259,8 @@ impl Preferences {
             }
             self.notice = tr(
                 en,
-                "프로필을 지웠습니다. 저장해야 반영됩니다.",
-                "Profile removed. Save to apply.",
+                "프로필을 지웠습니다. 하단 '설정 저장'을 눌러 반영하세요.",
+                "Profile removed. Click Save settings below to apply.",
             )
             .into();
             self.select(first);
@@ -956,10 +1285,10 @@ fn connection_status(ui: &mut egui::Ui, coach: &Coach, en: bool) {
             });
         }
         ProfileConnection::Finished(Ok(message)) => {
-            ui.colored_label(POSITIVE, message);
+            ui.label(body_text(message, 13.0, POSITIVE));
         }
         ProfileConnection::Finished(Err(message)) => {
-            ui.colored_label(CAUTION, message);
+            ui.label(body_text(message, 13.0, CAUTION));
         }
     }
 }

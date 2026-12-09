@@ -520,18 +520,6 @@ impl Codex {
         None
     }
 
-    #[cfg(test)]
-    pub fn data(
-        &mut self,
-        http: &Client,
-        input: &Value,
-        refs: bool,
-        en: bool,
-        active: impl Fn() -> bool,
-    ) -> Value {
-        self.data_with_tiers(http, input, refs, en, TierQuery::default(), active)
-    }
-
     pub fn data_with_tiers(
         &mut self,
         http: &Client,

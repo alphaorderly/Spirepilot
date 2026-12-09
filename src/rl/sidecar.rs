@@ -169,6 +169,8 @@ pub struct SidecarConfig {
     pub share_spireadvisor_models: bool,
 }
 
+pub type LogCallback = Arc<dyn Fn(String) + Send + Sync>;
+
 struct StageShared {
     stage: String,
     ready_port: Option<u16>,
@@ -179,6 +181,7 @@ pub struct ManagedSidecar {
     config: SidecarConfig,
     port: u16,
     log_path: PathBuf,
+    on_log: Option<LogCallback>,
     child: Option<Child>,
     #[cfg(windows)]
     job: Option<win_job::JobGuard>,
@@ -190,7 +193,7 @@ pub struct ManagedSidecar {
 }
 
 impl ManagedSidecar {
-    pub fn start(config: SidecarConfig) -> Self {
+    pub fn start(config: SidecarConfig, on_log: Option<LogCallback>) -> Self {
         let log_path = config
             .data_dir
             .join("logs")
@@ -199,6 +202,7 @@ impl ManagedSidecar {
             config,
             port: 0,
             log_path,
+            on_log,
             child: None,
             #[cfg(windows)]
             job: None,
@@ -214,6 +218,12 @@ impl ManagedSidecar {
         };
         s.launch();
         s
+    }
+
+    fn emit_log(&self, line: impl Into<String>) {
+        if let Some(ref cb) = self.on_log {
+            cb(line.into());
+        }
     }
 
     pub fn config(&self) -> &SidecarConfig {
@@ -310,6 +320,7 @@ impl ManagedSidecar {
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(err) => {
+                self.emit_log(format!("[sidecar] spawn failed: {err}"));
                 self.status = SpireNetStatus::Failed {
                     message: format!("Failed to start SpireNet server: {err}"),
                     log_path: Some(self.log_path.display().to_string()),
@@ -317,6 +328,12 @@ impl ManagedSidecar {
                 return;
             }
         };
+        self.emit_log(format!(
+            "[sidecar] launching advisor_server (port={port}, device={}, models={}, log={})",
+            self.config.device.as_cli_arg(),
+            discovered.len(),
+            self.log_path.display()
+        ));
 
         #[cfg(windows)]
         {
@@ -335,10 +352,10 @@ impl ManagedSidecar {
         self.stage = Arc::clone(&stage_shared);
 
         if let Some(stdout) = child.stdout.take() {
-            spawn_stage_reader(stdout, Arc::clone(&stage_shared));
+            spawn_stage_reader(stdout, Arc::clone(&stage_shared), self.on_log.clone());
         }
         if let Some(stderr) = child.stderr.take() {
-            spawn_stage_reader(stderr, Arc::clone(&stage_shared));
+            spawn_stage_reader(stderr, Arc::clone(&stage_shared), self.on_log.clone());
         }
 
         self.child = Some(child);
@@ -527,10 +544,17 @@ impl Drop for ManagedSidecar {
 fn spawn_stage_reader<R: std::io::Read + Send + 'static>(
     stream: R,
     shared: Arc<Mutex<StageShared>>,
+    on_log: Option<LogCallback>,
 ) {
     thread::spawn(move || {
         let reader = BufReader::new(stream);
         for line in reader.lines().map_while(Result::ok) {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() {
+                if let Some(ref cb) = on_log {
+                    cb(trimmed.to_owned());
+                }
+            }
             if let Some(pos) = line.find("[SA_STAGE]") {
                 let tail = line[pos + "[SA_STAGE]".len()..].trim();
                 if let Ok(mut guard) = shared.lock() {

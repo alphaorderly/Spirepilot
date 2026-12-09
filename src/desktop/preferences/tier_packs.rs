@@ -1,8 +1,11 @@
 use super::super::{
-    style_kit::{bevel_box, section_box, ui_bar_note, ui_button, ui_divider, ui_tab_button, FrameTone},
-    theme::{bold_font, tr, CAUTION, GOLD, INK, MUTED, POSITIVE, SURFACE_ALT},
+    style_kit::{
+        bevel_box, section_box, singleline_input, ui_bar_note, ui_button, ui_divider,
+        ui_tab_button, FrameTone,
+    },
+    theme::{body_text, bold_font, tr, CAUTION, DIM, GOLD, INK, MUTED, POSITIVE, SURFACE_ALT},
 };
-use super::Preferences;
+use super::{pick_native_file, Preferences};
 use crate::coach::{
     sample_tier_pack_template, Coach, CodexBracket, TierDisplayMode, TierImportState,
 };
@@ -94,6 +97,15 @@ impl Preferences {
                         }
                     }
                 });
+                ui.label(body_text(
+                    tr(
+                        en,
+                        "통계 기준과 티어 표시 방식은 선택 즉시 자동 저장됩니다.",
+                        "Bracket and display mode choices are saved automatically.",
+                    ),
+                    12.0,
+                    DIM,
+                ));
             },
         );
 
@@ -117,14 +129,15 @@ impl Preferences {
                 );
 
                 if packs.is_empty() {
-                    ui.label(
-                        RichText::new(tr(
+                    ui.label(body_text(
+                        tr(
                             en,
                             "저장된 커스텀 티어 팩이 없습니다. 아래에서 공유 링크나 텍스트/JSON으로 추가하세요.",
                             "No custom tier packs saved yet. Import a shared link or paste text/JSON below.",
-                        ))
-                        .color(MUTED),
-                    );
+                        ),
+                        13.0,
+                        MUTED,
+                    ));
                 } else {
                     for pack in &packs {
                         let active = coach.settings.active_tier_pack == pack.id;
@@ -214,37 +227,45 @@ impl Preferences {
                                     }
                                     let confirming =
                                         self.confirm_delete_pack.as_deref() == Some(&pack.id);
-                                    if ui_button(
-                                        ui,
-                                        if confirming {
-                                            tr(en, "삭제 확인", "Confirm delete")
-                                        } else {
-                                            tr(en, "삭제", "Delete")
-                                        },
-                                        FrameTone::Crimson,
-                                        true,
-                                    )
-                                    .clicked()
-                                    {
-                                        if confirming {
-                                            self.confirm_delete_pack = None;
-                                            match coach.delete_tier_pack(&pack.id) {
-                                                Ok(()) => {
-                                                    self.draft.active_tier_pack =
-                                                        coach.settings.active_tier_pack.clone();
-                                                    self.notice = tr(
-                                                        en,
-                                                        "커스텀 티어 팩을 삭제했습니다.",
-                                                        "Deleted custom tier pack.",
-                                                    )
-                                                    .into();
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui_button(
+                                                ui,
+                                                if confirming {
+                                                    tr(en, "삭제 확인", "Confirm delete")
+                                                } else {
+                                                    tr(en, "삭제", "Delete")
+                                                },
+                                                FrameTone::Crimson,
+                                                true,
+                                            )
+                                            .clicked()
+                                            {
+                                                if confirming {
+                                                    self.confirm_delete_pack = None;
+                                                    match coach.delete_tier_pack(&pack.id) {
+                                                        Ok(()) => {
+                                                            self.draft.active_tier_pack = coach
+                                                                .settings
+                                                                .active_tier_pack
+                                                                .clone();
+                                                            self.notice = tr(
+                                                                en,
+                                                                "커스텀 티어 팩을 삭제했습니다.",
+                                                                "Deleted custom tier pack.",
+                                                            )
+                                                            .into();
+                                                        }
+                                                        Err(e) => self.notice = e,
+                                                    }
+                                                } else {
+                                                    self.confirm_delete_pack =
+                                                        Some(pack.id.clone());
                                                 }
-                                                Err(e) => self.notice = e,
                                             }
-                                        } else {
-                                            self.confirm_delete_pack = Some(pack.id.clone());
-                                        }
-                                    }
+                                        },
+                                    );
                                 });
                             },
                         );
@@ -253,7 +274,7 @@ impl Preferences {
             },
         );
 
-        ui.add_space(10.0);
+        ui.add_space(12.0);
         section_box(
             ui,
             tr(en, "티어 팩 가져오기", "Import Tier Pack"),
@@ -270,15 +291,16 @@ impl Preferences {
                     .color(INK),
                 );
                 ui.horizontal(|ui| {
-                    let resp = ui.add(
-                        TextEdit::singleline(&mut self.tier_share_input)
-                            .desired_width(ui.available_width().max(180.0) - 120.0)
-                            .hint_text(tr(
-                                en,
-                                "공유 URL 또는 share ID 입력",
-                                "Paste shared URL or share ID",
-                            )),
-                    );
+                    let input_w = (ui.available_width() - 108.0).max(160.0);
+                    let resp = ui.add(singleline_input(
+                        &mut self.tier_share_input,
+                        tr(
+                            en,
+                            "공유 URL 또는 share ID 입력",
+                            "Paste shared URL or share ID",
+                        ),
+                        input_w,
+                    ));
                     if resp.changed() {
                         coach.clear_tier_import();
                     }
@@ -325,32 +347,41 @@ impl Preferences {
                     .font(bold_font(13.5))
                     .color(INK),
                 );
+                let avail = ui.available_width().max(320.0);
+                let usable = (avail - 72.0).max(220.0);
+                let name_w = (usable * 0.42).max(110.0);
+                let author_w = (usable * 0.30).max(85.0);
+                let patch_w = (usable - name_w - author_w).max(80.0);
                 ui.horizontal_wrapped(|ui| {
-                    ui.add(
-                        TextEdit::singleline(&mut self.tier_pack_name)
-                            .desired_width(180.0)
-                            .hint_text(tr(en, "팩 이름 (예: 내 참고 티어)", "Pack name")),
-                    );
-                    ui.add(
-                        TextEdit::singleline(&mut self.tier_pack_author)
-                            .desired_width(130.0)
-                            .hint_text(tr(en, "작성자 (선택)", "Author (optional)")),
-                    );
-                    ui.add(
-                        TextEdit::singleline(&mut self.tier_pack_version)
-                            .desired_width(110.0)
-                            .hint_text(tr(en, "패치 (예: v0.114.0)", "Patch (e.g. v0.114.0)")),
-                    );
+                    ui.add(singleline_input(
+                        &mut self.tier_pack_name,
+                        tr(en, "팩 이름 (예: 내 참고 티어)", "Pack name"),
+                        name_w,
+                    ));
+                    ui.add(singleline_input(
+                        &mut self.tier_pack_author,
+                        tr(en, "작성자 (선택)", "Author (optional)"),
+                        author_w,
+                    ));
+                    ui.add(singleline_input(
+                        &mut self.tier_pack_version,
+                        tr(en, "패치 (예: v0.114.0)", "Patch (e.g. v0.114.0)"),
+                        patch_w,
+                    ));
                 });
                 ui.add(
                     TextEdit::multiline(&mut self.tier_pack_text)
                         .desired_rows(5)
                         .desired_width(f32::INFINITY)
-                        .hint_text(tr(
-                            en,
-                            "S: Battle Trance, Ashen Strike - 메모\n또는 표준 JSON 붙여넣기",
-                            "S: Battle Trance, Ashen Strike - note\nor paste standard JSON",
-                        )),
+                        .margin(Margin::symmetric(10, 8))
+                        .hint_text(
+                            RichText::new(tr(
+                                en,
+                                "S: Battle Trance, Ashen Strike - 메모\n또는 표준 JSON 붙여넣기",
+                                "S: Battle Trance, Ashen Strike - note\nor paste standard JSON",
+                            ))
+                            .color(DIM),
+                        ),
                 );
                 ui.horizontal_wrapped(|ui| {
                     if ui_button(
@@ -404,19 +435,29 @@ impl Preferences {
                     .color(INK),
                 );
                 ui.horizontal(|ui| {
-                    ui.add(
-                        TextEdit::singleline(&mut self.tier_pack_file)
-                            .desired_width(ui.available_width().max(180.0) - 120.0)
-                            .hint_text(tr(
-                                en,
-                                "티어 팩 파일 경로 (.json 또는 .txt)",
-                                "Path to tier pack file (.json or .txt)",
-                            )),
-                    );
+                    let input_w = (ui.available_width() - 224.0).max(140.0);
+                    ui.add(singleline_input(
+                        &mut self.tier_pack_file,
+                        tr(
+                            en,
+                            "티어 팩 파일 경로 (.json 또는 .txt)",
+                            "Path to tier pack file (.json or .txt)",
+                        ),
+                        input_w,
+                    ));
+                    if ui_button(ui, tr(en, "찾아보기", "Browse"), FrameTone::Iron, true).clicked()
+                    {
+                        if let Some(picked) = pick_native_file(
+                            tr(en, "티어 팩 파일 선택", "Select tier pack file"),
+                            &["json", "txt"],
+                        ) {
+                            self.tier_pack_file = picked;
+                        }
+                    }
                     if ui_button(
                         ui,
                         tr(en, "파일 가져오기", "Import file"),
-                        FrameTone::Iron,
+                        FrameTone::Gold,
                         !self.tier_pack_file.trim().is_empty(),
                     )
                     .clicked()
@@ -437,6 +478,8 @@ impl Preferences {
                 });
             },
         );
-    }
 
+        ui.add_space(12.0);
+        self.settings_codex(ui, coach, en);
+    }
 }

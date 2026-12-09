@@ -1,15 +1,21 @@
 use super::super::{
-    style_kit::{section_box, ui_button, ui_ledger_row, FrameTone},
-    theme::{tr, CAUTION, INK, MUTED, POSITIVE},
+    style_kit::{section_box, singleline_input, ui_button, ui_ledger_row, FrameTone},
+    theme::{tr, CAUTION, GOLD, INK, MUTED, POSITIVE},
 };
 use super::Preferences;
 use crate::coach::{Coach, CodexConnection};
-use eframe::egui::{self, TextEdit};
+use eframe::egui;
 
 impl Preferences {
     pub(super) fn settings_codex(&mut self, ui: &mut egui::Ui, coach: &mut Coach, en: bool) {
         let saved_key = coach.codex_has_key();
         let has_codex = matches!(saved_key, Ok(true));
+        let masked_preview = if has_codex {
+            coach.masked_codex_key()
+        } else {
+            None
+        };
+        let storage_display = coach.key_storage_display("spire-codex.txt");
         section_box(
             ui,
             tr(en, "Spire Codex API 키", "Spire Codex API Key"),
@@ -30,6 +36,9 @@ impl Preferences {
                     },
                     if has_codex { POSITIVE } else { CAUTION },
                 );
+                if let Some(preview) = &masked_preview {
+                    ui_ledger_row(ui, tr(en, "등록된 키", "Saved key"), preview, INK);
+                }
                 ui_ledger_row(
                     ui,
                     tr(en, "요청 한도", "Rate limit"),
@@ -40,26 +49,29 @@ impl Preferences {
                     ),
                     MUTED,
                 );
-                ui_ledger_row(ui, tr(en, "저장 위치", "Storage"), "spirepilot-keys/spire-codex.txt", MUTED);
+                ui_ledger_row(ui, tr(en, "저장 위치", "Storage"), &storage_display, MUTED);
                 ui.hyperlink_to(
-                    tr(
+                    egui::RichText::new(tr(
                         en,
                         "Spire Codex에서 키 발급·사용 내역 확인",
                         "Manage keys and view usage on Spire Codex",
-                    ),
+                    ))
+                    .color(GOLD),
                     "https://spire-codex.com/profile",
                 );
 
                 ui.add_space(4.0);
                 let input = ui.add(
-                    TextEdit::singleline(&mut self.codex_key)
-                        .password(true)
-                        .desired_width(f32::INFINITY)
-                        .hint_text(tr(
+                    singleline_input(
+                        &mut self.codex_key,
+                        tr(
                             en,
                             "sk-codex-로 시작하는 키 입력",
                             "Enter a key starting with sk-codex-",
-                        )),
+                        ),
+                        f32::INFINITY,
+                    )
+                    .password(true),
                 );
                 if input.changed() {
                     coach.clear_codex_test();
@@ -104,36 +116,39 @@ impl Preferences {
                         self.notice.clear();
                         coach.test_codex_connection(&self.codex_key);
                     }
-                    if has_codex
-                        && ui_button(
-                            ui,
-                            if self.confirm_delete_codex_key {
-                                tr(en, "키 삭제 확인", "Confirm deletion")
-                            } else {
-                                tr(en, "키 삭제", "Delete key")
-                            },
-                            FrameTone::Crimson,
-                            true,
-                        )
-                        .clicked()
-                    {
-                        if self.confirm_delete_codex_key {
-                            self.confirm_delete_codex_key = false;
-                            self.notice = coach
-                                .remove_codex_key()
-                                .map(|_| {
-                                    self.codex_key.clear();
-                                    tr(
-                                        en,
-                                        "Spire Codex API 키를 삭제했습니다. 공개 API로 전환됩니다.",
-                                        "Spire Codex API key removed. Switched to public API.",
-                                    )
-                                    .into()
-                                })
-                                .unwrap_or_else(|e| e);
-                        } else {
-                            self.confirm_delete_codex_key = true;
-                        }
+                    if has_codex {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui_button(
+                                ui,
+                                if self.confirm_delete_codex_key {
+                                    tr(en, "키 삭제 확인", "Confirm deletion")
+                                } else {
+                                    tr(en, "키 삭제", "Delete key")
+                                },
+                                FrameTone::Crimson,
+                                true,
+                            )
+                            .clicked()
+                            {
+                                if self.confirm_delete_codex_key {
+                                    self.confirm_delete_codex_key = false;
+                                    self.notice = coach
+                                        .remove_codex_key()
+                                        .map(|_| {
+                                            self.codex_key.clear();
+                                            tr(
+                                                en,
+                                                "Spire Codex API 키를 삭제했습니다. 공개 API로 전환됩니다.",
+                                                "Spire Codex API key removed. Switched to public API.",
+                                            )
+                                            .into()
+                                        })
+                                        .unwrap_or_else(|e| e);
+                                } else {
+                                    self.confirm_delete_codex_key = true;
+                                }
+                            }
+                        });
                     }
                 });
                 match &coach.codex_connection {
@@ -145,7 +160,7 @@ impl Preferences {
                         });
                     }
                     CodexConnection::Finished(Ok(message)) => {
-                        ui.colored_label(INK, message);
+                        ui.colored_label(POSITIVE, message);
                     }
                     CodexConnection::Finished(Err(message)) => {
                         ui.colored_label(CAUTION, message);

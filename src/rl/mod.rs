@@ -12,9 +12,10 @@ pub mod weights;
 mod tests;
 
 pub use spirenet::SpireNetObsPacket;
+#[cfg(test)]
+pub use types::RlCoverage;
 pub use types::{
-    RlCoverage, RlEngineKind, RlRecommendation, RlSearchMode, SpireNetDevice, SpireNetStatus,
-    WeightStatus,
+    RlEngineKind, RlRecommendation, RlSearchMode, SpireNetDevice, SpireNetStatus, WeightStatus,
 };
 pub use weights::WeightPaths;
 
@@ -60,6 +61,7 @@ impl RlEngine {
         }
     }
 
+    #[cfg(test)]
     pub fn from_paths(paths: WeightPaths) -> Self {
         ensure_engine_installed();
         let advisor = Self::build_advisor(&paths);
@@ -93,14 +95,6 @@ impl RlEngine {
         self.advisor = Self::build_advisor(&paths);
         self.paths = paths;
         self.reset("weights reloaded");
-    }
-
-    pub fn weight_paths(&self) -> &WeightPaths {
-        &self.paths
-    }
-
-    pub fn has_weights(&self) -> bool {
-        self.advisor.is_some()
     }
 
     pub fn reset(&mut self, reason: &str) {

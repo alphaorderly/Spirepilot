@@ -101,14 +101,6 @@ impl SpireNetClient {
         }
     }
 
-    pub fn port(&self) -> u16 {
-        self.port
-    }
-
-    pub fn disconnect(&mut self) {
-        self.stream = None;
-    }
-
     fn ensure_connected(&mut self) -> Result<&mut TcpStream, String> {
         if self.stream.is_none() {
             let addr = format!("127.0.0.1:{}", self.port);
@@ -177,28 +169,6 @@ impl SpireNetClient {
         self.call(&json!({ "op": "reset", "game": game }), &[])
     }
 
-    pub fn list_models(&mut self, refresh: bool) -> Result<Value, String> {
-        self.call(&json!({ "op": "list_models", "refresh": refresh }), &[])
-    }
-
-    pub fn select_model(
-        &mut self,
-        model: &str,
-        character: Option<&str>,
-        game_mode: Option<&str>,
-    ) -> Result<Value, String> {
-        let mut obj = serde_json::Map::new();
-        obj.insert("op".into(), json!("select_model"));
-        obj.insert("model".into(), json!(model));
-        if let Some(c) = character.filter(|s| !s.is_empty()) {
-            obj.insert("character".into(), json!(c));
-        }
-        if let Some(m) = game_mode.filter(|s| !s.is_empty()) {
-            obj.insert("game_mode".into(), json!(m));
-        }
-        self.call(&Value::Object(obj), &[])
-    }
-
     pub fn infer(&mut self, pkt: &SpireNetObsPacket, obs_bytes: &[u8]) -> Result<Value, String> {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1).max(1);
@@ -227,6 +197,9 @@ pub struct ParsedSpireNetReply {
     pub server_reset_flags: Option<i32>,
     pub model_file: Option<String>,
     pub model_character: Option<String>,
+    pub encode_ms: Option<f64>,
+    pub infer_ms: Option<f64>,
+    pub ux_guard_event: Option<String>,
 }
 
 pub fn extract_server_reset_flags(resp: &Value) -> Option<i32> {
@@ -285,6 +258,13 @@ pub fn parse_infer_reply(
         .pointer("/model/character")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    let encode_ms = resp.get("encode_ms").and_then(Value::as_f64);
+    let infer_ms = resp.get("infer_ms").and_then(Value::as_f64);
+    let ux_guard_event = resp
+        .get("ux_guard_event")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
 
     if resp["ok"].as_bool() != Some(true) {
         let err = resp["error"]
@@ -296,6 +276,9 @@ pub fn parse_infer_reply(
             server_reset_flags,
             model_file,
             model_character,
+            encode_ms,
+            infer_ms,
+            ux_guard_event,
         };
     }
 
@@ -469,6 +452,9 @@ pub fn parse_infer_reply(
         server_reset_flags,
         model_file,
         model_character,
+        encode_ms,
+        infer_ms,
+        ux_guard_event,
     }
 }
 

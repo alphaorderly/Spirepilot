@@ -260,7 +260,7 @@ impl CodexBracket {
 
     pub fn label(self, en: bool) -> &'static str {
         match (self, en) {
-            (Self::All, false) => "전체 (All)",
+            (Self::All, false) => "전체 승천",
             (Self::All, true) => "All runs",
             (Self::A10, false) => "승천 10 (A10)",
             (Self::A10, true) => "Ascension 10",

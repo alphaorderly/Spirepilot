@@ -3,7 +3,9 @@ use super::super::Route;
 use super::analysis::{
     analyze_start, compute_route_stats, format_room_sequence, known_next, option_start,
 };
-use super::{position, rest_heal_blocked, room_name, RoomDamage, Rooms};
+#[cfg(test)]
+use super::position;
+use super::{rest_heal_blocked, room_name, RoomDamage, Rooms};
 use serde_json::Value;
 
 fn build_route_from_path(
@@ -266,6 +268,7 @@ pub(crate) fn local_routes(
 
 /// Slices a previously planned act route to continue cleanly during map peeks,
 /// single-exit choke points, or after stepping along the planned path.
+#[cfg(test)]
 pub(crate) fn slice_tracked_route(
     rooms: &Rooms<'_>,
     tracked_nodes: &[(i32, i32)],

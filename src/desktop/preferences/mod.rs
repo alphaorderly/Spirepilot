@@ -1,9 +1,9 @@
 use super::{
     style_kit::{
-        bevel_box, section_box, ui_bar_note, ui_button, ui_divider, ui_shortcut_row, ui_tab_button,
-        FrameTone,
+        bevel_box, section_box, singleline_input, ui_bar_note, ui_button, ui_divider,
+        ui_shortcut_row, ui_tab_button, FrameTone,
     },
-    theme::{bold_font, tr, CAUTION, DIM, GOLD, INK, MUTED, POSITIVE, SURFACE_ALT},
+    theme::{body_text, bold_font, tr, CAUTION, DIM, GOLD, INK, MUTED, POSITIVE, SURFACE_ALT},
 };
 #[cfg(test)]
 use crate::coach::CodexBracket;
@@ -11,7 +11,7 @@ use crate::{
     coach::{Coach, Settings},
     platform::updater::{self, AppUpdater, UpdateState},
 };
-use eframe::egui::{self, Margin, RichText, TextEdit};
+use eframe::egui::{self, Margin, RichText};
 use std::path::Path;
 
 mod ai_settings;
@@ -23,7 +23,6 @@ pub use ai_settings::AiPage;
 pub enum SettingsTab {
     General,
     CardTiers,
-    Codex,
     AiProfiles,
 }
 
@@ -33,6 +32,7 @@ pub struct Preferences {
     selected: String,
     key: String,
     confirm_delete_key: bool,
+    confirm_delete_profile: bool,
     codex_key: String,
     confirm_delete_codex_key: bool,
     legacy: String,
@@ -61,6 +61,7 @@ impl Preferences {
             selected: current.ai_profile.clone(),
             key: String::new(),
             confirm_delete_key: false,
+            confirm_delete_profile: false,
             codex_key: String::new(),
             confirm_delete_codex_key: false,
             legacy: String::new(),
@@ -83,11 +84,30 @@ impl Preferences {
         self.bridge_notice = None;
     }
 
+    pub fn has_unsaved_changes(&self, coach: &Coach) -> bool {
+        let mut current = coach.settings.clone();
+        current.position = current.normalized_position().to_owned();
+        self.draft != current || !self.key.trim().is_empty()
+    }
+
+    pub fn discard_changes(&mut self, coach: &Coach) {
+        let mut current = coach.settings.clone();
+        current.position = current.normalized_position().to_owned();
+        self.draft = current;
+        self.key.clear();
+        self.confirm_delete_key = false;
+        self.confirm_delete_profile = false;
+        if !self.draft.profiles.iter().any(|p| p.id == self.selected) {
+            self.selected = self.draft.ai_profile.clone();
+        }
+    }
+
     fn select(&mut self, id: String) {
         if self.selected != id {
             self.selected = id;
             self.key.clear();
             self.confirm_delete_key = false;
+            self.confirm_delete_profile = false;
         }
     }
     fn save(&mut self, coach: &mut Coach, en: bool) -> bool {
@@ -99,7 +119,8 @@ impl Preferences {
         match coach.apply_settings(self.draft.clone(), &self.selected, key) {
             Ok(()) => {
                 self.key.clear();
-                self.notice = tr(en, "설정을 저장했습니다", "Settings saved").into();
+                self.confirm_delete_profile = false;
+                self.notice = tr(en, "설정을 저장했습니다.", "Settings saved.").into();
                 true
             }
             Err(err) => {
@@ -109,26 +130,23 @@ impl Preferences {
         }
     }
 
-    pub fn settings_hub(
-        &mut self,
-        ui: &mut egui::Ui,
-        coach: &mut Coach,
-        updater: &mut AppUpdater,
-        bridge_outdated: &mut bool,
-        request_exit: &mut bool,
-        en: bool,
-    ) {
-        ui.label(
-            RichText::new(tr(en, "설정", "Settings"))
-                .font(bold_font(24.0))
-                .color(INK),
-        );
+    pub fn settings_header(&mut self, ui: &mut egui::Ui, en: bool) {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(tr(en, "설정", "Settings"))
+                    .font(bold_font(24.0))
+                    .color(INK),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let shortcut = if cfg!(target_os = "macos") { "⌘," } else { "Ctrl+," };
+                ui.label(RichText::new(shortcut).size(12.0).color(DIM));
+            });
+        });
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             for (tab, ko, eng) in [
                 (SettingsTab::General, "일반 · 오버레이", "General & Overlay"),
-                (SettingsTab::CardTiers, "카드 티어", "Card Tiers"),
-                (SettingsTab::Codex, "Spire Codex API", "Spire Codex API"),
+                (SettingsTab::CardTiers, "카드 티어 · Codex", "Card Tiers & Codex"),
                 (SettingsTab::AiProfiles, "AI", "AI"),
             ] {
                 if ui_tab_button(ui, tr(en, ko, eng), self.tab == tab).clicked() {
@@ -138,14 +156,72 @@ impl Preferences {
             }
         });
         ui_divider(ui, FrameTone::Iron);
-        ui.add_space(8.0);
+    }
+
+    pub fn settings_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        coach: &mut Coach,
+        updater: &mut AppUpdater,
+        bridge_outdated: &mut bool,
+        request_exit: &mut bool,
+        en: bool,
+    ) {
         match self.tab {
             SettingsTab::General => {
                 self.settings_general(ui, coach, updater, bridge_outdated, request_exit, en)
             }
             SettingsTab::CardTiers => self.settings_card_tiers(ui, coach, en),
-            SettingsTab::Codex => self.settings_codex(ui, coach, en),
             SettingsTab::AiProfiles => self.ai_settings(ui, coach, en),
+        }
+    }
+
+    pub fn settings_footer(
+        &mut self,
+        ui: &mut egui::Ui,
+        coach: &mut Coach,
+        warnings: &[String],
+        en: bool,
+    ) {
+        let dirty = self.has_unsaved_changes(coach);
+        if dirty {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(tr(
+                        en,
+                        "저장되지 않은 변경 사항이 있습니다.",
+                        "You have unsaved changes.",
+                    ))
+                    .font(bold_font(13.0))
+                    .color(GOLD),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui_button(
+                        ui,
+                        tr(en, "설정 저장", "Save settings"),
+                        FrameTone::Gold,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        self.save(coach, en);
+                    }
+                    if ui_button(ui, tr(en, "되돌리기", "Discard"), FrameTone::Iron, true).clicked()
+                    {
+                        self.discard_changes(coach);
+                        self.notice = tr(en, "변경 사항을 되돌렸습니다.", "Changes discarded.").into();
+                    }
+                });
+            });
+        }
+        if !self.notice.is_empty() {
+            ui.label(body_text(&self.notice, 12.5, GOLD));
+        }
+        if self.tab != SettingsTab::AiProfiles && !coach.status.is_empty() {
+            ui.label(body_text(&coach.status, 12.5, MUTED));
+        }
+        for warning in warnings {
+            ui.label(body_text(warning, 12.5, CAUTION));
         }
     }
 
@@ -163,7 +239,7 @@ impl Preferences {
             tr(en, "언어 및 인게임 오버레이", "Language & In-Game Overlay"),
             FrameTone::Iron,
             |ui| {
-                ui.spacing_mut().item_spacing.y = 8.0;
+                ui.spacing_mut().item_spacing.y = 10.0;
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(tr(en, "언어", "Language")).color(MUTED));
                     for (code, label) in [("ko", "한국어"), ("en", "English")] {
@@ -221,18 +297,6 @@ impl Preferences {
                         );
                     },
                 );
-
-                ui.add_space(4.0);
-                if ui_button(
-                    ui,
-                    tr(en, "설정 저장", "Save settings"),
-                    FrameTone::Gold,
-                    true,
-                )
-                .clicked()
-                {
-                    self.save(coach, en);
-                }
             },
         );
 
@@ -319,29 +383,41 @@ impl Preferences {
             FrameTone::Iron,
             |ui| {
                 ui.spacing_mut().item_spacing.y = 6.0;
-                let primary_mod = if cfg!(target_os = "macos") { "Opt" } else { "Alt" };
+                let (primary_mod, shift_mod) = if cfg!(target_os = "macos") {
+                    ("Option", "Shift")
+                } else {
+                    ("Alt", "Shift")
+                };
                 for (key, ko, eng) in [
                     ("R", "AI 설명·추천 요청 / 취소 (전투·비전투 공용)", "Request or cancel AI advice (all screens)"),
                     ("T", "전투 대안 플랜 / 지도 대안 경로 전환", "Toggle alternative combat plan or map route"),
                     ("D", "다음 페이지 / 상세 근거 전환", "Next page or toggle details"),
                     ("V", "통합 덱 인스펙터 열기 / 닫기 (내 덱 · 아군 덱)", "Toggle unified deck inspector (self & allies)"),
-                    ("G", "이번 가이드 표시 전환", "Toggle this guide"),
+                    ("G", "인게임 코치 가이드 표시 전환", "Toggle in-game coach guide"),
                     ("M", "솔로 전투 중 멀티플레이어 파티 바 미리보기", "Preview multiplayer party bar in solo combat"),
                 ] {
-                    ui_shortcut_row(ui, &[primary_mod, "Shift", key], tr(en, ko, eng));
+                    ui_shortcut_row(ui, &[primary_mod, shift_mod, key], tr(en, ko, eng));
                 }
+                ui.add_space(4.0);
+                ui.label(body_text(
+                    tr(
+                        en,
+                        "인게임 오버레이에서 동작하는 고정 단축키입니다.",
+                        "Fixed shortcuts active while the in-game overlay is running.",
+                    ),
+                    12.0,
+                    DIM,
+                ));
             },
         );
 
         ui.add_space(12.0);
-        bevel_box(
+        section_box(
             ui,
+            tr(en, "데이터 및 라이선스", "Data & License"),
             FrameTone::Iron,
-            SURFACE_ALT,
-            false,
-            Margin::symmetric(16, 12),
-            None,
             |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
                 ui.collapsing(
                     RichText::new(tr(
                         en,
@@ -351,38 +427,71 @@ impl Preferences {
                     .font(bold_font(13.5))
                     .color(INK),
                     |ui| {
-                        ui.label(
-                            RichText::new(tr(
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        ui.label(body_text(
+                            tr(
                                 en,
-                                "이전 설정이 들어 있는 폴더",
-                                "Folder containing your previous settings",
-                            ))
-                            .color(MUTED),
-                        );
-                        ui.add(TextEdit::singleline(&mut self.legacy).desired_width(f32::INFINITY));
-                        ui.add_space(4.0);
-                        if ui_button(
-                            ui,
-                            tr(en, "가져오기", "Import"),
-                            FrameTone::Iron,
-                            !self.legacy.trim().is_empty(),
-                        )
-                        .clicked()
-                        {
-                            let path = self.legacy.trim().trim_matches('"');
-                            match coach.import_legacy(Path::new(path)) {
-                                Ok(()) => {
-                                    *self = Self::new(&coach.settings);
-                                    self.notice = tr(
-                                        en,
-                                        "이전 설정을 가져왔습니다.",
-                                        "Imported previous settings.",
-                                    )
-                                    .into();
+                                "이전 설정이 들어 있는 폴더를 선택하거나 경로를 입력하세요.",
+                                "Choose or paste the folder containing your previous settings.",
+                            ),
+                            12.5,
+                            MUTED,
+                        ));
+                        let hint = if cfg!(target_os = "macos") {
+                            tr(
+                                en,
+                                "예: ~/Library/Application Support/Spiresmith",
+                                "e.g. ~/Library/Application Support/Spiresmith",
+                            )
+                        } else {
+                            tr(
+                                en,
+                                "예: C:\\Users\\...\\AppData\\Roaming\\Spiresmith",
+                                "e.g. C:\\Users\\...\\AppData\\Roaming\\Spiresmith",
+                            )
+                        };
+                        ui.horizontal(|ui| {
+                            let input_w = (ui.available_width() - 208.0).max(160.0);
+                            ui.add(singleline_input(&mut self.legacy, hint, input_w));
+                            if ui_button(
+                                ui,
+                                tr(en, "찾아보기", "Browse"),
+                                FrameTone::Iron,
+                                true,
+                            )
+                            .clicked()
+                            {
+                                if let Some(picked) = pick_native_folder(tr(
+                                    en,
+                                    "이전 설정 폴더 선택",
+                                    "Select previous settings folder",
+                                )) {
+                                    self.legacy = picked;
                                 }
-                                Err(e) => self.notice = e,
                             }
-                        }
+                            if ui_button(
+                                ui,
+                                tr(en, "가져오기", "Import"),
+                                FrameTone::Gold,
+                                !self.legacy.trim().is_empty(),
+                            )
+                            .clicked()
+                            {
+                                let path = self.legacy.trim().trim_matches('"');
+                                match coach.import_legacy(Path::new(path)) {
+                                    Ok(()) => {
+                                        *self = Self::new(&coach.settings);
+                                        self.notice = tr(
+                                            en,
+                                            "이전 설정을 가져왔습니다.",
+                                            "Imported previous settings.",
+                                        )
+                                        .into();
+                                    }
+                                    Err(e) => self.notice = e,
+                                }
+                            }
+                        });
                     },
                 );
                 ui.collapsing(
@@ -390,12 +499,20 @@ impl Preferences {
                         .font(bold_font(13.5))
                         .color(INK),
                     |ui| {
-                        ui.label(
-                            RichText::new(include_str!(
-                                "../../../assets/fonts/LICENSE-GyeonggiBatang.txt"
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        ui.label(body_text(
+                            include_str!("../../../assets/fonts/LICENSE-GyeonggiBatang.txt"),
+                            12.5,
+                            MUTED,
+                        ));
+                        ui.hyperlink_to(
+                            RichText::new(tr(
+                                en,
+                                "경기도 공식 배포 서체 안내 열기",
+                                "Open official Gyeonggi font page",
                             ))
-                            .size(12.5)
-                            .color(MUTED),
+                            .color(GOLD),
+                            "https://www.gg.go.kr/contents/contents.do?ciIdx=679&menuId=2457",
                         );
                     },
                 );
@@ -461,15 +578,15 @@ impl Preferences {
 
                 match &updater.state {
                     UpdateState::Idle => {
-                        ui.label(
-                            RichText::new(tr(
+                        ui.label(body_text(
+                            tr(
                                 en,
                                 "GitHub 최신 릴리즈를 확인해 새 버전을 원클릭으로 설치합니다.",
                                 "Checks the latest GitHub Release for one-click verified updates.",
-                            ))
-                            .size(12.5)
-                            .color(MUTED),
-                        );
+                            ),
+                            12.5,
+                            MUTED,
+                        ));
                     }
                     UpdateState::Checking { .. } => {
                         ui.horizontal(|ui| {
@@ -519,7 +636,7 @@ impl Preferences {
                                         .take(10)
                                         .collect::<Vec<_>>()
                                         .join("\n");
-                                    ui.label(RichText::new(preview).size(12.5).color(MUTED));
+                                    ui.label(body_text(preview, 12.5, MUTED));
                                 },
                             );
                         }
@@ -610,8 +727,8 @@ impl Preferences {
                         });
                     }
                     UpdateState::ManualReady { version, path } => {
-                        ui.label(
-                            RichText::new(if en {
+                        ui.label(body_text(
+                            if en {
                                 format!(
                                     "Verified v{version} downloaded to: {}",
                                     path.display()
@@ -621,18 +738,17 @@ impl Preferences {
                                     "검증된 v{version} 파일이 다운로드되었습니다: {}",
                                     path.display()
                                 )
-                            })
-                            .color(POSITIVE),
-                        );
+                            },
+                            12.5,
+                            POSITIVE,
+                        ));
                     }
                     UpdateState::Error(err) => {
-                        ui.label(
-                            RichText::new(format!(
-                                "{}: {err}",
-                                tr(en, "업데이트 오류", "Update error")
-                            ))
-                            .color(CAUTION),
-                        );
+                        ui.label(body_text(
+                            format!("{}: {err}", tr(en, "업데이트 오류", "Update error")),
+                            12.5,
+                            CAUTION,
+                        ));
                     }
                 }
 
@@ -647,12 +763,13 @@ impl Preferences {
                     {
                         trigger_check = true;
                     }
-                    if ui
-                        .small_button(
-                            RichText::new(tr(en, "GitHub 릴리즈", "GitHub Releases"))
-                                .color(DIM),
-                        )
-                        .clicked()
+                    if ui_button(
+                        ui,
+                        tr(en, "GitHub 릴리즈", "GitHub Releases"),
+                        FrameTone::Iron,
+                        true,
+                    )
+                    .clicked()
                     {
                         open_url = Some(format!(
                             "https://github.com/{}/releases",
@@ -678,7 +795,64 @@ impl Preferences {
             },
         );
     }
+}
 
+pub(super) fn pick_native_folder(prompt: &str) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let escaped = prompt.replace('\\', "\\\\").replace('"', "\\\"");
+        let script = format!("POSIX path of (choose folder with prompt \"{escaped}\")");
+        let out = std::process::Command::new("osascript")
+            .args(["-e", &script])
+            .output()
+            .ok()?;
+        if out.status.success() {
+            let path = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            if !path.is_empty() {
+                return Some(path);
+            }
+        }
+        None
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = prompt;
+        None
+    }
+}
+
+pub(super) fn pick_native_file(prompt: &str, extensions: &[&str]) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let escaped = prompt.replace('\\', "\\\\").replace('"', "\\\"");
+        let type_clause = if extensions.is_empty() {
+            String::new()
+        } else {
+            let list = extensions
+                .iter()
+                .map(|ext| format!("\"{ext}\""))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(" of type {{{list}}}")
+        };
+        let script = format!("POSIX path of (choose file{type_clause} with prompt \"{escaped}\")");
+        let out = std::process::Command::new("osascript")
+            .args(["-e", &script])
+            .output()
+            .ok()?;
+        if out.status.success() {
+            let path = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            if !path.is_empty() {
+                return Some(path);
+            }
+        }
+        None
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (prompt, extensions);
+        None
+    }
 }
 
 #[cfg(test)]

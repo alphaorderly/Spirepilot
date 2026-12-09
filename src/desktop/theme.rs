@@ -31,8 +31,83 @@ pub fn bold_font(size: f32) -> egui::FontId {
     egui::FontId::new(size, FontFamily::Name("bold".into()))
 }
 
+pub fn body_text(text: impl Into<String>, size: f32, color: Color32) -> egui::RichText {
+    egui::RichText::new(text)
+        .size(size)
+        .color(color)
+        .line_height(Some((size * 1.48).round()))
+}
+
+fn apply_dark_style(style: &mut egui::Style) {
+    style.spacing.item_spacing = egui::vec2(8., 8.);
+    style.spacing.button_padding = egui::vec2(12., 6.);
+    style.spacing.interact_size.y = 28.;
+    style.spacing.scroll = egui::style::ScrollStyle {
+        floating: false,
+        bar_width: 6.0,
+        handle_min_length: 28.0,
+        bar_inner_margin: 8.0,
+        bar_outer_margin: 2.0,
+        ..egui::style::ScrollStyle::solid()
+    };
+    style
+        .text_styles
+        .insert(egui::TextStyle::Small, egui::FontId::proportional(12.5));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Body, egui::FontId::proportional(14.));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Button, egui::FontId::proportional(13.5));
+
+    let mut v = egui::Visuals::dark();
+    v.override_text_color = Some(INK);
+    v.panel_fill = BG;
+    v.window_fill = SURFACE;
+    v.window_stroke = egui::Stroke::new(1.0_f32, OUTLINE);
+    v.extreme_bg_color = SIDEBAR;
+    v.faint_bg_color = SURFACE_ALT;
+    v.code_bg_color = SURFACE_ELEVATED;
+
+    v.widgets.noninteractive.bg_fill = SURFACE;
+    v.widgets.noninteractive.weak_bg_fill = SURFACE;
+    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, OUTLINE);
+    v.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, INK);
+    v.widgets.noninteractive.corner_radius = egui::CornerRadius::same(6);
+
+    v.widgets.inactive.bg_fill = SURFACE_ELEVATED;
+    v.widgets.inactive.weak_bg_fill = SURFACE;
+    v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, OUTLINE);
+    v.widgets.inactive.fg_stroke = egui::Stroke::new(1.5_f32, INK);
+    v.widgets.inactive.corner_radius = egui::CornerRadius::same(6);
+
+    v.widgets.hovered.bg_fill = Color32::from_rgb(38, 49, 60);
+    v.widgets.hovered.weak_bg_fill = SURFACE_ELEVATED;
+    v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, GOLD_DIM);
+    v.widgets.hovered.fg_stroke = egui::Stroke::new(1.5_f32, INK);
+    v.widgets.hovered.corner_radius = egui::CornerRadius::same(6);
+
+    v.widgets.active.bg_fill = GOLD_DARK;
+    v.widgets.active.weak_bg_fill = GOLD_DARK;
+    v.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, GOLD);
+    v.widgets.active.fg_stroke = egui::Stroke::new(1.5_f32, GOLD);
+    v.widgets.active.corner_radius = egui::CornerRadius::same(6);
+
+    v.widgets.open.bg_fill = SURFACE_ELEVATED;
+    v.widgets.open.weak_bg_fill = SURFACE_ELEVATED;
+    v.widgets.open.bg_stroke = egui::Stroke::new(1.0_f32, GOLD_DIM);
+    v.widgets.open.fg_stroke = egui::Stroke::new(1.5_f32, INK);
+    v.widgets.open.corner_radius = egui::CornerRadius::same(6);
+
+    v.selection.bg_fill = GOLD_DARK;
+    v.selection.stroke = egui::Stroke::new(1.0_f32, GOLD);
+    v.hyperlink_color = GOLD;
+    v.text_cursor.stroke = egui::Stroke::new(1.5_f32, GOLD);
+    style.visuals = v;
+}
+
 pub fn setup(ctx: &egui::Context) {
-    ctx.set_visuals(egui::Visuals::dark());
+    ctx.set_theme(egui::Theme::Dark);
     ctx.add_font(FontInsert::new(
         "GyeonggiBatang",
         FontData::from_static(include_bytes!(
@@ -63,47 +138,7 @@ pub fn setup(ctx: &egui::Context) {
             priority: FontPriority::Highest,
         }],
     ));
-    ctx.style_mut(|style| {
-        style.spacing.item_spacing = egui::vec2(8., 8.);
-        style.spacing.button_padding = egui::vec2(12., 6.);
-        style.spacing.interact_size.y = 28.;
-        style
-            .text_styles
-            .insert(egui::TextStyle::Small, egui::FontId::proportional(12.5));
-        style
-            .text_styles
-            .insert(egui::TextStyle::Body, egui::FontId::proportional(14.));
-        style
-            .text_styles
-            .insert(egui::TextStyle::Button, egui::FontId::proportional(13.5));
-        let v = &mut style.visuals;
-        v.override_text_color = Some(INK);
-        v.panel_fill = BG;
-        v.window_fill = BG;
-        v.extreme_bg_color = SIDEBAR;
-        v.widgets.noninteractive.bg_fill = SURFACE;
-        v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, OUTLINE);
-        v.widgets.noninteractive.fg_stroke.color = INK;
-        v.widgets.noninteractive.corner_radius = egui::CornerRadius::same(6);
-        v.widgets.inactive.bg_fill = SURFACE;
-        v.widgets.inactive.weak_bg_fill = SURFACE;
-        v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, OUTLINE);
-        v.widgets.inactive.fg_stroke.color = INK;
-        v.widgets.inactive.corner_radius = egui::CornerRadius::same(6);
-        v.widgets.hovered.bg_fill = SURFACE_ELEVATED;
-        v.widgets.hovered.weak_bg_fill = SURFACE_ELEVATED;
-        v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, Color32::from_rgb(66, 82, 96));
-        v.widgets.hovered.fg_stroke.color = INK;
-        v.widgets.hovered.corner_radius = egui::CornerRadius::same(6);
-        v.widgets.active.bg_fill = GOLD_DARK;
-        v.widgets.active.weak_bg_fill = GOLD_DARK;
-        v.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, GOLD_DIM);
-        v.widgets.active.fg_stroke.color = GOLD;
-        v.widgets.active.corner_radius = egui::CornerRadius::same(6);
-        v.selection.bg_fill = GOLD_DARK;
-        v.selection.stroke = egui::Stroke::new(1.0_f32, GOLD_DIM);
-        v.hyperlink_color = GOLD;
-    });
+    ctx.all_styles_mut(apply_dark_style);
 }
 
 pub fn icon() -> egui::IconData {

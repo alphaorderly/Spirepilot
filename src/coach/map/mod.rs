@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 pub(crate) use analysis::analyze;
 pub(crate) use analysis::{analyze_with_context, compute_route_stats, reachable_subgraph};
 #[cfg(test)]
-pub(crate) use route::route;
-pub(crate) use route::{local_routes, resolve_route, slice_tracked_route};
+pub(crate) use route::{route, slice_tracked_route};
+pub(crate) use route::{local_routes, resolve_route};
 
 pub(super) const GUIDANCE: &str = "\
 Plan the remaining act for the current player. Each map.nodes key is a col,row room ref; next lists its direct exits and quests lists any marked quest/spoils objectives.

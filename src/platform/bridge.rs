@@ -308,6 +308,13 @@ impl IpcServer {
         self.inbound.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 
+    pub fn has_spirenet_obs(&self) -> bool {
+        self.inbound_spirenet_obs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+
     pub fn take_spirenet_obs(&self) -> Option<crate::rl::SpireNetObsPacket> {
         self.inbound_spirenet_obs
             .lock()

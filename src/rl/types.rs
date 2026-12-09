@@ -149,13 +149,6 @@ impl RlCoverage {
     pub fn is_supported(&self) -> bool {
         !matches!(self, Self::Unsupported { .. })
     }
-
-    pub fn unsupported_reason(&self) -> Option<&str> {
-        match self {
-            Self::Unsupported { reason } => Some(reason.as_str()),
-            _ => None,
-        }
-    }
 }
 
 /// One step in the RL model's planned combat sequence (mapped to Spirepilot keys).

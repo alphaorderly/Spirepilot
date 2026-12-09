@@ -167,6 +167,8 @@ impl Watch {
                     });
                     first = false;
                     ctx.request_repaint_of(ViewportId::ROOT);
+                } else if ipc_bg.as_ref().is_some_and(|s| s.has_spirenet_obs()) {
+                    ctx.request_repaint_of(ViewportId::ROOT);
                 }
                 let wait = Duration::from_millis(if frame.is_some() { 20 } else { 250 });
                 let (lock, cvar) = &*wake_bg;
@@ -223,6 +225,7 @@ struct Desktop {
     expanded_offer: Option<String>,
     hidden_revision: Option<u64>,
     detail: bool,
+    show_spirenet_logs: bool,
     smoke: bool,
     replay: bool,
     started: Instant,
@@ -250,6 +253,10 @@ impl Desktop {
             .map(|s| s.path().to_owned())
             .unwrap_or_else(crate::platform::game::data_dir);
         let mut coach = Coach::open(dir.clone());
+        let wake_ctx = ctx.clone();
+        coach.set_wake_callback(Arc::new(move || {
+            wake_ctx.request_repaint_of(ViewportId::ROOT);
+        }));
         coach.set_offline(replay || smoke);
         coach.start_auto_weight_update();
         let mut updater = AppUpdater::new(ctx.clone(), dir, replay || smoke);
@@ -274,6 +281,7 @@ impl Desktop {
             expanded_offer: None,
             hidden_revision: None,
             detail: false,
+            show_spirenet_logs: false,
             smoke,
             replay,
             started: Instant::now(),
@@ -284,6 +292,7 @@ impl Desktop {
     }
     fn tick(&mut self, ctx: &egui::Context) {
         self.art.poll(ctx);
+        let mut pending_obs = self.watch.take_spirenet_obs();
         let incoming = self
             .watch
             .latest
@@ -292,6 +301,16 @@ impl Desktop {
             .take();
         if let Some(live) = incoming {
             let previous_scene = self.coach.scene_revision();
+            let frame_changed = match (&live.frame, &self.live.frame) {
+                (Some(frame), Some(old)) if Arc::ptr_eq(frame, old) => false,
+                (Some(_), _) => true,
+                (None, _) => false,
+            };
+            if frame_changed {
+                if let Some(pkt) = pending_obs.take() {
+                    self.coach.stage_spirenet_obs(pkt);
+                }
+            }
             match (&live.frame, &self.live.frame) {
                 (Some(frame), Some(old)) if Arc::ptr_eq(frame, old) => {}
                 (Some(frame), _) => self.coach.update(frame),
@@ -331,7 +350,7 @@ impl Desktop {
             }
             self.live = live;
         }
-        if let Some(pkt) = self.watch.take_spirenet_obs() {
+        if let Some(pkt) = pending_obs {
             self.coach.observe_spirenet_obs(pkt);
         }
         self.coach.poll();
@@ -667,9 +686,14 @@ impl Desktop {
             });
     }
     fn live_page(&mut self, ui: &mut egui::Ui, en: bool) {
+        let is_spirenet = self.coach.settings.rl_engine == crate::rl::RlEngineKind::SpireNet;
         let Some(state) = self.live.frame.as_deref() else {
             if live::show_waiting(ui, en) {
                 self.page = Page::Settings;
+            }
+            if is_spirenet {
+                ui.add_space(12.0);
+                show_spirenet_log_panel(ui, &mut self.coach, en, 220.0);
             }
             return;
         };
@@ -724,10 +748,27 @@ impl Desktop {
                 ui.label(RichText::new("·").color(DIM));
                 ui.label(RichText::new(version).size(12.5).color(DIM));
             }
+            if is_spirenet {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let count = self.coach.spirenet_logs.len();
+                    let label = if en {
+                        format!("SpireNet Logs ({count})")
+                    } else {
+                        format!("SpireNet 로그 ({count})")
+                    };
+                    if style_kit::ui_tab_button(ui, &label, self.show_spirenet_logs).clicked() {
+                        self.show_spirenet_logs = !self.show_spirenet_logs;
+                    }
+                });
+            }
         });
         ui.add_space(4.0);
         ui_divider(ui, FrameTone::Iron);
         ui.add_space(8.0);
+        if is_spirenet && self.show_spirenet_logs {
+            show_spirenet_log_panel(ui, &mut self.coach, en, 200.0);
+            ui.add_space(8.0);
+        }
         use crate::coach::LiveState;
         let is_decision = matches!(
             screen,
@@ -1244,47 +1285,104 @@ impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.frames += 1;
         self.tick(ctx);
+        if ctx.input_mut(|i| {
+            i.consume_shortcut(&egui::KeyboardShortcut::new(
+                egui::Modifiers::COMMAND,
+                egui::Key::Comma,
+            ))
+        }) {
+            self.page = Page::Settings;
+            self.prefs.clear_notices();
+        }
         let en = self.coach.settings.language == "en";
         self.sidebar(ctx, en);
         let mut request_exit = false;
-        egui::CentralPanel::default()
-            .frame(Frame::new().fill(BG).inner_margin(24))
-            .show(ctx, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt(("work-area", self.page as u8))
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        match self.page {
-                            Page::Live => self.live_page(ui, en),
-                            Page::Settings => self.prefs.settings_hub(
+        if self.page == Page::Settings {
+            egui::TopBottomPanel::top("settings_header")
+                .frame(
+                    Frame::new()
+                        .fill(BG)
+                        .inner_margin(Margin {
+                            left: 24,
+                            right: 24,
+                            top: 20,
+                            bottom: 8,
+                        }),
+                )
+                .show_separator_line(false)
+                .show(ctx, |ui| {
+                    self.prefs.settings_header(ui, en);
+                });
+
+            let show_footer = self.prefs.has_unsaved_changes(&self.coach)
+                || !self.prefs.notice.is_empty()
+                || !self.controls.warnings.is_empty()
+                || (self.prefs.tab != preferences::SettingsTab::AiProfiles
+                    && !self.coach.status.is_empty());
+            if show_footer {
+                egui::TopBottomPanel::bottom("settings_footer")
+                    .frame(
+                        Frame::new()
+                            .fill(SIDEBAR)
+                            .inner_margin(Margin::symmetric(24, 10))
+                            .stroke(egui::Stroke::new(1.0_f32, theme::OUTLINE)),
+                    )
+                    .show_separator_line(false)
+                    .show(ctx, |ui| {
+                        self.prefs.settings_footer(
+                            ui,
+                            &mut self.coach,
+                            &self.controls.warnings,
+                            en,
+                        );
+                    });
+            }
+
+            egui::CentralPanel::default()
+                .frame(
+                    Frame::new()
+                        .fill(BG)
+                        .inner_margin(Margin {
+                            left: 24,
+                            right: 16,
+                            top: 8,
+                            bottom: 20,
+                        }),
+                )
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt(("settings-body", self.prefs.tab as u8))
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            self.prefs.settings_body(
                                 ui,
                                 &mut self.coach,
                                 &mut self.updater,
                                 &mut self.bridge_outdated,
                                 &mut request_exit,
                                 en,
-                            ),
-                        }
-                        if !self.prefs.notice.is_empty() {
-                            ui.separator();
-                            ui.colored_label(GOLD, &self.prefs.notice);
-                        }
-                        let inline_status_tab = self.page == Page::Settings
-                            && matches!(
-                                self.prefs.tab,
-                                preferences::SettingsTab::Codex
-                                    | preferences::SettingsTab::AiProfiles
                             );
-                        if !inline_status_tab && !self.coach.status.is_empty() {
-                            ui.colored_label(MUTED, &self.coach.status);
-                        }
-                        if self.page == Page::Settings && !self.controls.warnings.is_empty() {
-                            for warning in &self.controls.warnings {
-                                ui.colored_label(GOLD, warning);
+                        });
+                });
+        } else {
+            egui::CentralPanel::default()
+                .frame(Frame::new().fill(BG).inner_margin(24))
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt(("work-area", self.page as u8))
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            self.live_page(ui, en);
+                            if !self.prefs.notice.is_empty() {
+                                ui.separator();
+                                ui.colored_label(GOLD, &self.prefs.notice);
                             }
-                        }
-                    });
-            });
+                            if !self.coach.status.is_empty() {
+                                ui.colored_label(MUTED, &self.coach.status);
+                            }
+                        });
+                });
+        }
         if request_exit {
             ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
         }
@@ -1332,4 +1430,144 @@ impl eframe::App for Desktop {
             }
         }
     }
+}
+
+pub(crate) fn show_spirenet_log_panel(
+    ui: &mut egui::Ui,
+    coach: &mut Coach,
+    en: bool,
+    max_height: f32,
+) {
+    style_kit::section_box(
+        ui,
+        tr(en, "SpireNet 서버 · 추론 로그", "SpireNet Server & Inference Logs"),
+        FrameTone::Iron,
+        |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            let count = coach.spirenet_logs.len();
+            let raw_path = coach.spirenet_log_path.display().to_string();
+            let display_path = std::env::var("HOME")
+                .ok()
+                .filter(|h| !h.is_empty())
+                .and_then(|h| raw_path.strip_prefix(&h).map(|rest| format!("~{rest}")))
+                .unwrap_or(raw_path);
+            ui.label(
+                RichText::new(if en {
+                    format!("{count} line(s) · {display_path}")
+                } else {
+                    format!("{count}줄 · {display_path}")
+                })
+                .size(11.5)
+                .color(DIM),
+            );
+            ui.horizontal_wrapped(|ui| {
+                if style_kit::ui_button(
+                    ui,
+                    tr(en, "복사", "Copy"),
+                    FrameTone::Iron,
+                    !coach.spirenet_logs.is_empty(),
+                )
+                .clicked()
+                {
+                    let all = coach
+                        .spirenet_logs
+                        .iter()
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    ui.ctx().copy_text(all);
+                }
+                if style_kit::ui_button(
+                    ui,
+                    tr(en, "지우기", "Clear"),
+                    FrameTone::Iron,
+                    !coach.spirenet_logs.is_empty(),
+                )
+                .clicked()
+                {
+                    coach.clear_spirenet_logs();
+                }
+                if style_kit::ui_button(
+                    ui,
+                    tr(en, "로그 파일 열기", "Open log file"),
+                    FrameTone::Iron,
+                    coach.spirenet_log_path.is_file(),
+                )
+                .clicked()
+                {
+                    let _ = open_local_path(&coach.spirenet_log_path);
+                }
+            });
+
+            Frame::new()
+                .fill(SIDEBAR)
+                .stroke(egui::Stroke::new(1.0_f32, theme::OUTLINE))
+                .corner_radius(egui::CornerRadius::same(6))
+                .inner_margin(Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("spirenet-log-scroll")
+                        .max_height(max_height)
+                        .stick_to_bottom(true)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            if coach.spirenet_logs.is_empty() {
+                                ui.label(theme::body_text(
+                                    tr(
+                                        en,
+                                        "아직 수집된 SpireNet 로그가 없습니다. 서버가 시작되거나 게임에서 추론이 실행되면 실시간으로 표시됩니다.",
+                                        "No SpireNet logs captured yet. Server startup and per-decision inference timings will appear here live.",
+                                    ),
+                                    12.0,
+                                    DIM,
+                                ));
+                            } else {
+                                ui.spacing_mut().item_spacing.y = 3.0;
+                                for line in &coach.spirenet_logs {
+                                    let color = if line.contains("ERROR")
+                                        || line.contains("WARNING")
+                                        || line.contains("failed")
+                                        || line.contains("FAIL")
+                                    {
+                                        CAUTION
+                                    } else if line.starts_with("[infer]") {
+                                        GOLD
+                                    } else if line.contains("READY") || line.contains("loaded ") {
+                                        POSITIVE
+                                    } else {
+                                        MUTED
+                                    };
+                                    ui.label(
+                                        RichText::new(line)
+                                            .font(egui::FontId::monospace(11.5))
+                                            .color(color),
+                                    );
+                                }
+                            }
+                        });
+                });
+        },
+    );
+}
+
+fn open_local_path(path: &std::path::Path) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg(path);
+        c
+    };
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "start", ""]).arg(path);
+        c
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(path);
+        c
+    };
+    cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
 }

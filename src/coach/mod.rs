@@ -25,8 +25,7 @@ pub use types::{
 };
 
 use crate::rl::{
-    RlCoverage, RlEngineKind, RlRecommendation, SpireNetObsPacket, SpireNetStatus, WeightPaths,
-    WeightStatus,
+    RlEngineKind, RlRecommendation, SpireNetObsPacket, SpireNetStatus, WeightPaths, WeightStatus,
 };
 use decision::{items, s};
 use serde_json::Value;
@@ -36,7 +35,7 @@ use std::{
     sync::{
         atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender},
-        Arc,
+        Arc, Mutex,
     },
     thread,
     time::{Duration, Instant},
@@ -59,6 +58,8 @@ pub struct Coach {
     pub spirenet_status: SpireNetStatus,
     pub spirenet_downloading: bool,
     pub spirenet_download_note: String,
+    pub spirenet_logs: VecDeque<String>,
+    pub spirenet_log_path: PathBuf,
     pub spireadvisor_conflict: bool,
     pub status: String,
     pub codex_connection: CodexConnection,
@@ -68,6 +69,7 @@ pub struct Coach {
     weight_paths: WeightPaths,
     weight_sync_running: bool,
     latest_spirenet_obs: Option<SpireNetObsPacket>,
+    last_eval_spirenet_key: Option<(String, u64, i32)>,
     last_win_rate: Option<(String, String, f64)>,
     last_win_rate_delta: Option<f64>,
     tier_packs: Vec<TierPackSummary>,
@@ -87,7 +89,8 @@ pub struct Coach {
     explain_queue: JobQueue<ExplainJob>,
     tx: Sender<Event>,
     rx: Receiver<Event>,
-    rl_pending: bool,
+    wake_ui: workers::UiWake,
+    rl_in_flight_rev: Option<u64>,
     stats_pending: bool,
     explain_pending: bool,
     offline: bool,
@@ -98,6 +101,7 @@ pub struct Coach {
     tier_import_version: u64,
     protected_storage: bool,
     key_presence_cache: std::cell::RefCell<std::collections::HashMap<String, bool>>,
+    key_preview_cache: std::cell::RefCell<std::collections::HashMap<String, Option<String>>>,
 }
 
 impl Drop for Coach {
@@ -107,12 +111,32 @@ impl Drop for Coach {
     }
 }
 
+fn mask_secret_key(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let chars: Vec<char> = trimmed.chars().collect();
+    if let Some(rest) = trimmed.strip_prefix("sk-codex-") {
+        let rest_chars: Vec<char> = rest.chars().collect();
+        if rest_chars.len() >= 6 {
+            let tail: String = rest_chars[rest_chars.len() - 4..].iter().collect();
+            return format!("sk-codex-••••{tail}");
+        }
+    }
+    if chars.len() >= 10 {
+        let head: String = chars[..4].iter().collect();
+        let tail: String = chars[chars.len() - 4..].iter().collect();
+        format!("{head}••••{tail}")
+    } else {
+        "••••".to_owned()
+    }
+}
+
 impl Coach {
     pub fn open(dir: PathBuf) -> Self {
         let rev = Arc::new(AtomicU64::new(0));
         let explain_rev = Arc::new(AtomicU64::new(0));
         let (tx, rx) = mpsc::channel();
-        let rl_tx = rl_worker(dir.clone(), rev.clone(), tx.clone());
+        let wake_ui: workers::UiWake = Arc::new(Mutex::new(None));
+        let rl_tx = rl_worker(dir.clone(), rev.clone(), tx.clone(), Arc::clone(&wake_ui));
         let codex_queue = codex_worker(rev.clone(), tx.clone(), || {
             (remote::Codex::default(), remote::client())
         });
@@ -128,6 +152,7 @@ impl Coach {
         } else {
             WeightStatus::Idle
         };
+        let spirenet_log_path = dir.join("logs").join("spirenet-server.log");
         let mut obj = Self {
             settings: Settings::default(),
             advice: None,
@@ -136,6 +161,8 @@ impl Coach {
             spirenet_status: SpireNetStatus::Stopped,
             spirenet_downloading: false,
             spirenet_download_note: String::new(),
+            spirenet_logs: VecDeque::with_capacity(256),
+            spirenet_log_path,
             spireadvisor_conflict: false,
             status: String::new(),
             codex_connection: CodexConnection::Idle,
@@ -145,6 +172,7 @@ impl Coach {
             weight_paths,
             weight_sync_running: false,
             latest_spirenet_obs: None,
+            last_eval_spirenet_key: None,
             last_win_rate: None,
             last_win_rate_delta: None,
             tier_packs: vec![],
@@ -164,7 +192,8 @@ impl Coach {
             explain_queue,
             tx,
             rx,
-            rl_pending: false,
+            wake_ui,
+            rl_in_flight_rev: None,
             stats_pending: false,
             explain_pending: false,
             offline: false,
@@ -175,6 +204,7 @@ impl Coach {
             tier_import_version: 0,
             protected_storage: false,
             key_presence_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
+            key_preview_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
         };
         if let Err(err) = obj.load() {
             obj.status = err;
@@ -206,28 +236,30 @@ impl Coach {
         }
     }
 
+    pub fn set_wake_callback(&self, wake: Arc<dyn Fn() + Send + Sync>) {
+        if let Ok(mut guard) = self.wake_ui.lock() {
+            *guard = Some(wake);
+        }
+    }
+
+    pub fn push_spirenet_log(&mut self, line: String) {
+        const MAX_SPIRENET_LOGS: usize = 250;
+        if self.spirenet_logs.len() >= MAX_SPIRENET_LOGS {
+            self.spirenet_logs.pop_front();
+        }
+        self.spirenet_logs.push_back(line);
+    }
+
+    pub fn clear_spirenet_logs(&mut self) {
+        self.spirenet_logs.clear();
+    }
+
     pub fn spirenet_reset_flags(&self) -> Option<i32> {
         if self.settings.rl_engine == RlEngineKind::SpireNet {
             self.spirenet_status.reset_flags()
         } else {
             None
         }
-    }
-
-    pub fn latest_win_rate(&self) -> Option<f64> {
-        self.advice
-            .as_ref()
-            .and_then(|a| a.rl.as_ref())
-            .and_then(|r| r.win_rate)
-            .or_else(|| self.last_win_rate.as_ref().map(|(_, _, wr)| *wr))
-    }
-
-    pub fn latest_win_rate_delta(&self) -> Option<f64> {
-        self.advice
-            .as_ref()
-            .and_then(|a| a.rl.as_ref())
-            .and_then(|r| r.win_rate_delta)
-            .or(self.last_win_rate_delta)
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -300,6 +332,28 @@ impl Coach {
         });
     }
 
+    /// Store a freshly arrived SpireNet OBS packet right before `update(frame)` runs in the same tick,
+    /// avoiding a redundant stale-packet inference followed by an immediate re-inference.
+    pub fn stage_spirenet_obs(&mut self, pkt: SpireNetObsPacket) {
+        self.spireadvisor_conflict = pkt.spireadvisor_conflict;
+        if self.settings.rl_engine != RlEngineKind::SpireNet {
+            return;
+        }
+        if pkt.state == "no_run" {
+            self.latest_spirenet_obs = None;
+            self.last_eval_spirenet_key = None;
+            self.last_win_rate = None;
+            self.last_win_rate_delta = None;
+            let _ = self.rl_tx.send(RlJob::EvaluateSpireNet {
+                rev: self.rev.load(Ordering::Acquire),
+                packet: pkt,
+                en: self.settings.language == "en",
+            });
+            return;
+        }
+        self.latest_spirenet_obs = Some(pkt);
+    }
+
     /// Ingest a decision-driven SpireNet binary OBS packet pushed over the dedicated IPC side-channel.
     pub fn observe_spirenet_obs(&mut self, pkt: SpireNetObsPacket) {
         self.spireadvisor_conflict = pkt.spireadvisor_conflict;
@@ -308,6 +362,7 @@ impl Coach {
         }
         if pkt.state == "no_run" {
             self.latest_spirenet_obs = None;
+            self.last_eval_spirenet_key = None;
             self.last_win_rate = None;
             self.last_win_rate_delta = None;
             let _ = self.rl_tx.send(RlJob::EvaluateSpireNet {
@@ -319,17 +374,19 @@ impl Coach {
         }
         let should_eval = self.settings.rl_active_for(pkt.is_combat)
             || (self.settings.show_topbar_winrate && !pkt.multiplayer);
+        let key = (pkt.game.clone(), pkt.decision_hash, pkt.reset_flags);
         let changed = self.latest_spirenet_obs.as_ref().is_none_or(|old| {
             old.game != pkt.game
                 || old.decision_hash != pkt.decision_hash
                 || old.reset_flags != pkt.reset_flags
                 || old.state != pkt.state
-        });
+        }) || self.last_eval_spirenet_key.as_ref() != Some(&key);
         self.latest_spirenet_obs = Some(pkt.clone());
         if !should_eval || !changed || pkt.state == "busy" {
             return;
         }
         let current_rev = self.rev.load(Ordering::Acquire);
+        self.last_eval_spirenet_key = Some(key);
         if self
             .rl_tx
             .send(RlJob::EvaluateSpireNet {
@@ -339,7 +396,7 @@ impl Coach {
             })
             .is_ok()
         {
-            self.rl_pending = true;
+            self.rl_in_flight_rev = Some(current_rev);
         }
     }
 
@@ -369,10 +426,6 @@ impl Coach {
             .unwrap_or_else(|_| Err("Weight update worker panicked".into()));
             let _ = tx.send(Event::WeightsUpdated(res));
         });
-    }
-
-    pub fn weight_paths(&self) -> &WeightPaths {
-        &self.weight_paths
     }
 
     fn load(&mut self) -> Result<(), String> {
@@ -488,7 +541,7 @@ impl Coach {
             }
             return Err(err);
         }
-        self.key_presence_cache.borrow_mut().clear();
+        self.clear_key_caches();
         let old_profile = self.settings.profile(&self.settings.ai_profile).ok().cloned();
         let new_profile = proposed.profile(&proposed.ai_profile).ok().cloned();
         let key_changed = change.is_some();
@@ -534,23 +587,6 @@ impl Coach {
         if should_sync_weights {
             self.check_weight_updates();
         }
-        Ok(())
-    }
-
-    pub fn set_rl_engine(&mut self, engine: RlEngineKind) -> Result<(), String> {
-        if self.protected_storage {
-            return Err("Existing settings could not be read".into());
-        }
-        if self.settings.rl_engine == engine {
-            return Ok(());
-        }
-        let mut proposed = self.settings.clone();
-        proposed.rl_engine = engine;
-        let bytes = serde_json::to_vec_pretty(&proposed).map_err(|e| e.to_string())?;
-        settings::atomic_write(&self.dir.join(PREFS), &bytes)?;
-        self.settings.rl_engine = engine;
-        self.sync_spirenet_sidecar();
-        self.refresh();
         Ok(())
     }
 
@@ -620,6 +656,53 @@ impl Coach {
         Ok(())
     }
 
+    fn clear_key_caches(&self) {
+        self.key_presence_cache.borrow_mut().clear();
+        self.key_preview_cache.borrow_mut().clear();
+    }
+
+    pub fn key_storage_display(&self, filename: &str) -> String {
+        let full = self.dir.join("spirepilot-keys").join(filename);
+        let raw = full.display().to_string();
+        if let Ok(home) = std::env::var("HOME") {
+            if !home.is_empty() {
+                if let Some(rest) = raw.strip_prefix(&home) {
+                    return format!("~{rest}");
+                }
+            }
+        }
+        raw
+    }
+
+    pub fn masked_provider_key(&self, provider: &str) -> Option<String> {
+        let cache_key = format!("provider:{provider}");
+        if let Some(cached) = self.key_preview_cache.borrow().get(&cache_key) {
+            return cached.clone();
+        }
+        let preview = settings::optional_provider_key(&self.dir, provider)
+            .ok()
+            .flatten()
+            .map(|k| mask_secret_key(&k));
+        self.key_preview_cache
+            .borrow_mut()
+            .insert(cache_key, preview.clone());
+        preview
+    }
+
+    pub fn masked_codex_key(&self) -> Option<String> {
+        if let Some(cached) = self.key_preview_cache.borrow().get("codex") {
+            return cached.clone();
+        }
+        let preview = settings::optional_codex_key(&self.dir)
+            .ok()
+            .flatten()
+            .map(|k| mask_secret_key(&k));
+        self.key_preview_cache
+            .borrow_mut()
+            .insert("codex".into(), preview.clone());
+        preview
+    }
+
     pub fn provider_has_key(&self, provider: &str) -> bool {
         let cache_key = format!("provider:{provider}");
         if let Some(&cached) = self.key_presence_cache.borrow().get(&cache_key) {
@@ -632,7 +715,7 @@ impl Coach {
 
     pub fn set_provider_key(&mut self, provider: &str, key: &str) -> Result<(), String> {
         settings::write_provider_key(&self.dir, provider, key)?;
-        self.key_presence_cache.borrow_mut().clear();
+        self.clear_key_caches();
         self.explain_cache.clear();
         self.fallback_cache.clear();
         Ok(())
@@ -650,7 +733,7 @@ impl Coach {
 
     pub fn remove_profile_key(&mut self, p: &Profile) -> Result<(), String> {
         settings::write_key(&self.dir, p, "")?;
-        self.key_presence_cache.borrow_mut().clear();
+        self.clear_key_caches();
         self.explain_cache.clear();
         self.fallback_cache.clear();
         Ok(())
@@ -697,7 +780,7 @@ impl Coach {
         let key = key.trim();
         self.validate_codex_key(key)?;
         settings::write_codex_key(&self.dir, key)?;
-        self.key_presence_cache.borrow_mut().clear();
+        self.clear_key_caches();
         self.refresh();
         self.test_codex_connection("");
         Ok(())
@@ -705,7 +788,7 @@ impl Coach {
 
     pub fn remove_codex_key(&mut self) -> Result<(), String> {
         settings::write_codex_key(&self.dir, "")?;
-        self.key_presence_cache.borrow_mut().clear();
+        self.clear_key_caches();
         self.clear_codex_test();
         self.refresh();
         Ok(())
@@ -888,7 +971,8 @@ impl Coach {
         self.live_state = LiveState::Idle;
         self.rev.fetch_add(1, Ordering::Release);
         self.explain_rev.fetch_add(1, Ordering::Release);
-        self.rl_pending = false;
+        self.rl_in_flight_rev = None;
+        self.last_eval_spirenet_key = None;
         self.stats_pending = false;
         self.explain_pending = false;
         self.shop_tracking = None;
@@ -983,11 +1067,13 @@ impl Coach {
 
     fn refresh(&mut self) {
         self.models.clear();
+        self.last_eval_spirenet_key = None;
         if let Some(current) = self.current.take() {
             self.activate(current);
         } else {
             self.rev.fetch_add(1, Ordering::Release);
             self.explain_rev.fetch_add(1, Ordering::Release);
+            self.rl_in_flight_rev = None;
             self.auto_ai_deadline = None;
         }
     }
@@ -1020,7 +1106,7 @@ impl Coach {
     fn activate(&mut self, current: Value) {
         let next_rev = self.rev.fetch_add(1, Ordering::AcqRel) + 1;
         self.explain_rev.fetch_add(1, Ordering::Release);
-        self.rl_pending = false;
+        self.rl_in_flight_rev = None;
         self.stats_pending = false;
         self.explain_pending = false;
         self.auto_ai_deadline = None;
@@ -1028,7 +1114,8 @@ impl Coach {
         self.live_state = LiveState::Idle;
 
         let en = self.settings.language == "en";
-        let screen = s(&current, "screen");
+        let screen = s(&current, "screen").to_owned();
+        let screen = screen.as_str();
         let is_map = screen == "map";
         let is_decision = matches!(
             screen,
@@ -1132,8 +1219,13 @@ impl Coach {
                 ));
             } else if self.settings.rl_engine == RlEngineKind::SpireNet {
                 if let Some(pkt) = self.latest_spirenet_obs.clone() {
+                    let key = (pkt.game.clone(), pkt.decision_hash, pkt.reset_flags);
+                    let screen_matches = pkt.screen.is_empty() || pkt.screen == screen;
+                    let is_fresh = self.last_eval_spirenet_key.as_ref() != Some(&key);
                     if pkt.state != "busy"
                         && pkt.state != "no_run"
+                        && screen_matches
+                        && is_fresh
                         && self
                             .rl_tx
                             .send(RlJob::EvaluateSpireNet {
@@ -1143,7 +1235,8 @@ impl Coach {
                             })
                             .is_ok()
                     {
-                        self.rl_pending = true;
+                        self.last_eval_spirenet_key = Some(key);
+                        self.rl_in_flight_rev = Some(next_rev);
                     }
                 }
             } else if let Some(frame) = self.current.clone() {
@@ -1157,7 +1250,7 @@ impl Coach {
                     })
                     .is_ok()
                 {
-                    self.rl_pending = true;
+                    self.rl_in_flight_rev = Some(next_rev);
                 }
             }
         }
@@ -1364,7 +1457,7 @@ impl Coach {
     }
 
     pub fn rl_pending(&self) -> bool {
-        self.rl_pending
+        self.rl_in_flight_rev == Some(self.rev.load(Ordering::Acquire))
     }
 
     pub fn auto_ai_pending(&self) -> bool {
@@ -1372,7 +1465,7 @@ impl Coach {
     }
 
     pub fn busy(&self) -> bool {
-        self.rl_pending
+        self.rl_pending()
             || self.stats_pending
             || self.explain_pending
             || self.auto_ai_deadline.is_some()
@@ -1846,9 +1939,19 @@ impl Coach {
         let current_rev = self.rev.load(Ordering::Acquire);
         let current_ex_rev = self.explain_rev.load(Ordering::Acquire);
         match event {
-            Event::Rl(r, rec) if r == current_rev => {
-                self.rl_pending = false;
-                self.apply_rl(rec);
+            Event::Rl(r, rec) => {
+                if self.rl_in_flight_rev == Some(r) {
+                    self.rl_in_flight_rev = None;
+                }
+                if r == current_rev {
+                    self.apply_rl(rec);
+                }
+            }
+            Event::SpireNetLog(line) => {
+                self.push_spirenet_log(line);
+            }
+            Event::SpireNetLogPath(path) => {
+                self.spirenet_log_path = path;
             }
             Event::SpireNetStatus(st) => {
                 let became_ready = matches!(st, SpireNetStatus::Ready { .. })
@@ -2133,17 +2236,6 @@ impl Coach {
         !self.rl_supported()
             && self.advice.as_ref().is_some_and(|a| {
                 a.choice.is_some() || a.combat_plan.is_some() || !a.options.is_empty()
-            })
-    }
-
-    /// Human-readable reason if RL does not cover the current frame.
-    pub fn rl_unsupported_reason(&self) -> Option<&str> {
-        self.advice
-            .as_ref()
-            .and_then(|a| a.rl.as_ref())
-            .and_then(|r| match &r.coverage {
-                RlCoverage::Unsupported { reason } => Some(reason.as_str()),
-                _ => None,
             })
     }
 }

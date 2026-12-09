@@ -1,4 +1,5 @@
 use super::*;
+use crate::rl::RlCoverage;
 use serde_json::json;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -245,7 +246,7 @@ fn update_never_auto_calls_llm_and_merges_codex_as_auxiliary() {
     coach.update(&frame);
 
     // Wait for local RL worker to complete (even offline).
-    let done = wait_until(&mut coach, Duration::from_secs(5), |c| !c.rl_pending);
+    let done = wait_until(&mut coach, Duration::from_secs(5), |c| !c.rl_pending());
     assert!(done, "local RL worker should finish");
     assert_eq!(coach.live_state, LiveState::Idle);
     assert!(!coach.explain_pending, "LLM must never be auto-invoked on update()");
@@ -434,13 +435,13 @@ fn combat_rl_toggle_disables_combat_without_affecting_non_combat() {
     // Combat screen should not dispatch RL when combat RL is off.
     let combat = coop_combat_frame();
     coach.update(&combat);
-    assert!(!coach.rl_pending);
+    assert!(!coach.rl_pending());
     assert!(coach.advice.is_none());
 
     // Non-combat reward screen still dispatches RL.
     let reward = reward_frame("0.114.0");
     coach.update(&reward);
-    assert!(coach.rl_pending);
+    assert!(coach.rl_pending());
 
     // Re-enabling combat RL when global RL was off re-enables both.
     coach.set_rl_enabled(false).unwrap();

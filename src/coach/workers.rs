@@ -65,6 +65,8 @@ pub(super) struct ExplainJob {
 pub(super) enum Event {
     Rl(u64, RlRecommendation),
     SpireNetStatus(SpireNetStatus),
+    SpireNetLog(String),
+    SpireNetLogPath(PathBuf),
     SpireNetDownloadProgress(String, u8),
     SpireNetDownloadDone(Result<String, String>),
     Stats(u64, Option<Advice>),
@@ -110,12 +112,22 @@ impl<T> JobQueue<T> {
     }
 }
 
+pub(super) type UiWake = Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>;
+
+fn notify_ui(wake: &UiWake) {
+    let cb = wake.lock().ok().and_then(|g| g.clone());
+    if let Some(f) = cb {
+        f();
+    }
+}
+
 /// Local RL worker hosting both the embedded pure-Rust `spire-mentor` engine and the managed
 /// local `SpireNet` TCP sidecar (only one active at a time based on user selection).
 pub(super) fn rl_worker(
     data_dir: PathBuf,
     rev: Arc<AtomicU64>,
     tx: Sender<Event>,
+    wake_ui: UiWake,
 ) -> mpsc::Sender<RlJob> {
     let (job_tx, job_rx) = mpsc::channel::<RlJob>();
     thread::spawn(move || {
@@ -123,6 +135,20 @@ pub(super) fn rl_worker(
         let mut sidecar: Option<ManagedSidecar> = None;
         let mut last_spirenet_game = String::new();
         let mut pending_spirenet: Option<(u64, SpireNetObsPacket, bool)> = None;
+
+        let send_event = |evt: Event| {
+            let _ = tx.send(evt);
+            notify_ui(&wake_ui);
+        };
+
+        let make_log_cb = || -> crate::rl::sidecar::LogCallback {
+            let log_tx = tx.clone();
+            let log_wake = Arc::clone(&wake_ui);
+            Arc::new(move |line: String| {
+                let _ = log_tx.send(Event::SpireNetLog(line));
+                notify_ui(&log_wake);
+            })
+        };
 
         loop {
             let first = if sidecar.is_some() {
@@ -181,17 +207,19 @@ pub(super) fn rl_worker(
                                 .as_ref()
                                 .is_none_or(|sc| sc.config() != &cfg || matches!(sc.status(), SpireNetStatus::Stopped | SpireNetStatus::NoModels { .. } | SpireNetStatus::Failed { .. }));
                             if needs_start {
-                                let sc = ManagedSidecar::start(cfg);
+                                let sc = ManagedSidecar::start(cfg, Some(make_log_cb()));
                                 let st = sc.status().clone();
+                                let lp = sc.log_path().to_path_buf();
                                 *sidecar = Some(sc);
-                                let _ = tx.send(Event::SpireNetStatus(st));
+                                send_event(Event::SpireNetLogPath(lp));
+                                send_event(Event::SpireNetStatus(st));
                             }
                         }
                     }
                     RlJob::RestartSpireNet => {
                         if let Some(sc) = sidecar.as_mut() {
                             sc.restart();
-                            let _ = tx.send(Event::SpireNetStatus(sc.status().clone()));
+                            send_event(Event::SpireNetStatus(sc.status().clone()));
                         }
                     }
                     RlJob::Evaluate {
@@ -230,7 +258,7 @@ pub(super) fn rl_worker(
             if let Some(sc) = sidecar.as_mut() {
                 if sc.poll() {
                     let st = sc.status().clone();
-                    let _ = tx.send(Event::SpireNetStatus(st));
+                    send_event(Event::SpireNetStatus(st));
                 }
             }
 
@@ -238,7 +266,7 @@ pub(super) fn rl_worker(
                 if rev.load(Ordering::Acquire) == job_rev {
                     let rec = mentor.evaluate(&frame, search_mode, en);
                     if rev.load(Ordering::Acquire) == job_rev {
-                        let _ = tx.send(Event::Rl(job_rev, rec));
+                        send_event(Event::Rl(job_rev, rec));
                     }
                 }
             }
@@ -260,7 +288,7 @@ pub(super) fn rl_worker(
                             "SpireNet은 멀티플레이(협동)를 지원하지 않습니다 — AI 설명/추천을 사용하세요."
                         },
                     );
-                    let _ = tx.send(Event::Rl(job_rev, rec));
+                    send_event(Event::Rl(job_rev, rec));
                 } else if packet.state == "no_run" {
                     pending_spirenet = None;
                     if !last_spirenet_game.is_empty() {
@@ -273,7 +301,8 @@ pub(super) fn rl_worker(
                     }
                 } else if let Some(sc) = sidecar.as_mut() {
                     match sc.status().clone() {
-                        SpireNetStatus::Ready { .. } => {
+                        SpireNetStatus::Ready { ref device, .. } => {
+                            let device_label = device.clone();
                             pending_spirenet = None;
                             let t0 = Instant::now();
                             let result = decode_base64(&packet.obs_b64).and_then(|obs_bytes| {
@@ -295,22 +324,61 @@ pub(super) fn rl_worker(
                             let rec = match result {
                                 Ok(raw) => {
                                     let parsed = parse_infer_reply(&raw, &packet, ms, en);
+                                    let timing_detail = match (parsed.encode_ms, parsed.infer_ms) {
+                                        (Some(enc), Some(inf)) => {
+                                            format!("{ms}ms (enc {enc:.1}ms + net {inf:.1}ms, {device_label})")
+                                        }
+                                        _ => format!("{ms}ms ({device_label})"),
+                                    };
+                                    let pwin_str = parsed
+                                        .rec
+                                        .win_rate
+                                        .map(|w| format!("P(Win) {w:.1}%"))
+                                        .unwrap_or_else(|| "P(Win) -".into());
+                                    let top_str = parsed
+                                        .rec
+                                        .candidates
+                                        .iter()
+                                        .find(|c| c.is_best)
+                                        .map(|c| format!("{} ({:.0}%)", c.label, c.prob * 100.0))
+                                        .unwrap_or_else(|| "-".into());
+                                    let ux_suffix = parsed
+                                        .ux_guard_event
+                                        .as_deref()
+                                        .map(|ev| format!(" [ux_guard:{ev}]"))
+                                        .unwrap_or_default();
+                                    let ch = if packet.character.is_empty() {
+                                        "?"
+                                    } else {
+                                        packet.character.as_str()
+                                    };
+                                    let scr = if packet.screen.is_empty() {
+                                        "?"
+                                    } else {
+                                        packet.screen.as_str()
+                                    };
+                                    send_event(Event::SpireNetLog(format!(
+                                        "[infer] {ch} {scr} ({} acts) -> {timing_detail} | {pwin_str} | top: {top_str}{ux_suffix}",
+                                        packet.actions.len()
+                                    )));
                                     if sc.update_active_model(
                                         parsed.model_file,
                                         parsed.model_character,
                                         parsed.server_reset_flags,
                                     ) {
-                                        let _ = tx.send(Event::SpireNetStatus(sc.status().clone()));
+                                        send_event(Event::SpireNetStatus(sc.status().clone()));
                                     }
                                     parsed.rec
                                 }
-                                Err(err) => RlRecommendation::unsupported_for(
-                                    RlEngineKind::SpireNet,
-                                    err,
-                                ),
+                                Err(err) => {
+                                    send_event(Event::SpireNetLog(format!(
+                                        "[infer] ERROR ({ms}ms): {err}"
+                                    )));
+                                    RlRecommendation::unsupported_for(RlEngineKind::SpireNet, err)
+                                }
                             };
                             if rev.load(Ordering::Acquire) == job_rev {
-                                let _ = tx.send(Event::Rl(job_rev, rec));
+                                send_event(Event::Rl(job_rev, rec));
                             }
                         }
                         SpireNetStatus::NoModels { .. } => {
@@ -323,13 +391,13 @@ pub(super) fn rl_worker(
                                     "SpireNet .pt 모델이 없습니다 — 설정 > RL 엔진에서 다운로드하거나 SpireAdvisor 모델 폴더를 연결하세요."
                                 },
                             );
-                            let _ = tx.send(Event::Rl(job_rev, rec));
+                            send_event(Event::Rl(job_rev, rec));
                         }
                         SpireNetStatus::Failed { message, .. } => {
                             pending_spirenet = None;
                             let rec =
                                 RlRecommendation::unsupported_for(RlEngineKind::SpireNet, message);
-                            let _ = tx.send(Event::Rl(job_rev, rec));
+                            send_event(Event::Rl(job_rev, rec));
                         }
                         SpireNetStatus::Bootstrapping { .. }
                         | SpireNetStatus::Downloading { .. }

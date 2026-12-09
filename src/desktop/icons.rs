@@ -5,14 +5,10 @@ use std::collections::HashMap;
 pub enum UiIcon {
     // High-res image-cli hand-painted STS2 emblems
     AiStrategist,
-    AiRealtime,
     CoopCrest,
     LethalEmblem,
-    SafetyWarning,
     // Crisp SVG-derived UI control & status icons
     PickStar,
-    AutoSync,
-    ManualHand,
     CloseX,
     CheckMark,
     ChevronDown,
@@ -25,13 +21,9 @@ impl UiIcon {
     fn png_bytes(self) -> &'static [u8] {
         match self {
             Self::AiStrategist => include_bytes!("../../assets/icons/emblems/ai_strategist.png"),
-            Self::AiRealtime => include_bytes!("../../assets/icons/emblems/ai_realtime.png"),
             Self::CoopCrest => include_bytes!("../../assets/icons/emblems/coop_crest.png"),
             Self::LethalEmblem => include_bytes!("../../assets/icons/emblems/lethal_emblem.png"),
-            Self::SafetyWarning => include_bytes!("../../assets/icons/emblems/safety_warning.png"),
             Self::PickStar => include_bytes!("../../assets/icons/raster/pick_star.png"),
-            Self::AutoSync => include_bytes!("../../assets/icons/raster/auto_sync.png"),
-            Self::ManualHand => include_bytes!("../../assets/icons/raster/manual_hand.png"),
             Self::CloseX => include_bytes!("../../assets/icons/raster/close_x.png"),
             Self::CheckMark => include_bytes!("../../assets/icons/raster/check_mark.png"),
             Self::ChevronDown => include_bytes!("../../assets/icons/raster/chevron_down.png"),
@@ -44,13 +36,9 @@ impl UiIcon {
     fn key(self) -> &'static str {
         match self {
             Self::AiStrategist => "ui_icon:ai_strategist",
-            Self::AiRealtime => "ui_icon:ai_realtime",
             Self::CoopCrest => "ui_icon:coop_crest",
             Self::LethalEmblem => "ui_icon:lethal_emblem",
-            Self::SafetyWarning => "ui_icon:safety_warning",
             Self::PickStar => "ui_icon:pick_star",
-            Self::AutoSync => "ui_icon:auto_sync",
-            Self::ManualHand => "ui_icon:manual_hand",
             Self::CloseX => "ui_icon:close_x",
             Self::CheckMark => "ui_icon:check_mark",
             Self::ChevronDown => "ui_icon:chevron_down",
