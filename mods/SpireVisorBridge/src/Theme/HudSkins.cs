@@ -26,6 +26,58 @@ internal static class HudSkins {
     public static Texture2D? ToolbarBarTex => LoadUi("toolbar_bar");
     public static Texture2D? ListRowTex => LoadUi("list_row");
     public static Texture2D? ListRowHoverTex => LoadUi("list_row_hover");
+    public static Texture2D? CombatEnergyBarTex => LoadUi("combat_energy_bar");
+    public static Texture2D? CombatEndTurnSlateTex => LoadUi("combat_endturn_slate");
+    public static Texture2D? CombatEndTurnGoldTex => LoadUi("combat_endturn_gold");
+    public static Texture2D? CombatStarTex => LoadUi("orb_star") ?? HudIcons.Star;
+
+    public static Texture2D? CombatOrbTex(string? characterId) {
+        if (!string.IsNullOrWhiteSpace(characterId)) {
+            string lo = characterId.Trim().ToLowerInvariant();
+            int dot = lo.LastIndexOf('.');
+            if (dot >= 0) lo = lo[(dot + 1)..];
+            string? key = lo switch {
+                "ironclad" or "the_ironclad" or "warrior" => "orb_ironclad",
+                "silent" or "the_silent" => "orb_silent",
+                "defect" or "the_defect" or "robot" => "orb_defect",
+                "necrobinder" or "the_necrobinder" or "necro" => "orb_necrobinder",
+                "regent" or "the_regent" => "orb_regent",
+                _ => null
+            };
+            if (key != null && LoadUi(key) is { } orb) return orb;
+        }
+        return HudIcons.Energy(characterId);
+    }
+
+    /// <summary>Draws a horizontal 3-slice texture preserving exact 1:1 cap aspect ratios at dst.Size.Y.</summary>
+    public static void DrawHorizontal3Slice(CanvasItem canvas, Texture2D? tex, Rect2 dst, float leftSrcPx, float rightSrcPx, Color modulate) {
+        var safe = HudIcons.Safe(tex);
+        if (safe == null || dst.Size.X < 4f || dst.Size.Y < 4f) return;
+        float tw = safe.GetWidth();
+        float th = safe.GetHeight();
+        if (tw < 4f || th < 4f) return;
+        float scale = dst.Size.Y / th;
+        float leftW = Math.Min(leftSrcPx * scale, dst.Size.X * 0.45f);
+        float rightW = Math.Min(rightSrcPx * scale, dst.Size.X * 0.45f);
+        float midW = Math.Max(0f, dst.Size.X - leftW - rightW);
+        float midSrcW = Math.Max(1f, tw - leftSrcPx - rightSrcPx);
+
+        if (leftW > 0.5f) {
+            canvas.DrawTextureRectRegion(safe,
+                new Rect2(dst.Position.X, dst.Position.Y, leftW, dst.Size.Y),
+                new Rect2(0f, 0f, leftSrcPx, th), modulate);
+        }
+        if (midW > 0.5f) {
+            canvas.DrawTextureRectRegion(safe,
+                new Rect2(dst.Position.X + leftW, dst.Position.Y, midW, dst.Size.Y),
+                new Rect2(leftSrcPx, 0f, midSrcW, th), modulate);
+        }
+        if (rightW > 0.5f) {
+            canvas.DrawTextureRectRegion(safe,
+                new Rect2(dst.Position.X + leftW + midW, dst.Position.Y, rightW, dst.Size.Y),
+                new Rect2(tw - rightSrcPx, 0f, rightSrcPx, th), modulate);
+        }
+    }
 
     // Official STS2 res:// UI textures
     public static Texture2D? OfficialHoverTip => HudIcons.LoadGame("res://images/ui/hover_tip.png");

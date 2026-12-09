@@ -32,18 +32,49 @@ internal sealed partial class CombatDockView {
         int Count, CardModel Sample);
 
     private sealed class PileTracker {
-        private static readonly StyleBox BarStyle = HudSkins.Panel(13, 9, 0.94f);
-        private static readonly StyleBox ToggleNormal = HudSkins.ButtonNormal(6, 2);
-        private static readonly StyleBox ToggleHover = HudSkins.ButtonHover(6, 2);
-        private static readonly StyleBox TogglePressed = HudSkins.ButtonActive(6, 2);
-        private static readonly StyleBox TabActive = HudSkins.ButtonActive(8, 2);
-        private static readonly StyleBox TabInactive = HudSkins.ButtonNormal(8, 2);
-        private static readonly StyleBox TabHover = HudSkins.ButtonHover(8, 2);
+        private static readonly StyleBox BarStyle = new StyleBoxEmpty {
+            ContentMarginLeft = 8, ContentMarginRight = 6, ContentMarginTop = 2, ContentMarginBottom = 2
+        };
+        private static readonly StyleBox ToggleNormal = new StyleBoxFlat {
+            BgColor = new Color(1f, 1f, 1f, 0.06f),
+            CornerRadiusTopLeft = 3, CornerRadiusTopRight = 3, CornerRadiusBottomLeft = 3, CornerRadiusBottomRight = 3,
+            ContentMarginLeft = 3, ContentMarginRight = 3, ContentMarginTop = 1, ContentMarginBottom = 1
+        };
+        private static readonly StyleBox ToggleHover = new StyleBoxFlat {
+            BgColor = new Color(HudStyle.Gold.R, HudStyle.Gold.G, HudStyle.Gold.B, 0.22f),
+            CornerRadiusTopLeft = 3, CornerRadiusTopRight = 3, CornerRadiusBottomLeft = 3, CornerRadiusBottomRight = 3,
+            ContentMarginLeft = 3, ContentMarginRight = 3, ContentMarginTop = 1, ContentMarginBottom = 1
+        };
+        private static readonly StyleBox TogglePressed = new StyleBoxFlat {
+            BgColor = new Color(HudStyle.Gold.R, HudStyle.Gold.G, HudStyle.Gold.B, 0.34f),
+            CornerRadiusTopLeft = 3, CornerRadiusTopRight = 3, CornerRadiusBottomLeft = 3, CornerRadiusBottomRight = 3,
+            ContentMarginLeft = 3, ContentMarginRight = 3, ContentMarginTop = 1, ContentMarginBottom = 1
+        };
+        private static readonly StyleBox DeckNormal = new StyleBoxFlat {
+            BgColor = new Color(HudStyle.StsRim.R, HudStyle.StsRim.G, HudStyle.StsRim.B, 0.28f),
+            CornerRadiusTopLeft = 3, CornerRadiusTopRight = 3, CornerRadiusBottomLeft = 3, CornerRadiusBottomRight = 3,
+            ContentMarginLeft = 5, ContentMarginRight = 6, ContentMarginTop = 1, ContentMarginBottom = 1
+        };
+        private static readonly StyleBox TabActive = new StyleBoxFlat {
+            BgColor = new Color(HudStyle.Gold.R, HudStyle.Gold.G, HudStyle.Gold.B, 0.16f),
+            BorderColor = HudStyle.Gold,
+            BorderWidthBottom = 2,
+            CornerRadiusTopLeft = 2, CornerRadiusTopRight = 2,
+            ContentMarginLeft = 5, ContentMarginRight = 5, ContentMarginTop = 1, ContentMarginBottom = 1
+        };
+        private static readonly StyleBox TabInactive = new StyleBoxEmpty {
+            ContentMarginLeft = 5, ContentMarginRight = 5, ContentMarginTop = 1, ContentMarginBottom = 1
+        };
+        private static readonly StyleBox TabHover = new StyleBoxFlat {
+            BgColor = new Color(1f, 1f, 1f, 0.10f),
+            CornerRadiusTopLeft = 2, CornerRadiusTopRight = 2,
+            ContentMarginLeft = 5, ContentMarginRight = 5, ContentMarginTop = 1, ContentMarginBottom = 1
+        };
 
         public readonly PanelContainer HeaderBar = new() { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, MouseFilter = Control.MouseFilterEnum.Stop };
         public readonly HBoxContainer HeaderRow = new() { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, MouseFilter = Control.MouseFilterEnum.Ignore };
         public readonly Button ToggleBtn = new() {
-            CustomMinimumSize = new Vector2(24, 22),
+            CustomMinimumSize = new Vector2(19, 19),
             SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
             FocusMode = Control.FocusModeEnum.None,
             MouseDefaultCursorShape = Control.CursorShape.PointingHand
@@ -101,7 +132,21 @@ internal sealed partial class CombatDockView {
             onLayoutChanged = onLayout;
 
             HeaderBar.AddThemeStyleboxOverride("panel", BarStyle);
-            HeaderRow.AddThemeConstantOverride("separation", 4);
+            HeaderBar.Draw += () => {
+                var s = HeaderBar.Size;
+                if (s.X < 10 || s.Y < 8) return;
+                var r = new Rect2(Vector2.Zero, s);
+                HeaderBar.DrawRect(r, new Color("#14222ce8"));
+                HeaderBar.DrawLine(new Vector2(0f, 0.5f), new Vector2(s.X, 0.5f),
+                    new Color(HudStyle.StsRim.R, HudStyle.StsRim.G, HudStyle.StsRim.B, 0.34f), 1f);
+                HeaderBar.DrawLine(new Vector2(0f, s.Y - 0.5f), new Vector2(s.X, s.Y - 0.5f),
+                    new Color(HudStyle.StsRim.R, HudStyle.StsRim.G, HudStyle.StsRim.B, 0.18f), 1f);
+                Color accent = primaryPileType == PileType.Discard
+                    ? (showingSecondary ? HudStyle.Curse : HudStyle.Skill)
+                    : HudStyle.Gold;
+                HeaderBar.DrawRect(new Rect2(1f, 3f, 3f, Math.Max(4f, s.Y - 6f)), accent);
+            };
+            HeaderRow.AddThemeConstantOverride("separation", 5);
             HeaderBar.AddChild(HeaderRow);
 
             ToggleBtn.AddThemeStyleboxOverride("normal", ToggleNormal);
@@ -143,18 +188,18 @@ internal sealed partial class CombatDockView {
             if (onDeckClick != null) {
                 DeckBtn = new Button {
                     Visible = true,
-                    CustomMinimumSize = new Vector2(54, 24),
+                    CustomMinimumSize = new Vector2(44, 19),
                     SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
                     FocusMode = Control.FocusModeEnum.None,
                     MouseDefaultCursorShape = Control.CursorShape.PointingHand
                 };
-                DeckBtn.AddThemeStyleboxOverride("normal", ToggleNormal);
+                DeckBtn.AddThemeStyleboxOverride("normal", DeckNormal);
                 DeckBtn.AddThemeStyleboxOverride("hover", ToggleHover);
                 DeckBtn.AddThemeStyleboxOverride("pressed", TogglePressed);
                 DeckBtn.AddThemeColorOverride("font_color", HudStyle.Ink);
                 DeckBtn.AddThemeColorOverride("font_hover_color", HudStyle.Gold);
                 DeckBtn.AddThemeColorOverride("font_pressed_color", HudStyle.Gold);
-                HudIcons.SetButtonIcon(DeckBtn, HudIcons.DeckIcon, 14);
+                HudIcons.SetButtonIcon(DeckBtn, HudIcons.DeckIcon, 12);
                 DeckBtn.Pressed += onDeckClick;
                 HeaderRow.AddChild(DeckBtn);
             }
@@ -234,9 +279,9 @@ internal sealed partial class CombatDockView {
 
         public void SetFontSize(int size) {
             fontSize = size;
-            ToggleBtn.AddThemeFontSizeOverride("font_size", Math.Max(11, size - 1));
-            int tabFont = appliedTabbedMode ? Math.Max(11, size - 1) : size;
-            TitleBtn.AddThemeFontSizeOverride("font_size", tabFont);
+            ToggleBtn.AddThemeFontSizeOverride("font_size", Math.Max(10, size - 2));
+            int titleFont = Math.Max(11, size - 1);
+            TitleBtn.AddThemeFontSizeOverride("font_size", titleFont);
             SecondaryTabBtn.AddThemeFontSizeOverride("font_size", Math.Max(11, size - 1));
             Breakdown.AddThemeFontSizeOverride("font_size", Math.Max(10, size - 2));
             DeckBtn?.AddThemeFontSizeOverride("font_size", Math.Max(10, size - 2));
@@ -274,7 +319,7 @@ internal sealed partial class CombatDockView {
             TitleBtn.SizeFlagsHorizontal = tabbed ? Control.SizeFlags.ShrinkBegin : Control.SizeFlags.ExpandFill;
             SecondaryTabBtn.Visible = tabbed;
             Breakdown.SizeFlagsHorizontal = tabbed ? Control.SizeFlags.ExpandFill : Control.SizeFlags.ShrinkEnd;
-            TitleBtn.AddThemeFontSizeOverride("font_size", tabbed ? Math.Max(11, fontSize - 1) : fontSize);
+            TitleBtn.AddThemeFontSizeOverride("font_size", Math.Max(11, fontSize - 1));
 
             if (tabbed) {
                 bool primaryActive = !showingSecondary;
@@ -289,6 +334,7 @@ internal sealed partial class CombatDockView {
             } else {
                 TitleBtn.AddThemeColorOverride("font_color", HudStyle.Ink);
             }
+            HeaderBar.QueueRedraw();
         }
 
         private void RenderActivePile() {
@@ -392,7 +438,7 @@ internal sealed partial class CombatDockView {
         }
 
         public void LayoutScroll(float width, float maxScrollHeight) {
-            HeaderBar.CustomMinimumSize = new Vector2(width, 0);
+            HeaderBar.CustomMinimumSize = new Vector2(width, 26f);
             Scroll.Visible = !Collapsed;
             if (Collapsed) {
                 Scroll.CustomMinimumSize = Vector2.Zero;

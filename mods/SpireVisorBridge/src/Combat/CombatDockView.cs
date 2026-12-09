@@ -158,19 +158,15 @@ internal sealed partial class CombatDockView : IDisposable {
     public readonly Button Guide = new();
     public readonly Button DetailsBtn = new();
 
-    // Bottom-left cluster: Draw pile 1-row tracker + transparent slot for relocated native Energy/Star/Fool UI
+    // Bottom-left cluster: Draw pile 2-col tracker (borderless header) + compact custom Energy/Resource bar (50px)
     private readonly VBoxContainer bottomCluster = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
     private readonly PileTracker drawTracker;
+    private readonly CompactEnergyBar energyBar;
 
-    // Right cluster: Discard pile 1-row tracker anchored cleanly above End Turn / Exhaust controls
+    // Right cluster: Discard/Exhaust tabbed tracker (borderless header) + compact custom End Turn / Ping bar (50px)
     private readonly VBoxContainer discardCluster = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
     private readonly PileTracker discardTracker;
-
-    // Transparent bottom spacer reserving clean room for the relocated native Energy/Star/Fool UI
-    private readonly Control energySlot = new() {
-        CustomMinimumSize = new Vector2(0, 76),
-        MouseFilter = Control.MouseFilterEnum.Ignore
-    };
+    private readonly CompactEndTurnBar endTurnBar = new();
 
     // Right-side details drawer
     private readonly PanelContainer drawer = new();
@@ -183,7 +179,8 @@ internal sealed partial class CombatDockView : IDisposable {
     private int fontSize;
     private string? drawerPage;
     private Rect2 dockBounds;
-    private float endTurnSlotHeight = 76f;
+    private bool lastRecommendEndTurn;
+    private bool lastShowGuard;
 
     public HudMarks Marks { get; }
     public CardHoverPreview HoverPreview { get; }
@@ -191,30 +188,12 @@ internal sealed partial class CombatDockView : IDisposable {
     public DeckInspectorModal DeckInspector { get; }
     public CombatPartyBar PartyBar { get; }
     public EnemyIntelPanel EnemyIntel { get; }
-    /// <summary>Screen rect reserved for the relocated native Energy / Star / Fool UI.</summary>
+    /// <summary>Screen rect occupied by the bottom-left compact Energy / Resource bar.</summary>
     public Rect2 EnergySlotRect { get; private set; }
-    /// <summary>Screen rect reserved for the relocated bottom-right native End Turn button.</summary>
-    public Rect2 EndTurnSlotRect { get; private set; }
     /// <summary>Clear horizontal corridor between left Draw Pile dock and right Discard / End Turn dock for the flat hand row.</summary>
     public Rect2 HandSlotRect { get; private set; }
-
-    /// <summary>Grow or shrink the reserved slot to the measured resource group so nothing above overlaps it.</summary>
-    public void ReserveEnergyHeight(float measured) {
-        float height = Math.Max(76f, MathF.Ceiling(measured) + 10f);
-        if (Math.Abs(energySlot.CustomMinimumSize.Y - height) < 1f) return;
-        energySlot.CustomMinimumSize = new Vector2(0, height);
-        Place();
-    }
-    /// <summary>Match the bottom-right End Turn slot to the measured relocated button height without bouncing on enemy turns.</summary>
-    public void ReserveEndTurnHeight(float measured) {
-        if (measured < 20f) return;
-        float height = Math.Clamp(MathF.Ceiling(measured) + 6f, 60f, 130f);
-        if (Math.Abs(endTurnSlotHeight - height) < 1f) return;
-        endTurnSlotHeight = height;
-        Place();
-    }
-    public float EnergyAnchorScale => 0.70f;
-    public float EndTurnAnchorScale => 0.88f;
+    /// <summary>Custom End Turn banner control used as anchor for END_TURN recommendation and GUARD safety marks.</summary>
+    public Control EndTurnMarkTarget => endTurnBar.EndTurnControl;
     private int? hoveredStepIndex;
     public string? HoveredCardKey { get; private set; }
     public string? HoveredTargetId { get; private set; }
@@ -404,24 +383,26 @@ internal sealed partial class CombatDockView : IDisposable {
         actionRow.AddChild(DetailsBtn);
         adviceCol.AddChild(actionRow);
 
-        // Bottom-left Cluster: Draw Pile Tracker (bottom-anchored header) + transparent slot for relocated Energy/Star/Fool UI
-        bottomCluster.AddThemeConstantOverride("separation", 6);
+        // Bottom-left Cluster: Draw Pile Tracker (borderless header) + compact custom Energy/Resource bar
+        bottomCluster.AddThemeConstantOverride("separation", 5);
         Root.AddChild(bottomCluster);
         drawTracker = new PileTracker(HoverPreview, PileType.Draw, CardHoverPreview.Placement.Right, savedDrawCollapsed, collapsed => {
             savedDrawCollapsed = collapsed;
             Place();
         }, Place, onDeckClick: () => DeckInspector.ToggleSelf());
         drawTracker.AttachTo(bottomCluster);
-        bottomCluster.AddChild(energySlot);
+        energyBar = new CompactEnergyBar(InfoTooltip, () => dockBounds.End.X);
+        bottomCluster.AddChild(energyBar.Root);
 
-        // Right Cluster: Discard / Exhaust tabbed tracker (bottom-anchored tab bar) directly above relocated End Turn button
-        discardCluster.AddThemeConstantOverride("separation", 6);
+        // Right Cluster: Discard / Exhaust tabbed tracker (borderless header) + compact custom End Turn / Ping bar
+        discardCluster.AddThemeConstantOverride("separation", 5);
         Root.AddChild(discardCluster);
         discardTracker = new PileTracker(HoverPreview, PileType.Discard, CardHoverPreview.Placement.Left, savedDiscardCollapsed, collapsed => {
             savedDiscardCollapsed = collapsed;
             Place();
         }, Place, secondaryType: PileType.Exhaust);
         discardTracker.AttachTo(discardCluster);
+        discardCluster.AddChild(endTurnBar.Root);
 
         // Right-side details drawer
         Root.AddChild(drawer);
@@ -480,6 +461,8 @@ internal sealed partial class CombatDockView : IDisposable {
         drawerHeading.AddThemeFontSizeOverride("font_size", desired + 3);
         drawTracker.SetFontSize(desired);
         discardTracker.SetFontSize(desired);
+        energyBar.SetFontSize(desired);
+        endTurnBar.SetFontSize(desired);
         foreach (var step in stepPool) step.Text.AddThemeFontSizeOverride("font_size", sub);
         HoverPreview.SetFontSize(desired);
         InfoTooltip.SetFontSize(desired);
@@ -775,6 +758,18 @@ internal sealed partial class CombatDockView : IDisposable {
     public void SyncDiscardPile(CardPile discardPile, CardPile? exhaustPile, bool ko, string? characterId = null) =>
         discardTracker.Sync(discardPile, exhaustPile, ko, characterId);
 
+    public void SyncBottomBars(Player? localPlayer, bool ko, bool recommendEndTurn, bool showGuard) {
+        lastRecommendEndTurn = recommendEndTurn;
+        lastShowGuard = showGuard;
+        energyBar.Sync(localPlayer, ko);
+        endTurnBar.Sync(localPlayer, ko, recommendEndTurn, showGuard);
+    }
+
+    public void RefreshBottomBars(Player? localPlayer, bool ko) {
+        energyBar.Sync(localPlayer, ko);
+        endTurnBar.Sync(localPlayer, ko, lastRecommendEndTurn, lastShowGuard);
+    }
+
     public void SyncShortcutTooltip(bool ko, bool waiting, bool hasExplanation, bool hasAlt, string model) {
         string mods = OperatingSystem.IsMacOS() ? "⌥⇧ " : "Alt+Shift ";
         string primary = waiting
@@ -824,15 +819,16 @@ internal sealed partial class CombatDockView : IDisposable {
         float topHeight = topCluster.GetCombinedMinimumSize().Y;
         topCluster.Size = new Vector2(width, topHeight);
 
-        // Soft edge scrim stops cleanly above the relocated native Energy Orb (and shrinks when draw pile is collapsed)
+        // Soft edge scrim stops cleanly above the compact Energy bar (and shrinks when draw pile is collapsed)
         scrim.Position = new Vector2(0, topY - 4f);
-        float fullScrimH = Math.Max(100f, size.Y - topY - bottomMargin - energySlot.CustomMinimumSize.Y - 4f);
+        float fullScrimH = Math.Max(100f, size.Y - topY - bottomMargin - CompactEnergyBar.BarHeight - 2f);
         float scrimH = drawTracker.Collapsed ? Math.Min(fullScrimH, Math.Max(100f, topHeight + 18f)) : fullScrimH;
         scrim.Size = new Vector2(width + leftMargin + 36f, scrimH);
 
-        // 2. Place bottom-left cluster (Draw Pile 2-col tracker with fixed bottom header + slot for native Energy Orb)
-        float availableMid = Math.Max(80f, (size.Y - bottomMargin) - (topY + topHeight) - 16f);
-        float headerAndSlot = drawTracker.HeaderBar.GetCombinedMinimumSize().Y + energySlot.CustomMinimumSize.Y + 18f;
+        // 2. Place bottom-left cluster (Draw Pile 2-col tracker with borderless header + compact Energy bar)
+        energyBar.Root.CustomMinimumSize = new Vector2(width, CompactEnergyBar.BarHeight);
+        float availableMid = Math.Max(80f, (size.Y - bottomMargin) - (topY + topHeight) - 14f);
+        float headerAndSlot = drawTracker.HeaderBar.GetCombinedMinimumSize().Y + CompactEnergyBar.BarHeight + 12f;
         float maxDrawScroll = Math.Max(56f, availableMid - headerAndSlot);
         drawTracker.LayoutScroll(width, maxDrawScroll);
 
@@ -841,8 +837,7 @@ internal sealed partial class CombatDockView : IDisposable {
         bottomCluster.Size = new Vector2(width, bottomHeight);
         bottomCluster.Position = new Vector2(leftMargin, Math.Max(topY + topHeight + 10f, size.Y - bottomMargin - bottomHeight));
 
-        float slotHeight = energySlot.CustomMinimumSize.Y;
-        EnergySlotRect = new Rect2(leftMargin, size.Y - bottomMargin - slotHeight, width, slotHeight);
+        EnergySlotRect = new Rect2(leftMargin, size.Y - bottomMargin - CompactEnergyBar.BarHeight, width, CompactEnergyBar.BarHeight);
         dockBounds = new Rect2(leftMargin, topY, width, size.Y - topY - bottomMargin);
 
         // 3. Top-center compact multiplayer strip (+ on-demand detail popover)
@@ -856,15 +851,15 @@ internal sealed partial class CombatDockView : IDisposable {
         DeckInspector.Place();
 
         // 4. Right column:
-        //    - Bottom-right corner: relocated native End Turn button (+ multiplayer Ping button beside it)
-        //    - Immediately above: Discard / Exhaust tabbed tracker with fixed-Y bottom tab bar
+        //    - Bottom-right corner: compact End Turn (+ Co-op Ping) bar inside discardCluster
+        //    - Immediately above: Discard / Exhaust tabbed tracker with borderless bottom tab bar
         //    - Top-right: Hover-only Enemy Intent & Buff/Debuff Intel card
-        EndTurnSlotRect = new Rect2(rightX, size.Y - bottomMargin - endTurnSlotHeight, rightWidth, endTurnSlotHeight);
+        endTurnBar.Root.CustomMinimumSize = new Vector2(rightWidth, CompactEndTurnBar.BarHeight);
         float rightTopY = topY;
-        float rightBottomY = EndTurnSlotRect.Position.Y - 8f;
-        float rightAvailable = Math.Max(64f, rightBottomY - rightTopY);
-        float discardHeaderH = discardTracker.HeaderBar.GetCombinedMinimumSize().Y + 8f;
-        float maxDiscardScroll = Math.Max(0f, rightAvailable - discardHeaderH);
+        float rightBottomY = size.Y - bottomMargin;
+        float rightAvailable = Math.Max(90f, rightBottomY - rightTopY);
+        float discardFooterH = discardTracker.HeaderBar.GetCombinedMinimumSize().Y + CompactEndTurnBar.BarHeight + 12f;
+        float maxDiscardScroll = Math.Max(0f, rightAvailable - discardFooterH);
         discardTracker.LayoutScroll(rightWidth, maxDiscardScroll);
 
         discardCluster.Size = new Vector2(rightWidth, 0);
@@ -880,7 +875,7 @@ internal sealed partial class CombatDockView : IDisposable {
         if (rightScrim.Visible) {
             float rightScrimW = rightWidth + rightMargin + 34f;
             float rightScrimTop = Math.Max(topY - 4f, discardY - 8f);
-            float rightScrimBottom = Math.Min(rightBottomY + 6f, discardY + discardHeight + 6f);
+            float rightScrimBottom = Math.Min(rightBottomY - CompactEndTurnBar.BarHeight, discardY + discardHeight - CompactEndTurnBar.BarHeight);
             rightScrim.Position = new Vector2(size.X - rightScrimW, rightScrimTop);
             rightScrim.Size = new Vector2(rightScrimW, Math.Max(32f, rightScrimBottom - rightScrimTop));
         }

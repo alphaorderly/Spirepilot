@@ -25,8 +25,10 @@ internal sealed partial class RunHud {
         var attacks = Rows(frame, "enemies").Where(e => e.ContainsKey("damage")).ToArray();
         long incoming = attacks.Sum(e => Math.Max(0, Convert.ToInt64(e["damage"])) * Math.Max(1, Convert.ToInt64(e.GetValueOrDefault("hits"))));
 
+        Player? localPlayer = null;
         var others = Array.Empty<Player>();
         if (RunReader.Current(out var state, out var me) && me.PlayerCombatState is { } pcs) {
+            localPlayer = me;
             string charId = me.Character.Id.Entry;
             dock.SyncRelics(me.Relics);
             dock.SyncDrawPile(pcs.DrawPile, ko, charId);
@@ -157,6 +159,10 @@ internal sealed partial class RunHud {
             liveHandCards.Add((node, Str(opt, "key"), Str(opt, "name")));
         }
 
+        // Re-anchor END_TURN option onto our compact custom End Turn banner so END_TURN & GUARD marks align cleanly.
+        if (options.FirstOrDefault(o => Str(o, "key") == "END_TURN") is { } customEndOpt)
+            HudBindings.Anchor(customEndOpt, dock.EndTurnMarkTarget);
+
         var marks = new List<HudMarks.Mark>();
         var obstacles = new List<Control>();
         var detailRows = new List<string>();
@@ -186,7 +192,8 @@ internal sealed partial class RunHud {
         }
 
         // End-turn safety guard halo whenever Layer 1 detects avoidable damage / unused 0-cost
-        if (!string.IsNullOrWhiteSpace(safetyWarning) && tactics?.LethalFound != true &&
+        bool showEndTurnGuard = !string.IsNullOrWhiteSpace(safetyWarning) && tactics?.LethalFound != true;
+        if (showEndTurnGuard &&
             options.FirstOrDefault(o => Str(o, "key") == "END_TURN") is { } endOpt &&
             HudBindings.Bound(endOpt) is { } endNode) {
             marks.Add(new(endNode, "", false, Note: "GUARD"));
@@ -232,12 +239,11 @@ internal sealed partial class RunHud {
             opened = null;
         }
         dock.ShowDetails(opened, L("전투 브리핑과 근거", "Combat briefing & details"), body, ko, evidence);
+        dock.SyncBottomBars(localPlayer, ko, activeChoice == "END_TURN", showEndTurnGuard);
         SyncCombatHandHover(dock);
         dock.Place();
         dock.PartyBar.RefreshHighlight();
-        hider.Sync(true, others.Length > 0, dock.EnergySlotRect, dock.EndTurnSlotRect, dock.HandSlotRect, dock.EnergyAnchorScale, dock.EndTurnAnchorScale);
-        dock.ReserveEnergyHeight(hider.ResourceGroupSize.Y);
-        dock.ReserveEndTurnHeight(hider.EndTurnGroupSize.Y);
+        hider.Sync(true, others.Length > 0, dock.EnergySlotRect, dock.HandSlotRect);
         dock.Marks.Set("combat", marks, obstacles, font + 1, emptyNodes, null, null, false);
         dock.Marks.SetAllyHighlight(dock.PartyBar.HoveredCreatureControl, dock.PartyBar.HoveredAllyName);
         dock.Marks.Layout(dock.PanelRect, dock.DrawerRect, dock.DrawerOpen);

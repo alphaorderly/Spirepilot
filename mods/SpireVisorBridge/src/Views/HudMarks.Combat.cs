@@ -130,12 +130,26 @@ internal sealed partial class HudMarks {
         layer.DrawColoredPolygon(new[] { tip, leftWing, rightWing }, tipColor);
     }
 
+    private void DrawHexHalo(Rect2 rect, Color color, float width) {
+        var r = rect.Grow(3f);
+        float tip = Math.Clamp(r.Size.Y * 0.44f, 12f, 24f);
+        float midY = r.GetCenter().Y;
+        var pts = new[] {
+            new Vector2(r.Position.X + tip, r.Position.Y),
+            new Vector2(r.End.X - tip, r.Position.Y),
+            new Vector2(r.End.X, midY),
+            new Vector2(r.End.X - tip, r.End.Y),
+            new Vector2(r.Position.X + tip, r.End.Y),
+            new Vector2(r.Position.X, midY),
+            new Vector2(r.Position.X + tip, r.Position.Y)
+        };
+        layer.DrawPolyline(pts, new Color(0f, 0f, 0f, 0.55f), width + 2.2f, true);
+        layer.DrawPolyline(pts, color, width, true);
+    }
+
     private void PaintCombat() {
         if (guardEndTurn is Rect2 g) {
-            var amber = new Color("#e8a545cc");
-            var halo = g.Grow(4f);
-            layer.DrawRect(halo, new Color(0f, 0f, 0f, 0.52f), false, 4f);
-            layer.DrawRect(halo, amber, false, 2f);
+            DrawHexHalo(g, new Color("#e8a545cc"), 2f);
         }
 
         if (allyHighlight is Rect2 ah) {
@@ -236,7 +250,9 @@ internal sealed partial class HudMarks {
             bool endTurn = kind == "END_TURN";
             bool potion = kind == "POTION" || card.Position.Y < 96f;
             float cx = card.GetCenter().X;
-            if (endTurn || potion) {
+            if (endTurn) {
+                DrawHexHalo(card, active ? HudStyle.Gold.Lightened(.18f) : HudStyle.Gold.Darkened(.15f), active ? 2.2f : 1.5f);
+            } else if (potion) {
                 var halo = card.Grow(5f);
                 layer.DrawRect(halo, new Color(0f, 0f, 0f, 0.65f), false, 4.5f);
                 layer.DrawRect(halo, active ? HudStyle.Gold.Lightened(.12f) : HudStyle.Gold.Darkened(.15f), false, active ? 2.2f : 1.6f);
