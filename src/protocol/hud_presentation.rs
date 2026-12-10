@@ -1,5 +1,5 @@
 use super::format::{
-    choice_rate_label, choice_sample, format_encounter_risk, format_pct, is_skip,
+    choice_rate_label, choice_sample, format_encounter_risk, format_pct, is_leave, is_skip,
     observed_win_label, option_key, option_name, win_delta,
 };
 use crate::coach::{
@@ -512,6 +512,8 @@ pub(crate) fn presentation(state: &Value, advice: &Advice, en: bool) -> Value {
         } else {
             format!("{}장 추천", advice.choices.len())
         }
+    } else if selected_option.is_some_and(is_leave) {
+        tr(en, "나가기", "Leave").to_owned()
     } else if selected_option.is_some_and(is_skip) {
         tr(en, "넘기기", "Skip").to_owned()
     } else if selected.is_some() {
@@ -560,6 +562,8 @@ pub(crate) fn presentation(state: &Value, advice: &Advice, en: bool) -> Value {
     } else if let Some(opt) = selected_option {
         if screen == "map" {
             map_entry_label_in_context(opt, options, en)
+        } else if is_leave(opt) {
+            tr(en, "상점 나가기", "Leave shop").to_owned()
         } else {
             option_name(opt).to_owned()
         }
@@ -893,5 +897,31 @@ mod tests {
         assert_eq!(opts[1]["reason"], "Safe rest and shop.");
         assert_eq!(opts[1]["badge"], "엘0 · 휴1 · 상1 · 날개");
         assert!(opts[1]["routeSummary"].as_str().unwrap().contains("날개 장화 사용"));
+    }
+
+    #[test]
+    fn shop_leave_presentation_uses_leave_tab_and_localized_title() {
+        let state = json!({"screen":"shop","options":[
+            {"key":"shop:0:SHRUG_IT_OFF","id":"SHRUG_IT_OFF","kind":"card","name":"Shrug It Off","cost":75,"enabled":true},
+            {"key":"LEAVE","id":"LEAVE","kind":"leave","name":"Leave shop","enabled":true}
+        ]});
+        let advice = Advice {
+            choice: Some("LEAVE".into()),
+            detail: "골드를 아끼세요.".into(),
+            insights: vec![OptionInsight {
+                key: "LEAVE".into(),
+                id: "LEAVE".into(),
+                name: "Leave shop".into(),
+                rl_prob: Some(82.0),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let ko = presentation(&state, &advice, false);
+        assert_eq!(ko["tab"], "나가기");
+        assert_eq!(ko["title"], "상점 나가기");
+        let en = presentation(&state, &advice, true);
+        assert_eq!(en["tab"], "Leave");
+        assert_eq!(en["title"], "Leave shop");
     }
 }

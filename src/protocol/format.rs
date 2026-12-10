@@ -26,6 +26,15 @@ pub fn is_skip(option: &Value) -> bool {
             .is_some_and(|id| id.eq_ignore_ascii_case("skip"))
 }
 
+pub fn is_leave(option: &Value) -> bool {
+    option["kind"]
+        .as_str()
+        .is_some_and(|k| k.eq_ignore_ascii_case("leave"))
+        || option["id"]
+            .as_str()
+            .is_some_and(|id| id.eq_ignore_ascii_case("leave"))
+}
+
 pub fn format_pct(v: f64) -> String {
     if v > 0.0 && v < 0.05 {
         return "<0.1%".into();

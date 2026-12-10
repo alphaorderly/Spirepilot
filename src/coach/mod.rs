@@ -1227,6 +1227,47 @@ impl Coach {
         decision::legal_option_count(frame) >= 2
     }
 
+    /// Synthesize zero-latency local `Leave shop` advice when no shop items remain affordable.
+    fn local_shop_leave_advice(frame: &Value, en: bool) -> Option<Advice> {
+        if s(frame, "screen") != "shop" {
+            return None;
+        }
+        let legal: Vec<&Value> = items(frame, "options")
+            .iter()
+            .filter(|v| !decision::key(v).is_empty() && decision::legal(v, &frame["run"], "shop"))
+            .collect();
+        if legal.len() != 1 {
+            return None;
+        }
+        let only = legal[0];
+        if !matches!(s(only, "kind"), "leave" | "pass")
+            && !s(only, "id").eq_ignore_ascii_case("LEAVE")
+        {
+            return None;
+        }
+        let leave_key = decision::key(only).to_owned();
+        let detail = tr(
+            en,
+            "구매 가능한 상품이 없습니다. 상점을 나가세요.",
+            "No affordable items remain. Leave the shop.",
+        )
+        .to_owned();
+        Some(Advice {
+            title: decision::screen_name("shop", en).to_owned(),
+            detail: detail.clone(),
+            source: tr(en, "로컬 규칙", "Local").to_owned(),
+            choice: Some(leave_key.clone()),
+            insights: vec![OptionInsight {
+                key: leave_key,
+                id: decision::model(only).to_owned(),
+                name: tr(en, "상점 나가기", "Leave shop").to_owned(),
+                summary: detail,
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+    }
+
     fn refresh(&mut self) {
         self.models.clear();
         self.spirenet_in_flight = None;
@@ -1303,7 +1344,7 @@ impl Coach {
             || (turn["ready"] == true && turn["playerTurn"] == true);
 
         let tracked_shop = match self.shop_tracking.take() {
-            Some(mut tracking) => match tracking.observe(&current) {
+            Some(mut tracking) => match tracking.observe(&current, en) {
                 Some(Some(updated)) => {
                     self.shop_tracking = Some(tracking);
                     Some(updated)
@@ -1435,7 +1476,9 @@ impl Coach {
         // 3. Opt-in automatic AI fallback for co-op multiplayer non-combat screens.
         if !reused_tracked_plan && coop_auto_ai {
             if let Some(frame) = self.current.clone() {
-                if Self::should_auto_ai_frame(&frame) {
+                if let Some(leave_only) = Self::local_shop_leave_advice(&frame, en) {
+                    self.apply_fallback_advice(leave_only);
+                } else if Self::should_auto_ai_frame(&frame) {
                     if let Some(cached) = self.cached_fallback(&frame) {
                         self.apply_fallback_advice(cached);
                     } else if self.auto_ai_debounce.is_zero() {

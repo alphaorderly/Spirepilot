@@ -133,6 +133,12 @@ internal static class SpireNetObsHost {
                 && (r.MapPeek || (askedOpen && askedKind != DecisionKind.Map && InputLog.Events.Count == 0));
 
             string currentScreen = frame.GetValueOrDefault("screen") as string ?? "";
+            // Do not advance a Shop decision while the merchant rug is closed (`screen == "idle"`):
+            // Rust ignores idle packets, which would otherwise burn `advanceAsk` and force a stale
+            // `peek = true` inference once the player opens the inventory.
+            if (d.Kind == DecisionKind.Shop && currentScreen == "idle") {
+                return;
+            }
             string langSetting = publisher.Hud.Settings?.Language
                 ?? (frame.GetValueOrDefault("language") as string ?? "ko");
             Labels.Detect(langSetting);

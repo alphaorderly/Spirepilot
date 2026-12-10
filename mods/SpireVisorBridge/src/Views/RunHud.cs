@@ -495,6 +495,8 @@ internal sealed partial class RunHud {
             var condition = ins?.Condition;
             bool skip = (screen is "reward" or "selection" or "upgrade" or "potion_swap")
                 && (Str(option,"kind") == "skip" || Str(option,"id").Equals("SKIP",StringComparison.OrdinalIgnoreCase));
+            bool leave = screen == "shop"
+                && (Str(option,"kind") == "leave" || Str(option,"id").Equals("LEAVE",StringComparison.OrdinalIgnoreCase));
             bool inBundle = screen == "shop" && data?.Purchases.Any(p => !p.Alternative && p.Keys.Contains(key)) == true;
             // On large deck grids or in-place hand selection, only badge the picked card so cards stay uncluttered.
             bool deckGrid = (screen is "upgrade" or "selection" && options.Length > 6)
@@ -506,6 +508,7 @@ internal sealed partial class RunHud {
                 if (!string.IsNullOrEmpty(condition) && caption.EndsWith(condition,StringComparison.Ordinal))
                     caption = caption[..^condition.Length].TrimEnd();
                 if (skip && caption.Length == 0) caption = L("넘기기","Skip");
+                if (leave) caption = caption.Length > 0 ? L("나가기", "Leave") + " · " + caption : L("상점 나가기", "Leave shop");
                 if (inBundle && !picked) caption = L("세트", "Bundle") + (caption.Length > 0 ? " · " + caption : "");
                 if (pickIdx >= 0) {
                     string orderTag = $"#{pickIdx + 1}";
@@ -517,8 +520,8 @@ internal sealed partial class RunHud {
                     .Distinct()
                     .ToArray();
                 string? hoverBody = hoverLines.Length > 0 ? string.Join("\n", hoverLines) : null;
-                marks.Add(new(node, caption, picked || inBundle, Note: condition, Skip: skip,
-                    Row: screen == "shop" ? null : (caption.Length > 0 ? (name + "  " + caption + (string.IsNullOrEmpty(condition) ? "" : "\n" + condition)) : null),
+                marks.Add(new(node, caption, picked || inBundle, Note: condition, Skip: skip || leave,
+                    Row: (screen == "shop" && !(leave && picked)) ? null : (caption.Length > 0 ? (name + "  " + caption + (string.IsNullOrEmpty(condition) ? "" : "\n" + condition)) : null),
                     Tier: ins?.Tier, HoverTitle: name, HoverBody: hoverBody, OptionKey: key));
             }
             if (opened != Guide) continue;

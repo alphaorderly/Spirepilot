@@ -1175,3 +1175,167 @@ fn spirenet_result_survives_rev_bump_scales_hp_pred_and_avoids_double_target() {
     coach.update(&frame);
     assert!(coach.advice.as_ref().and_then(|a| a.rl.as_ref()).is_some());
 }
+
+#[test]
+fn shop_fallback_accepts_leave_echoed_in_bundle_and_alternative_bundle() {
+    let shop_frame = decision::semantic(&json!({
+        "protocol": 1,
+        "session": "coop-shop",
+        "screen": "shop",
+        "run": {"character": "IRONCLAD", "players": 2, "hp": 70, "maxHp": 80, "gold": 120, "potionCapacity": 3, "potions": []},
+        "options": [
+            {"key": "shop:0:SHRUG_IT_OFF", "id": "SHRUG_IT_OFF", "modelId": "SHRUG_IT_OFF", "kind": "card", "name": "Shrug It Off", "cost": 75, "enabled": true},
+            {"key": "LEAVE", "id": "LEAVE", "kind": "leave", "name": "Leave shop", "enabled": true}
+        ]
+    }));
+    let profile = Settings::default().active_ai_profile().unwrap().clone();
+
+    // Case 1: Model picks LEAVE and echoes ["LEAVE"] inside `bundle`.
+    let base1 = spawn_mock(move |_, _, _, _| {
+        let reply = json!({
+            "pick": "LEAVE",
+            "reason": "Save gold for the next shop.",
+            "target": "",
+            "ratings": [
+                {"ref": "shop:0:SHRUG_IT_OFF", "reason": "Deck already has enough block."},
+                {"ref": "LEAVE", "reason": "Preserving gold is stronger."}
+            ],
+            "bundle": ["LEAVE"],
+            "alternativeBundle": ["shop:0:SHRUG_IT_OFF"]
+        });
+        (200, "", anthropic_response(&reply))
+    });
+    let mut http1 = remote::client().unwrap();
+    http1.mock_provider = Some((base1, Duration::from_secs(2)));
+    let advice1 =
+        remote::advise_fallback(&http1, &profile, "sk-test", &shop_frame, &Value::Null, true, &|| true)
+            .expect("LEAVE echoed in bundle must normalize cleanly");
+    assert_eq!(advice1.choice.as_deref(), Some("LEAVE"));
+    assert_eq!(advice1.purchases.len(), 1);
+    assert!(advice1.purchases[0].alternative);
+    assert_eq!(advice1.purchases[0].keys, vec!["shop:0:SHRUG_IT_OFF"]);
+
+    // Case 2: Model picks a card and names ["LEAVE"] as `alternativeBundle`.
+    let base2 = spawn_mock(move |_, _, _, _| {
+        let reply = json!({
+            "pick": "shop:0:SHRUG_IT_OFF",
+            "reason": "Solid block and draw upgrade.",
+            "target": "",
+            "ratings": [
+                {"ref": "shop:0:SHRUG_IT_OFF", "reason": "Adds reliable block."},
+                {"ref": "LEAVE", "reason": "Saving gold is viable."}
+            ],
+            "bundle": ["shop:0:SHRUG_IT_OFF"],
+            "alternativeBundle": ["LEAVE"]
+        });
+        (200, "", anthropic_response(&reply))
+    });
+    let mut http2 = remote::client().unwrap();
+    http2.mock_provider = Some((base2, Duration::from_secs(2)));
+    let advice2 =
+        remote::advise_fallback(&http2, &profile, "sk-test", &shop_frame, &Value::Null, true, &|| true)
+            .expect("LEAVE inside alternativeBundle must normalize cleanly");
+    assert_eq!(advice2.choice.as_deref(), Some("shop:0:SHRUG_IT_OFF"));
+    assert_eq!(advice2.purchases.len(), 1);
+    assert!(!advice2.purchases[0].alternative);
+    assert_eq!(advice2.purchases[0].keys, vec!["shop:0:SHRUG_IT_OFF"]);
+}
+
+#[test]
+fn shop_tracking_transitions_to_leave_after_final_planned_purchase_and_lone_leave_triggers_locally() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut coach = Coach::open(dir.path().to_owned());
+    enable_test_ai(&mut coach, true);
+
+    let shop_before = json!({
+        "protocol": 1,
+        "hudProtocol": 2,
+        "hudRevision": 40,
+        "session": "coop-shop-leave",
+        "connected": true,
+        "screen": "shop",
+        "run": {"character": "IRONCLAD", "players": 2, "act": 1, "floor": 5, "hp": 70, "maxHp": 80, "gold": 150, "potionCapacity": 3, "potions": []},
+        "options": [
+            {"key": "shop:0:SHRUG_IT_OFF", "id": "SHRUG_IT_OFF", "modelId": "SHRUG_IT_OFF", "kind": "card", "name": "Shrug It Off", "cost": 75, "enabled": true},
+            {"key": "shop:1:POMMEL_STRIKE", "id": "POMMEL_STRIKE", "modelId": "POMMEL_STRIKE", "kind": "card", "name": "Pommel Strike", "cost": 55, "enabled": true},
+            {"key": "LEAVE", "id": "LEAVE", "kind": "leave", "name": "Leave shop", "enabled": true}
+        ]
+    });
+    coach.update(&shop_before);
+    coach.cancel_explain();
+
+    // Planned 1-item purchase: buy Shrug It Off (75G), leaving 75G (Pommel Strike still affordable).
+    coach.apply_fallback_advice(Advice {
+        title: "상점".into(),
+        detail: "Buy Shrug It Off.".into(),
+        source: "anthropic · test".into(),
+        choice: Some("shop:0:SHRUG_IT_OFF".into()),
+        purchases: vec![Purchase {
+            alternative: false,
+            keys: vec!["shop:0:SHRUG_IT_OFF".into()],
+            cost: 75,
+            remaining: 75,
+        }],
+        insights: vec![OptionInsight {
+            key: "shop:0:SHRUG_IT_OFF".into(),
+            id: "SHRUG_IT_OFF".into(),
+            name: "Shrug It Off".into(),
+            summary: "Efficient block and draw.".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+
+    // Player buys Shrug It Off; tracking should transition locally to LEAVE without calling AI again.
+    let shop_after = json!({
+        "protocol": 1,
+        "hudProtocol": 2,
+        "hudRevision": 41,
+        "session": "coop-shop-leave",
+        "connected": true,
+        "screen": "shop",
+        "run": {"character": "IRONCLAD", "players": 2, "act": 1, "floor": 5, "hp": 70, "maxHp": 80, "gold": 75, "potionCapacity": 3, "potions": []},
+        "options": [
+            {"key": "shop:0:POMMEL_STRIKE", "id": "POMMEL_STRIKE", "modelId": "POMMEL_STRIKE", "kind": "card", "name": "Pommel Strike", "cost": 55, "enabled": true},
+            {"key": "LEAVE", "id": "LEAVE", "kind": "leave", "name": "Leave shop", "enabled": true}
+        ]
+    });
+    coach.update(&shop_after);
+    assert!(!coach.auto_ai_pending() && !coach.explain_pending);
+    assert_eq!(coach.advice.as_ref().and_then(|a| a.choice.as_deref()), Some("LEAVE"));
+
+    // Peeking at deck (`idle`) and returning to shop preserves the local LEAVE recommendation.
+    let idle = json!({
+        "protocol": 1,
+        "hudProtocol": 2,
+        "hudRevision": 42,
+        "session": "coop-shop-leave",
+        "connected": true,
+        "screen": "idle",
+        "run": {"character": "IRONCLAD", "players": 2, "act": 1, "floor": 5, "hp": 70, "maxHp": 80, "gold": 75},
+        "options": []
+    });
+    coach.update(&idle);
+    let mut shop_return = shop_after.clone();
+    shop_return["hudRevision"] = json!(43);
+    coach.update(&shop_return);
+    assert_eq!(coach.advice.as_ref().and_then(|a| a.choice.as_deref()), Some("LEAVE"));
+
+    // Fresh shop with insufficient gold for any item immediately synthesizes local LEAVE advice.
+    let broke_shop = json!({
+        "protocol": 1,
+        "hudProtocol": 2,
+        "hudRevision": 44,
+        "session": "coop-shop-leave",
+        "connected": true,
+        "screen": "shop",
+        "run": {"character": "IRONCLAD", "players": 2, "act": 1, "floor": 7, "hp": 70, "maxHp": 80, "gold": 12, "potionCapacity": 3, "potions": []},
+        "options": [
+            {"key": "shop:0:SHRUG_IT_OFF", "id": "SHRUG_IT_OFF", "modelId": "SHRUG_IT_OFF", "kind": "card", "name": "Shrug It Off", "cost": 75, "enabled": false},
+            {"key": "LEAVE", "id": "LEAVE", "kind": "leave", "name": "Leave shop", "enabled": true}
+        ]
+    });
+    coach.update(&broke_shop);
+    assert!(!coach.auto_ai_pending() && !coach.explain_pending);
+    assert_eq!(coach.advice.as_ref().and_then(|a| a.choice.as_deref()), Some("LEAVE"));
+}

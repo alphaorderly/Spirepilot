@@ -19,6 +19,8 @@ internal static class ShopReader {
         typeof(NMerchantSlot).GetField("_costLabel", BindingFlags.Instance | BindingFlags.NonPublic);
     private static readonly FieldInfo? RemovalCostContainer =
         typeof(NMerchantCardRemoval).GetField("_costContainer", BindingFlags.Instance | BindingFlags.NonPublic);
+    private static readonly FieldInfo? InventoryBackButton =
+        typeof(NMerchantInventory).GetField("_backButton", BindingFlags.Instance | BindingFlags.NonPublic);
 
     private static bool IsVisibleControl(Control? control) =>
         control != null && GodotObject.IsInstanceValid(control) && control.IsInsideTree() && control.IsVisibleInTree();
@@ -78,7 +80,11 @@ internal static class ShopReader {
             HudBindings.Anchor(row, slot.Hitbox ?? (Control)slot);
             options.Add(row);
         }
-        options.Add(new Fields { ["id"]="LEAVE", ["key"]="LEAVE", ["name"]="Leave shop", ["description"]="", ["kind"]="leave", ["enabled"]=true });
+        var leaveRow = new Fields { ["id"]="LEAVE", ["key"]="LEAVE", ["name"]="Leave shop", ["description"]="", ["kind"]="leave", ["enabled"]=true };
+        if (InventoryBackButton?.GetValue(inventory) is Control backButton && IsVisibleControl(backButton)) {
+            HudBindings.Anchor(leaveRow, backButton);
+        }
+        options.Add(leaveRow);
         scene.DecisionOwner = inventory;
         frame["screen"] = "shop";
         frame["options"] = options;

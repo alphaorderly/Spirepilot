@@ -1,6 +1,6 @@
 use super::decision::{self, items, s, tr};
 use super::settings::{CodexBracket, TierDisplayMode};
-use super::{map, Advice, Purchase};
+use super::{map, Advice, OptionInsight, Purchase};
 use serde_json::Value;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -25,6 +25,18 @@ struct ShopItemSpec {
     id: String,
     kind: String,
     cost: i64,
+    stock_before: usize,
+}
+
+fn count_shop_stock(options: &[Value], id: &str, kind: &str, cost: i64) -> usize {
+    options
+        .iter()
+        .filter(|o| {
+            decision::model(o) == id
+                && s(o, "kind") == kind
+                && decision::number(o, "cost") == Some(cost)
+        })
+        .count()
 }
 
 pub(super) struct ShopTracking {
@@ -40,17 +52,22 @@ impl ShopTracking {
         }
         let gold = decision::number(&frame["run"], "gold")?;
         let bundle = advice.purchases.iter().find(|p| !p.alternative)?;
-        if bundle.keys.len() < 2 {
+        if bundle.keys.is_empty() {
             return None;
         }
         let options = items(frame, "options");
         let mut remaining = Vec::with_capacity(bundle.keys.len());
         for k in &bundle.keys {
             let opt = options.iter().find(|o| decision::key(o) == k)?;
+            let id = decision::model(opt).to_owned();
+            let kind = s(opt, "kind").to_owned();
+            let cost = decision::number(opt, "cost")?;
+            let stock_before = count_shop_stock(options, &id, &kind, cost);
             remaining.push(ShopItemSpec {
-                id: decision::model(opt).to_owned(),
-                kind: s(opt, "kind").to_owned(),
-                cost: decision::number(opt, "cost")?,
+                id,
+                kind,
+                cost,
+                stock_before,
             });
         }
         Some(Self {
@@ -60,7 +77,7 @@ impl ShopTracking {
         })
     }
 
-    pub(super) fn observe(&mut self, frame: &Value) -> Option<Option<Advice>> {
+    pub(super) fn observe(&mut self, frame: &Value, en: bool) -> Option<Option<Advice>> {
         // Keep bundle tracking alive while briefly peeking at deck/map/pause.
         if s(frame, "screen") != "shop" {
             if s(frame, "screen") == "idle"
@@ -72,14 +89,32 @@ impl ShopTracking {
         }
         let new_gold = decision::number(&frame["run"], "gold")?;
         let spent = self.gold - new_gold;
-        if spent <= 0 {
-            return (spent == 0).then_some(None);
+        if spent < 0 {
+            return None;
+        }
+        if spent == 0 {
+            if self.remaining.is_empty() {
+                let leave_present = self
+                    .advice
+                    .choice
+                    .as_deref()
+                    .is_some_and(|k| items(frame, "options").iter().any(|o| decision::key(o) == k));
+                return leave_present.then(|| Some(self.advice.clone()));
+            }
+            return Some(None);
+        }
+        if self.remaining.is_empty() {
+            return None;
         }
         let options = items(frame, "options");
-        // Try dropping one purchased bundle item whose price matches the gold delta.
+        // Try dropping one purchased bundle item whose price matches the gold delta and whose shelf stock dropped.
         let mut chosen_drop = None;
         for (idx, item) in self.remaining.iter().enumerate() {
             if item.cost != spent {
+                continue;
+            }
+            let current_stock = count_shop_stock(options, &item.id, &item.kind, item.cost);
+            if current_stock >= item.stock_before {
                 continue;
             }
             let mut used = vec![false; options.len()];
@@ -113,9 +148,36 @@ impl ShopTracking {
         }
         let (drop_idx, matched_keys, total_cost) = chosen_drop?;
         self.remaining.remove(drop_idx);
+        for item in &mut self.remaining {
+            item.stock_before = count_shop_stock(options, &item.id, &item.kind, item.cost);
+        }
         self.gold = new_gold;
         if matched_keys.is_empty() {
-            return None;
+            let leave_opt = options.iter().find(|o| {
+                (matches!(s(o, "kind"), "leave" | "pass")
+                    || s(o, "id").eq_ignore_ascii_case("LEAVE"))
+                    && decision::legal(o, &frame["run"], "shop")
+            })?;
+            let leave_key = decision::key(leave_opt).to_owned();
+            let done_msg = tr(
+                en,
+                "계획한 구매를 마쳤습니다. 상점을 나가세요.",
+                "Planned purchases complete. Leave the shop.",
+            )
+            .to_owned();
+            let mut next_advice = self.advice.clone();
+            next_advice.choice = Some(leave_key.clone());
+            next_advice.purchases.clear();
+            next_advice.detail = done_msg.clone();
+            next_advice.insights = vec![OptionInsight {
+                key: leave_key,
+                id: decision::model(leave_opt).to_owned(),
+                name: tr(en, "상점 나가기", "Leave shop").to_owned(),
+                summary: done_msg,
+                ..Default::default()
+            }];
+            self.advice = next_advice.clone();
+            return Some(Some(next_advice));
         }
         // Remap insight keys to the shifted option keys in the updated shop snapshot.
         let mut next_advice = self.advice.clone();

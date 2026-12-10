@@ -483,9 +483,16 @@ fn show_shop(
         .map(|c| format!("{}: {c}g", tr(en, "제거", "Remove")));
 
     let top_buy_opt = choice.and_then(|k| options.iter().find(|o| option_key(o) == k));
+    let top_is_leave = top_buy_opt.is_some_and(crate::protocol::format::is_leave);
     let top_buy_name = top_buy_opt
-        .map(option_name)
-        .unwrap_or_else(|| tr(en, "추천 대기", "Compare").into());
+        .map(|opt| {
+            if crate::protocol::format::is_leave(opt) {
+                tr(en, "상점 나가기", "Leave shop")
+            } else {
+                option_name(opt)
+            }
+        })
+        .unwrap_or_else(|| tr(en, "추천 대기", "Compare"));
     let top_buy_sub = choice
         .and_then(|k| {
             advice
@@ -533,7 +540,11 @@ fn show_shop(
         |ui| {
             ui_kpi_card(
                 ui,
-                tr(en, "1순위 추천 구매", "Top buy"),
+                if top_is_leave {
+                    tr(en, "추천 행동", "Recommended")
+                } else {
+                    tr(en, "1순위 추천 구매", "Top buy")
+                },
                 None,
                 top_buy_name,
                 INK,
@@ -594,7 +605,11 @@ fn show_shop(
                         en,
                         *force_details,
                         expanded_offer,
-                        tr(en, "1순위 구매", "Top buy"),
+                        if top_is_leave {
+                            tr(en, "나가기", "Leave")
+                        } else {
+                            tr(en, "1순위 구매", "Top buy")
+                        },
                         choice,
                     );
                 },
@@ -882,6 +897,8 @@ pub(super) fn show_option_cards(
                                 }
                                 let title = if screen == "map" && option["col"].is_number() {
                                     map_entry_label_in_context(option, options, en)
+                                } else if crate::protocol::format::is_leave(option) {
+                                    tr(en, "상점 나가기", "Leave shop").to_owned()
                                 } else {
                                     option_name(option).to_owned()
                                 };
