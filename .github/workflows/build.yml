@@ -70,16 +70,37 @@ jobs:
     runs-on: self-hosted
     timeout-minutes: 45
     steps:
+      - name: Configure self-hosted macOS PATH
+        run: |
+          cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+          for dir in /usr/local/bin /opt/homebrew/sbin /opt/homebrew/bin /usr/local/opt/rustup/bin /opt/homebrew/opt/rustup/bin "$cargo_bin"; do
+            if [ -d "$dir" ]; then
+              echo "$dir" >> "$GITHUB_PATH"
+            fi
+          done
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: '3.12'
-      - name: Select stable Rust
-        run: rustup update stable --no-self-update
-      - name: Select toolchain
-        run: rustup override set stable
+      - name: Ensure macOS build tools and stable Rust
+        run: |
+          if ! xcrun clang --version >/dev/null 2>&1; then
+            echo "::error::Xcode Command Line Tools (clang) are missing or the Xcode license is not accepted on this self-hosted macOS runner. Run 'xcode-select --install' (or 'sudo xcodebuild -license accept') on the runner host."
+            exit 1
+          fi
+          cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+          if ! command -v rustup >/dev/null 2>&1; then
+            echo "rustup not found on self-hosted runner; installing rustup..."
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal --no-modify-path
+            export PATH="$cargo_bin:$PATH"
+            echo "$cargo_bin" >> "$GITHUB_PATH"
+          fi
+          rustup update stable --no-self-update
+          rustup override set stable
+          rustc -vV
+          cargo -V
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
