@@ -444,7 +444,13 @@ internal sealed class RunHudView : IDisposable {
         float x = right ? size.X - panel.Size.X - margin : margin;
         // Default cleanly right under NTopBar so center/bottom reward cards and skip buttons stay clear.
         float preferred = bottom ? Math.Max(topY, baseline - panel.Size.Y) : topY;
-        var blocked = anchors.Select(Marks.Bounds).OfType<Rect2>().Select(r => r.Grow(5)).ToList();
+        var column = new Rect2(x, topY, panel.Size.X, Math.Max(0f, baseline - topY));
+        var blocked = anchors
+            .Where(a => !IsInsideScrollContainer(a))
+            .Select(Marks.Bounds).OfType<Rect2>()
+            .Select(r => r.Grow(5))
+            .Where(r => r.Intersects(column))
+            .ToList();
         var ys = blocked.SelectMany(r => new[] { r.Position.Y - panel.Size.Y, r.End.Y })
             .Prepend(preferred).Where(v => v >= topY && v + panel.Size.Y <= baseline + 1);
         float loss(float y) {
@@ -476,6 +482,14 @@ internal sealed class RunHudView : IDisposable {
             }
         } catch (Exception) { }
         return 0f;
+    }
+
+    private static bool IsInsideScrollContainer(Control? control) {
+        if (control == null || !GodotObject.IsInstanceValid(control)) return false;
+        for (Node? cur = control.GetParent(); cur != null && GodotObject.IsInstanceValid(cur); cur = cur.GetParent()) {
+            if (cur is ScrollContainer) return true;
+        }
+        return false;
     }
 
     private float MeasureTopBarBottom(Vector2 viewport) => LayoutMath.MeasureTopBarBottom(viewport);

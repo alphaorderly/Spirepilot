@@ -148,7 +148,7 @@ internal sealed partial class HudMarks {
     // Zero-hook hover check against laid-out option controls & pills for InfoHoverTooltip.
     public HoveredOption? FindHovered(Vector2 mousePos) {
         if (screen == "combat" || marks.Count == 0) return null;
-        if (screen == "map" && mousePos.Y < mapTopY) return null;
+        if (screen is "map" or "upgrade" or "selection" && mousePos.Y < mapTopY) return null;
         foreach (var mark in marks) {
             if ((string.IsNullOrWhiteSpace(mark.HoverBody) && string.IsNullOrWhiteSpace(mark.OptionKey)) || mark.Node == null) continue;
             var hit = Bounds(mark.Node);
@@ -301,7 +301,7 @@ internal sealed partial class HudMarks {
         previewTarget = null; previewArc = null; guardEndTurn = null; allyHighlight = null;
         lines.Clear(); waypoints.Clear(); ring = null;
         var unplaced = new List<string>();
-        float topClip = screen is "map" or "shop" ? mapTopY : 0f;
+        float topClip = screen is "map" or "shop" or "upgrade" or "selection" ? mapTopY : 0f;
         var area = new Rect2(4f, Math.Max(4f, topClip + 2f), Math.Max(0f, layer.Size.X - 8f), Math.Max(0f, layer.Size.Y - Math.Max(4f, topClip + 2f) - 4f));
         if (screen == "combat") {
             LayoutCombat(area);
@@ -341,7 +341,8 @@ internal sealed partial class HudMarks {
             // Hover-only anchor marks (empty badge text) participate in hover checks without painting a pill.
             if (string.IsNullOrWhiteSpace(mark.Text)) continue;
             var hit = Bounds(mark.Node);
-            if (hit == null || !hit.Value.Intersects(area)) {
+            if (hit == null || !hit.Value.Intersects(area)
+                || (screen is "upgrade" or "selection" && !area.HasPoint(hit.Value.GetCenter()))) {
                 if (mark.Row != null) unplaced.Add(mark.Row);
                 continue;
             }
@@ -602,7 +603,11 @@ internal sealed partial class HudMarks {
                     layer.DrawRect(leftBar.Grow(1f), new Color(0, 0, 0, 0.65f));
                     layer.DrawRect(leftBar, gold);
                 } else {
-                    DrawCornerBrackets(b.Hit, gold, 5f);
+                    var hitRect = screen is "upgrade" or "selection" && mapTopY > 0f
+                        ? b.Hit.Intersection(new Rect2(0f, mapTopY, layer.Size.X, Math.Max(0f, layer.Size.Y - mapTopY)))
+                        : b.Hit;
+                    if (hitRect.Size.X > 8f && hitRect.Size.Y > 8f)
+                        DrawCornerBrackets(hitRect, gold, 5f);
                 }
             }
 

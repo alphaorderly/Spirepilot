@@ -367,10 +367,14 @@ internal sealed partial class RunHud {
         }
         hud.ShowDetails(opened,drawerTitle,body,ko,opened == Guide && routes.Length > 1,evidence);
         var protectedAreas = HudBindings.Protected().ToList();
-        var panelObstacles = screen == "ancient"
+        // Ancient options reach under the name banner, and scrollable screens (map, deck/pile card grids)
+        // move their option controls while scrolling — keep the panel anchored at its corner instead of
+        // letting moving controls drag it along. Map static pen tools are still avoided inside Place().
+        bool fixedPanelCorner = screen is "ancient" or "map" or "upgrade"
+            || (screen == "selection" && subscreen != "NPlayerHand");
+        var panelObstacles = fixedPanelCorner
             ? new List<Control>()
             : (protectedAreas.Count > 0 ? obstacles.Concat(protectedAreas).Distinct().ToList() : obstacles);
-        // Ancient option controls reach under the name banner, so they never push the panel off its corner.
         hud.Place(prefs?.Position, panelObstacles, map: screen == "map");
         // Claimed-reward buttons stack like event options, so their badges use the same corner layout.
         string layout = screen == "reward" && Str(frame,"subscreen") == "NRewardsScreen" ? "rewards" : screen;
