@@ -862,8 +862,8 @@ impl Preferences {
                 if trigger_check {
                     updater.check(false);
                 }
-                if trigger_download {
-                    updater.download_and_install();
+                if trigger_download && updater.download_and_install() {
+                    *request_exit = true;
                 }
                 if trigger_install && updater.install_ready() {
                     *request_exit = true;

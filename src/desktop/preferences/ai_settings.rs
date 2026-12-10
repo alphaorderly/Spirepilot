@@ -16,8 +16,8 @@ use super::Preferences;
 use crate::coach::{Coach, Profile, ProfileConnection, PROVIDERS};
 use crate::rl::{
     spirenet_weights::{
-        discover_models, discover_spireadvisor_models_dir, models_dir as spirenet_models_dir,
-        ModelSource, V22_CATALOG,
+        discover_models, discover_spireadvisor_models_dir, find_catalog_model,
+        find_character_model, models_dir as spirenet_models_dir, ModelSource, V22_CATALOG,
     },
     RlEngineKind, RlSearchMode, SpireNetDevice, SpireNetStatus, WeightStatus,
 };
@@ -781,21 +781,66 @@ impl Preferences {
                             }
                             ui.label(body_text(sn_text, 13.0, sn_color));
                         });
+                        let failed_same = matches!(
+                            &coach.spirenet_status,
+                            SpireNetStatus::Failed { message, .. }
+                                if message == &coach.spirenet_download_note
+                        );
+                        if !coach.spirenet_downloading
+                            && !coach.spirenet_download_note.is_empty()
+                            && !failed_same
+                        {
+                            ui.label(body_text(&coach.spirenet_download_note, 12.0, POSITIVE));
+                        }
 
                         let discovered = discover_models(
                             coach.data_dir(),
                             self.draft.share_spireadvisor_models,
                         );
+                        let missing_count = V22_CATALOG
+                            .iter()
+                            .filter(|entry| find_catalog_model(&discovered, entry).is_none())
+                            .count();
                         ui.horizontal_wrapped(|ui| {
-                            if ui_button(
-                                ui,
-                                tr(en, "미설치 모델 전체 다운로드 (v2.2)", "Download all missing v2.2 models"),
-                                FrameTone::Gold,
-                                !coach.spirenet_downloading,
-                            )
-                            .clicked()
-                            {
-                                coach.download_all_spirenet_models();
+                            let (dl_label, dl_tone, dl_enabled) = if coach.spirenet_downloading {
+                                (
+                                    tr(en, "다운로드 중…", "Downloading…").to_owned(),
+                                    FrameTone::Gold,
+                                    false,
+                                )
+                            } else if missing_count == 0 {
+                                (
+                                    if en {
+                                        format!(
+                                            "All v2.2 models installed ({}/{})",
+                                            V22_CATALOG.len(),
+                                            V22_CATALOG.len()
+                                        )
+                                    } else {
+                                        format!(
+                                            "모든 v2.2 모델 설치됨 ({}/{})",
+                                            V22_CATALOG.len(),
+                                            V22_CATALOG.len()
+                                        )
+                                    },
+                                    FrameTone::Iron,
+                                    false,
+                                )
+                            } else {
+                                (
+                                    if en {
+                                        format!("Download missing v2.2 models ({missing_count})")
+                                    } else {
+                                        format!("미설치 모델 전체 다운로드 (v2.2 · {missing_count}개)")
+                                    },
+                                    FrameTone::Gold,
+                                    !coach.is_offline(),
+                                )
+                            };
+                            if ui_button(ui, &dl_label, dl_tone, dl_enabled).clicked() {
+                                coach.download_all_spirenet_models(
+                                    self.draft.share_spireadvisor_models,
+                                );
                             }
                             if ui_button(
                                 ui,
@@ -821,9 +866,9 @@ impl Preferences {
                             .color(DIM),
                         );
                         for entry in &V22_CATALOG {
-                            let found = discovered
-                                .iter()
-                                .find(|m| !m.is_dread && m.character.as_deref() == Some(entry.character));
+                            let found_v22 = find_catalog_model(&discovered, entry);
+                            let has_older = found_v22.is_none()
+                                && find_character_model(&discovered, entry.character).is_some();
                             item_card(
                                 ui,
                                 FrameTone::Iron,
@@ -840,21 +885,27 @@ impl Preferences {
                                         );
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| match found {
+                                            |ui| match found_v22 {
                                                 Some(m) if m.source == ModelSource::SharedSpireAdvisor => {
                                                     ui.colored_label(
                                                         POSITIVE,
-                                                        tr(en, "SpireAdvisor 공유됨", "Shared"),
+                                                        tr(en, "v2.2 공유됨", "v2.2 Shared"),
                                                     );
                                                 }
                                                 Some(_) => {
                                                     ui.colored_label(
                                                         POSITIVE,
-                                                        tr(en, "설치됨", "Installed"),
+                                                        tr(en, "v2.2 설치됨", "v2.2 Installed"),
                                                     );
                                                 }
                                                 None => {
-                                                    let label = if en {
+                                                    let label = if has_older {
+                                                        if en {
+                                                            format!("Update v2.2 (~{} MB)", entry.approx_mb)
+                                                        } else {
+                                                            format!("v2.2 업데이트 (~{} MB)", entry.approx_mb)
+                                                        }
+                                                    } else if en {
                                                         format!("Download (~{} MB)", entry.approx_mb)
                                                     } else {
                                                         format!("다운로드 (~{} MB)", entry.approx_mb)
@@ -862,12 +913,23 @@ impl Preferences {
                                                     if ui_button(
                                                         ui,
                                                         &label,
-                                                        FrameTone::Iron,
-                                                        !coach.spirenet_downloading,
+                                                        if has_older {
+                                                            FrameTone::Gold
+                                                        } else {
+                                                            FrameTone::Iron
+                                                        },
+                                                        !coach.spirenet_downloading
+                                                            && !coach.is_offline(),
                                                     )
                                                     .clicked()
                                                     {
                                                         coach.download_spirenet_character(entry.character);
+                                                    }
+                                                    if has_older {
+                                                        ui.colored_label(
+                                                            CAUTION,
+                                                            tr(en, "구버전", "Outdated"),
+                                                        );
                                                     }
                                                 }
                                             },

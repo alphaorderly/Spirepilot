@@ -243,6 +243,15 @@ impl Coach {
         }
     }
 
+    /// Stop managed background sidecars cleanly right before exiting (e.g. for app auto-update).
+    pub fn prepare_for_exit(&mut self) {
+        let _ = self.rl_tx.send(RlJob::ConfigureSpireNet {
+            enabled: false,
+            device: self.settings.spirenet_device,
+            share_spireadvisor_models: self.settings.share_spireadvisor_models,
+        });
+    }
+
     pub fn set_wake_callback(&self, wake: Arc<dyn Fn() + Send + Sync>) {
         if let Ok(mut guard) = self.wake_ui.lock() {
             *guard = Some(wake);
@@ -273,9 +282,23 @@ impl Coach {
         &self.dir
     }
 
+    pub fn is_offline(&self) -> bool {
+        self.offline
+    }
+
     /// Download one character's official SpireNet `.pt` checkpoint in a background thread.
     pub fn download_spirenet_character(&mut self, character: &str) {
-        if self.spirenet_downloading || self.offline {
+        if self.spirenet_downloading {
+            return;
+        }
+        if self.offline {
+            let msg = if self.settings.language == "en" {
+                "Offline mode: model downloads are disabled."
+            } else {
+                "오프라인 모드에서는 모델을 다운로드할 수 없습니다."
+            };
+            self.spirenet_download_note = msg.to_owned();
+            self.push_spirenet_log(format!("[download] {msg}"));
             return;
         }
         let Some(norm) = crate::rl::spirenet_weights::normalize_character_id(character) else {
@@ -283,59 +306,115 @@ impl Coach {
         };
         let char_owned = norm.to_owned();
         self.spirenet_downloading = true;
-        self.spirenet_download_note = format!("Downloading {char_owned} (0%)...");
+        self.spirenet_status = SpireNetStatus::Downloading {
+            character: char_owned.clone(),
+            progress_pct: 0,
+        };
+        self.spirenet_download_note = format!("Downloading {char_owned} v2.2 (0%)...");
+        self.push_spirenet_log(format!(
+            "[download] Starting SpireNet v2.2 download: {char_owned}"
+        ));
         self.extra_jobs += 1;
         let dir = self.dir.clone();
         let tx = self.tx.clone();
+        let wake = Arc::clone(&self.wake_ui);
         thread::spawn(move || {
             let res = crate::rl::spirenet_weights::download_character_model(
                 &dir,
                 &char_owned,
                 |ch, pct| {
                     let _ = tx.send(Event::SpireNetDownloadProgress(ch.to_owned(), pct));
+                    workers::notify_ui(&wake);
                 },
             )
             .map(|p| p.display().to_string());
             let _ = tx.send(Event::SpireNetDownloadDone(res));
+            workers::notify_ui(&wake);
         });
     }
 
     /// Download all missing official SpireNet v2.2 `.pt` checkpoints sequentially in the background.
-    pub fn download_all_spirenet_models(&mut self) {
-        if self.spirenet_downloading || self.offline {
+    pub fn download_all_spirenet_models(&mut self, share_spireadvisor: bool) {
+        if self.spirenet_downloading {
             return;
         }
-        let share = self.settings.share_spireadvisor_models;
-        let missing: Vec<&'static str> = crate::rl::spirenet_weights::V22_CATALOG
-            .iter()
-            .filter(|e| {
-                crate::rl::spirenet_weights::has_character_model(&self.dir, e.character, share)
-                    .is_none()
-            })
-            .map(|e| e.character)
-            .collect();
+        if self.offline {
+            let msg = if self.settings.language == "en" {
+                "Offline mode: model downloads are disabled."
+            } else {
+                "오프라인 모드에서는 모델을 다운로드할 수 없습니다."
+            };
+            self.spirenet_download_note = msg.to_owned();
+            self.push_spirenet_log(format!("[download] {msg}"));
+            return;
+        }
+        let missing =
+            crate::rl::spirenet_weights::missing_v22_characters(&self.dir, share_spireadvisor);
         if missing.is_empty() {
+            let msg = if self.settings.language == "en" {
+                "All 6 SpireNet v2.2 models are already installed."
+            } else {
+                "SpireNet v2.2 모델 6종이 이미 모두 설치되어 있습니다."
+            };
+            self.spirenet_download_note = msg.to_owned();
+            self.push_spirenet_log(format!("[download] {msg}"));
             return;
         }
+        let total = missing.len();
+        let first_label = format!("{} (1/{total})", missing[0].character);
         self.spirenet_downloading = true;
-        self.spirenet_download_note = format!("Downloading {} (0%)...", missing[0]);
+        self.spirenet_status = SpireNetStatus::Downloading {
+            character: first_label.clone(),
+            progress_pct: 0,
+        };
+        self.spirenet_download_note = format!("Downloading {first_label} v2.2 (0%)...");
+        self.push_spirenet_log(format!(
+            "[download] Starting SpireNet v2.2 download ({total} model(s): {})",
+            missing
+                .iter()
+                .map(|e| e.character)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
         self.extra_jobs += 1;
         let dir = self.dir.clone();
         let tx = self.tx.clone();
+        let wake = Arc::clone(&self.wake_ui);
         thread::spawn(move || {
             let mut last_ok = String::new();
-            for ch in missing {
-                match crate::rl::spirenet_weights::download_character_model(&dir, ch, |c, pct| {
-                    let _ = tx.send(Event::SpireNetDownloadProgress(c.to_owned(), pct));
-                }) {
-                    Ok(p) => last_ok = p.display().to_string(),
+            for (idx, entry) in missing.into_iter().enumerate() {
+                let step = idx + 1;
+                let _ = tx.send(Event::SpireNetLog(format!(
+                    "[download] ({step}/{total}) Fetching {}...",
+                    entry.file
+                )));
+                workers::notify_ui(&wake);
+                match crate::rl::spirenet_weights::download_character_model(
+                    &dir,
+                    entry.character,
+                    |c, pct| {
+                        let label = format!("{c} ({step}/{total})");
+                        let _ = tx.send(Event::SpireNetDownloadProgress(label, pct));
+                        workers::notify_ui(&wake);
+                    },
+                ) {
+                    Ok(p) => {
+                        let _ = tx.send(Event::SpireNetLog(format!(
+                            "[download] ({step}/{total}) Installed {}",
+                            entry.file
+                        )));
+                        workers::notify_ui(&wake);
+                        last_ok = p.display().to_string();
+                    }
                     Err(err) => {
                         let _ = tx.send(Event::SpireNetDownloadDone(Err(err)));
+                        workers::notify_ui(&wake);
                         return;
                     }
                 }
             }
             let _ = tx.send(Event::SpireNetDownloadDone(Ok(last_ok)));
+            workers::notify_ui(&wake);
         });
     }
 
@@ -2060,6 +2139,9 @@ impl Coach {
                 self.spirenet_log_path = path;
             }
             Event::SpireNetStatus(st) => {
+                if self.spirenet_downloading {
+                    return;
+                }
                 let became_ready = matches!(st, SpireNetStatus::Ready { .. })
                     && !matches!(self.spirenet_status, SpireNetStatus::Ready { .. });
                 self.spirenet_status = st;
@@ -2081,11 +2163,18 @@ impl Coach {
                 self.extra_jobs = self.extra_jobs.saturating_sub(1);
                 match res {
                     Ok(_) => {
-                        self.spirenet_download_note.clear();
+                        let msg = if self.settings.language == "en" {
+                            "SpireNet v2.2 model download complete."
+                        } else {
+                            "SpireNet v2.2 모델 다운로드를 완료했습니다."
+                        };
+                        self.spirenet_download_note = msg.to_owned();
+                        self.push_spirenet_log(format!("[download] {msg}"));
                         self.sync_spirenet_sidecar();
                         self.restart_spirenet();
                     }
                     Err(err) => {
+                        self.push_spirenet_log(format!("[download] Failed: {err}"));
                         self.spirenet_download_note = err.clone();
                         self.spirenet_status = SpireNetStatus::Failed {
                             message: err,

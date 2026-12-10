@@ -386,7 +386,14 @@ impl Desktop {
         }
         self.coach.poll();
         if self.updater.poll() {
+            self.coach.prepare_for_exit();
             ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
+        } else if self.updater.is_installing() {
+            self.coach.prepare_for_exit();
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
+            if self.updater.installing_timed_out(Duration::from_millis(2500)) {
+                std::process::exit(0);
+            }
         }
         for command in self.controls.pending() {
             match command {
@@ -504,11 +511,17 @@ impl Desktop {
                     ui.add_space(14.0);
                     let mut start_download = false;
                     let mut start_install = false;
+                    let mut retry_check = false;
                     let mut open_details = false;
                     let mut dismiss = false;
+                    let banner_tone = if matches!(self.updater.state, UpdateState::Error(_)) {
+                        FrameTone::Crimson
+                    } else {
+                        FrameTone::Gold
+                    };
                     bevel_box(
                         ui,
-                        FrameTone::Gold,
+                        banner_tone,
                         SURFACE,
                         false,
                         Margin::symmetric(12, 10),
@@ -595,7 +608,7 @@ impl Desktop {
                                 }
                                 UpdateState::Installing { version } => {
                                     // Brand header matching mockup
-                ui.horizontal(|ui| {
+                                    ui.horizontal(|ui| {
                                         ui.spinner();
                                         ui.label(
                                             RichText::new(if en {
@@ -606,6 +619,43 @@ impl Desktop {
                                             .size(12.0)
                                             .color(GOLD),
                                         );
+                                    });
+                                }
+                                UpdateState::Error(err) => {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(tr(en, "업데이트 실패", "Update failed"))
+                                                .font(bold_font(12.5))
+                                                .color(CAUTION),
+                                        );
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                if ui
+                                                    .small_button("×")
+                                                    .on_hover_text(tr(en, "닫기", "Dismiss"))
+                                                    .clicked()
+                                                {
+                                                    dismiss = true;
+                                                }
+                                            },
+                                        );
+                                    });
+                                    ui.label(theme::body_text(err, 11.5, MUTED));
+                                    ui.horizontal_wrapped(|ui| {
+                                        if style_kit::ui_button(
+                                            ui,
+                                            tr(en, "다시 시도", "Retry"),
+                                            FrameTone::Iron,
+                                            true,
+                                        )
+                                        .clicked()
+                                        {
+                                            retry_check = true;
+                                        }
+                                        if ui.small_button(tr(en, "상세", "Details")).clicked() {
+                                            open_details = true;
+                                        }
                                     });
                                 }
                                 _ => {}
@@ -619,10 +669,15 @@ impl Desktop {
                         self.prefs.tab = preferences::SettingsTab::General;
                         self.page = Page::Settings;
                     }
-                    if start_download {
-                        self.updater.download_and_install();
+                    if retry_check {
+                        self.updater.check(false);
+                    }
+                    if start_download && self.updater.download_and_install() {
+                        self.coach.prepare_for_exit();
+                        ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
                     }
                     if start_install && self.updater.install_ready() {
+                        self.coach.prepare_for_exit();
                         ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
                     }
                 } else if self.bridge_outdated && self.page != Page::Settings {
@@ -1349,6 +1404,7 @@ impl eframe::App for Desktop {
                 });
         }
         if request_exit {
+            self.coach.prepare_for_exit();
             ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
         }
         if !self.replay && !self.smoke {

@@ -231,15 +231,37 @@ pub fn discover_models(data_dir: &Path, share_spireadvisor: bool) -> Vec<Discove
     out
 }
 
-pub fn has_character_model(
-    data_dir: &Path,
+/// Find the exact v2.2 catalog checkpoint for `entry` in a discovered list.
+pub fn find_catalog_model<'a>(
+    discovered: &'a [DiscoveredModel],
+    entry: &SpireNetCatalogEntry,
+) -> Option<&'a DiscoveredModel> {
+    discovered
+        .iter()
+        .find(|m| !m.is_dread && m.file.eq_ignore_ascii_case(entry.file))
+}
+
+/// Find any non-dread checkpoint (including older versions) for `character`.
+pub fn find_character_model<'a>(
+    discovered: &'a [DiscoveredModel],
     character: &str,
-    share_spireadvisor: bool,
-) -> Option<DiscoveredModel> {
+) -> Option<&'a DiscoveredModel> {
     let norm = normalize_character_id(character)?;
-    discover_models(data_dir, share_spireadvisor)
-        .into_iter()
+    discovered
+        .iter()
         .find(|m| !m.is_dread && m.character.as_deref() == Some(norm))
+}
+
+/// Return all official v2.2 catalog entries whose exact `.pt` file is not yet installed.
+pub fn missing_v22_characters(
+    data_dir: &Path,
+    share_spireadvisor: bool,
+) -> Vec<&'static SpireNetCatalogEntry> {
+    let discovered = discover_models(data_dir, share_spireadvisor);
+    V22_CATALOG
+        .iter()
+        .filter(|entry| find_catalog_model(&discovered, entry).is_none())
+        .collect()
 }
 
 fn sha256_file(path: &Path) -> Result<String, String> {
@@ -284,6 +306,7 @@ pub fn download_character_model(
         .or_else(|_| std::env::var("SPIREPILOT_SPIRENET_RELEASE_BASE"))
         .unwrap_or_else(|_| DEFAULT_RELEASE_BASE.to_owned());
     let url = format!("{}/{}/{}", base.trim_end_matches('/'), entry.tag, entry.file);
+    on_progress(entry.character, 0);
 
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -386,5 +409,28 @@ mod tests {
         assert_eq!(found[0].character.as_deref(), Some("DEFECT"));
         assert!(!found[0].is_dread);
         assert_eq!(found[0].source, ModelSource::Owned);
+    }
+
+    #[test]
+    fn missing_v22_characters_requires_exact_v22_filename() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = models_dir(tmp.path());
+        fs::create_dir_all(&dir).unwrap();
+        let big = vec![0u8; 2 * 1024 * 1024];
+        // Older non-v2.2 Ironclad model should NOT satisfy v2.2 catalog check
+        fs::write(dir.join("IRONCLAD-s45-v1000-ema.pt"), &big).unwrap();
+        // Exact v2.2 Defect model SHOULD satisfy v2.2 catalog check
+        fs::write(dir.join("DEFECT-s48d12-h15-v104813-ema.pt"), &big).unwrap();
+
+        let missing = missing_v22_characters(tmp.path(), false);
+        let missing_chars: Vec<&str> = missing.iter().map(|e| e.character).collect();
+        assert_eq!(missing_chars.len(), 5);
+        assert!(missing_chars.contains(&"IRONCLAD"));
+        assert!(!missing_chars.contains(&"DEFECT"));
+
+        let discovered = discover_models(tmp.path(), false);
+        let ironclad_entry = catalog_for_character("IRONCLAD").unwrap();
+        assert!(find_catalog_model(&discovered, ironclad_entry).is_none());
+        assert!(find_character_model(&discovered, "IRONCLAD").is_some());
     }
 }

@@ -115,7 +115,7 @@ impl<T> JobQueue<T> {
 
 pub(super) type UiWake = Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>;
 
-fn notify_ui(wake: &UiWake) {
+pub(super) fn notify_ui(wake: &UiWake) {
     let cb = wake.lock().ok().and_then(|g| g.clone());
     if let Some(f) = cb {
         f();

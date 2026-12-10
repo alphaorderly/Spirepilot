@@ -15,7 +15,7 @@ use std::{
     process::{Command, Stdio},
     sync::mpsc::{self, Receiver, Sender},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -291,6 +291,7 @@ fn validate_download_url(url: &str, allow_custom_origin: bool) -> Result<(), Str
     }
     let allowed_prefixes = [
         format!("https://github.com/{REPO}/"),
+        "https://github.com/alphaorderly/Spirepilot/".to_owned(),
         "https://objects.githubusercontent.com/".to_owned(),
         "https://release-assets.githubusercontent.com/".to_owned(),
     ];
@@ -352,7 +353,13 @@ fn check_for_update_with_urls(
     let http = build_http_client(Duration::from_secs(20))?;
 
     let info = rt.block_on(async {
-        let manifest_err = match http.get(manifest_url).send().await {
+        let manifest_err = match http
+            .get(manifest_url)
+            .header("Cache-Control", "no-cache")
+            .header("Pragma", "no-cache")
+            .send()
+            .await
+        {
             Ok(resp) if resp.status().is_success() => match resp.json::<ReleaseManifest>().await {
                 Ok(manifest) => return parse_manifest_for_platform(manifest, spec),
                 Err(e) => format!("manifest parse: {e}"),
@@ -365,6 +372,8 @@ fn check_for_update_with_urls(
         let resp = http
             .get(api_url)
             .header("Accept", "application/vnd.github+json")
+            .header("Cache-Control", "no-cache")
+            .header("Pragma", "no-cache")
             .send()
             .await
             .map_err(|e| format!("{manifest_err}; API: {e}"))?;
@@ -499,58 +508,89 @@ fn download_update_inner(
     let http = build_http_client(Duration::from_secs(300))?;
 
     let result = rt.block_on(async {
-        let mut resp = http
-            .get(&asset.url)
-            .send()
-            .await
-            .map_err(|e| format!("Download failed: {e}"))?;
-        if !resp.status().is_success() {
-            return Err(format!("Download HTTP {}", resp.status().as_u16()));
-        }
-        let total = resp.content_length().unwrap_or(asset.size);
-        let mut file = fs::File::create(&tmp).map_err(|e| e.to_string())?;
-        let mut hasher = Sha256::new();
-        let mut downloaded = 0u64;
-        let mut last_pct = 0u8;
-        on_progress(0, total, 0);
-
-        while let Some(chunk) = resp
-            .chunk()
-            .await
-            .map_err(|e| format!("Download read failed: {e}"))?
-        {
-            file.write_all(&chunk).map_err(|e| e.to_string())?;
-            hasher.update(&chunk);
-            downloaded = downloaded.saturating_add(chunk.len() as u64);
-            let pct = if total > 0 {
-                ((downloaded.saturating_mul(100)) / total).min(99) as u8
-            } else {
-                0
-            };
-            if pct >= last_pct.saturating_add(2) || downloaded == total {
-                last_pct = pct;
-                on_progress(downloaded, total, pct);
+        let mut last_err = String::new();
+        for attempt in 0..2u8 {
+            if attempt > 0 {
+                let _ = fs::remove_file(&tmp);
+                tokio::time::sleep(Duration::from_millis(600)).await;
             }
-        }
-        file.sync_all().map_err(|e| e.to_string())?;
-        drop(file);
+            let mut resp = match http
+                .get(&asset.url)
+                .header("Cache-Control", "no-cache")
+                .send()
+                .await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    last_err = format!("Download failed: {e}");
+                    continue;
+                }
+            };
+            if !resp.status().is_success() {
+                let code = resp.status().as_u16();
+                last_err = format!("Download HTTP {code}");
+                if code >= 500 {
+                    continue;
+                }
+                return Err(last_err);
+            }
+            let total = resp.content_length().unwrap_or(asset.size);
+            let mut file = fs::File::create(&tmp).map_err(|e| e.to_string())?;
+            let mut hasher = Sha256::new();
+            let mut downloaded = 0u64;
+            let mut last_pct = 0u8;
+            on_progress(0, total, 0);
 
-        let actual_sha = format!("{:x}", hasher.finalize());
-        if !asset.sha256.is_empty() && !actual_sha.eq_ignore_ascii_case(&asset.sha256) {
-            return Err(format!(
-                "Checksum mismatch: got {actual_sha}, expected {}",
-                asset.sha256
-            ));
+            let mut read_err = None;
+            loop {
+                match resp.chunk().await {
+                    Ok(Some(chunk)) => {
+                        file.write_all(&chunk).map_err(|e| e.to_string())?;
+                        hasher.update(&chunk);
+                        downloaded = downloaded.saturating_add(chunk.len() as u64);
+                        let pct = if total > 0 {
+                            ((downloaded.saturating_mul(100)) / total).min(99) as u8
+                        } else {
+                            0
+                        };
+                        if pct >= last_pct.saturating_add(2) || downloaded == total {
+                            last_pct = pct;
+                            on_progress(downloaded, total, pct);
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        read_err = Some(format!("Download read failed: {e}"));
+                        break;
+                    }
+                }
+            }
+            if let Some(err) = read_err {
+                drop(file);
+                last_err = err;
+                continue;
+            }
+            file.sync_all().map_err(|e| e.to_string())?;
+            drop(file);
+
+            let actual_sha = format!("{:x}", hasher.finalize());
+            if !asset.sha256.is_empty() && !actual_sha.eq_ignore_ascii_case(&asset.sha256) {
+                return Err(format!(
+                    "Checksum mismatch: got {actual_sha}, expected {}",
+                    asset.sha256
+                ));
+            }
+            if !valid_binary_header(&tmp, &asset.name) {
+                return Err("Downloaded update package has an invalid header".into());
+            }
+            if dest.exists() {
+                let _ = fs::remove_file(&dest);
+            }
+            fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
+            on_progress(downloaded, total.max(downloaded), 100);
+            return Ok(dest);
         }
-        if !valid_binary_header(&tmp, &asset.name) {
-            return Err("Downloaded update package has an invalid header".into());
-        }
-        if dest.exists() {
-            let _ = fs::remove_file(&dest);
-        }
-        fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
-        on_progress(downloaded, total.max(downloaded), 100);
-        Ok(dest)
+        Err(last_err)
     });
 
     if result.is_err() {
@@ -603,34 +643,139 @@ pub fn open_external_url(url: &str) -> Result<(), String> {
 }
 
 /// Launch the platform-appropriate updater helper for a verified `installer_path`.
-pub fn launch_installer(installer_path: &Path) -> Result<InstallAction, String> {
+pub fn launch_installer(installer_path: &Path, data_dir: &Path) -> Result<InstallAction, String> {
     if !installer_path.is_file() {
         return Err("Downloaded update package was not found".into());
     }
 
     #[cfg(target_os = "windows")]
     {
-        launch_windows_installer(installer_path)
+        launch_windows_installer(installer_path, data_dir)
     }
 
     #[cfg(target_os = "macos")]
     {
+        let _ = data_dir;
         launch_macos_updater(installer_path)
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
+        let _ = data_dir;
         Ok(InstallAction::ManualReveal(installer_path.to_path_buf()))
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 fn ps_single_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn build_windows_update_script(
+    pid: u32,
+    setup_str: &str,
+    fallback_exe: &str,
+    log_str: &str,
+) -> String {
+    format!(
+        "\u{FEFF}$oldPid = {pid}\r\n\
+$setup = {setup}\r\n\
+$fallbackExe = {fallback}\r\n\
+$logFile = {log_file}\r\n\
+function Write-Log([string]$msg) {{\r\n\
+    try {{\r\n\
+        $dir = Split-Path -Parent $logFile\r\n\
+        if ($dir -and -not (Test-Path -LiteralPath $dir)) {{ New-Item -ItemType Directory -Path $dir -Force | Out-Null }}\r\n\
+        Add-Content -LiteralPath $logFile -Value (\"[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] $msg\") -Encoding UTF8\r\n\
+    }} catch {{}}\r\n\
+}}\r\n\
+function Resolve-TargetExe {{\r\n\
+    $regDir = (Get-ItemProperty -Path 'HKCU:\\Software\\Spire Visor' -Name 'InstallDir' -ErrorAction SilentlyContinue).InstallDir\r\n\
+    if ($regDir) {{\r\n\
+        $candidate = Join-Path $regDir 'SpireVisor.exe'\r\n\
+        if (Test-Path -LiteralPath $candidate) {{ return $candidate }}\r\n\
+    }}\r\n\
+    if ($env:LOCALAPPDATA) {{\r\n\
+        $candidate = Join-Path $env:LOCALAPPDATA 'Programs\\Spire Visor\\SpireVisor.exe'\r\n\
+        if (Test-Path -LiteralPath $candidate) {{ return $candidate }}\r\n\
+    }}\r\n\
+    if ($fallbackExe -and (Test-Path -LiteralPath $fallbackExe)) {{ return $fallbackExe }}\r\n\
+    return $null\r\n\
+}}\r\n\
+function Wait-ForTargetUnlock([string]$exePath) {{\r\n\
+    for ($i = 0; $i -lt 30; $i++) {{\r\n\
+        $running = Get-Process -Name 'SpireVisor' -ErrorAction SilentlyContinue\r\n\
+        if (-not $running) {{\r\n\
+            if (-not $exePath -or -not (Test-Path -LiteralPath $exePath)) {{ return }}\r\n\
+            try {{\r\n\
+                $fs = [System.IO.File]::Open($exePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)\r\n\
+                $fs.Close()\r\n\
+                return\r\n\
+            }} catch {{}}\r\n\
+        }}\r\n\
+        Start-Sleep -Milliseconds 300\r\n\
+    }}\r\n\
+}}\r\n\
+try {{\r\n\
+    Set-Location -LiteralPath $env:TEMP -ErrorAction SilentlyContinue\r\n\
+    Write-Log \"Updater started (oldPid=$oldPid, setup=$setup, fallback=$fallbackExe)\"\r\n\
+    try {{\r\n\
+        Wait-Process -Id $oldPid -Timeout 12 -ErrorAction SilentlyContinue\r\n\
+    }} catch {{}}\r\n\
+    if (Get-Process -Id $oldPid -ErrorAction SilentlyContinue) {{\r\n\
+        Write-Log \"Old SpireVisor process $oldPid still alive after 12s; stopping force-only\"\r\n\
+        Stop-Process -Id $oldPid -Force -ErrorAction SilentlyContinue\r\n\
+    }}\r\n\
+    Get-Process -Name 'SpireVisor' -ErrorAction SilentlyContinue | ForEach-Object {{\r\n\
+        Write-Log \"Stopping remaining SpireVisor PID=$($_.Id)\"\r\n\
+        Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue\r\n\
+    }}\r\n\
+    $existingExe = Resolve-TargetExe\r\n\
+    Wait-ForTargetUnlock $existingExe\r\n\
+    Unblock-File -LiteralPath $setup -ErrorAction SilentlyContinue\r\n\
+    $exitCode = -1\r\n\
+    for ($attempt = 1; $attempt -le 2; $attempt++) {{\r\n\
+        Write-Log \"Launching silent installer (attempt $attempt): $setup /S\"\r\n\
+        $proc = Start-Process -FilePath $setup -ArgumentList '/S' -WorkingDirectory $env:TEMP -Wait -PassThru -ErrorAction Stop\r\n\
+        $exitCode = if ($proc) {{ $proc.ExitCode }} else {{ -1 }}\r\n\
+        Write-Log \"Silent installer attempt $attempt exited with code $exitCode\"\r\n\
+        if ($exitCode -eq 0) {{ break }}\r\n\
+        Start-Sleep -Seconds 2\r\n\
+        Get-Process -Name 'SpireVisor' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue\r\n\
+        Wait-ForTargetUnlock $existingExe\r\n\
+    }}\r\n\
+    if ($exitCode -eq 0) {{\r\n\
+        $targetExe = Resolve-TargetExe\r\n\
+        if ($targetExe) {{\r\n\
+            Write-Log \"Relaunching updated app: $targetExe\"\r\n\
+            Start-Process -FilePath $targetExe -WorkingDirectory (Split-Path -Parent $targetExe)\r\n\
+        }} else {{\r\n\
+            Write-Log \"Installed successfully, but SpireVisor.exe path could not be resolved\"\r\n\
+        }}\r\n\
+    }} else {{\r\n\
+        Write-Log \"Silent install failed (code $exitCode); launching interactive installer fallback\"\r\n\
+        Start-Process -FilePath $setup -WorkingDirectory $env:TEMP\r\n\
+    }}\r\n\
+}} catch {{\r\n\
+    Write-Log \"Updater exception: $($_.Exception.Message)\"\r\n\
+    try {{\r\n\
+        if (Test-Path -LiteralPath $setup) {{\r\n\
+            Start-Process -FilePath $setup -WorkingDirectory $env:TEMP\r\n\
+        }}\r\n\
+    }} catch {{}}\r\n\
+}} finally {{\r\n\
+    Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue\r\n\
+}}\r\n",
+        pid = pid,
+        setup = ps_single_quote(setup_str),
+        fallback = ps_single_quote(fallback_exe),
+        log_file = ps_single_quote(log_str),
+    )
+}
+
 #[cfg(target_os = "windows")]
-fn launch_windows_installer(installer_path: &Path) -> Result<InstallAction, String> {
+fn launch_windows_installer(installer_path: &Path, data_dir: &Path) -> Result<InstallAction, String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
@@ -642,46 +787,17 @@ fn launch_windows_installer(installer_path: &Path) -> Result<InstallAction, Stri
         .ok()
         .and_then(|p| p.to_str().map(str::to_owned))
         .unwrap_or_default();
+    let log_path = data_dir.join("logs").join("updater.log");
+    let log_str = log_path.to_string_lossy();
     let pid = std::process::id();
 
-    let script = format!(
-        "\u{FEFF}$oldPid = {pid}\r\n\
-$setup = {setup}\r\n\
-$fallbackExe = {fallback}\r\n\
-try {{\r\n\
-    Wait-Process -Id $oldPid -Timeout 15 -ErrorAction SilentlyContinue\r\n\
-    Start-Sleep -Milliseconds 400\r\n\
-    $proc = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru\r\n\
-    if ($proc.ExitCode -eq 0) {{\r\n\
-        $targetExe = $null\r\n\
-        $regDir = (Get-ItemProperty -Path 'HKCU:\\Software\\Spire Visor' -Name 'InstallDir' -ErrorAction SilentlyContinue).InstallDir\r\n\
-        if ($regDir) {{\r\n\
-            $candidate = Join-Path $regDir 'SpireVisor.exe'\r\n\
-            if (Test-Path -LiteralPath $candidate) {{ $targetExe = $candidate }}\r\n\
-        }}\r\n\
-        if (-not $targetExe -and $env:LOCALAPPDATA) {{\r\n\
-            $candidate = Join-Path $env:LOCALAPPDATA 'Programs\\Spire Visor\\SpireVisor.exe'\r\n\
-            if (Test-Path -LiteralPath $candidate) {{ $targetExe = $candidate }}\r\n\
-        }}\r\n\
-        if (-not $targetExe -and $fallbackExe -and (Test-Path -LiteralPath $fallbackExe)) {{\r\n\
-            $targetExe = $fallbackExe\r\n\
-        }}\r\n\
-        if ($targetExe) {{\r\n\
-            Start-Process -FilePath $targetExe\r\n\
-        }}\r\n\
-    }}\r\n\
-}} finally {{\r\n\
-    Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue\r\n\
-}}\r\n",
-        pid = pid,
-        setup = ps_single_quote(setup_str),
-        fallback = ps_single_quote(&fallback_exe),
-    );
-
-    let script_path = std::env::temp_dir().join(format!("spire-visor-update-{pid}.ps1"));
+    let script = build_windows_update_script(pid, setup_str, &fallback_exe, &log_str);
+    let temp_dir = std::env::temp_dir();
+    let script_path = temp_dir.join(format!("spire-visor-update-{pid}.ps1"));
     fs::write(&script_path, script.as_bytes()).map_err(|e| e.to_string())?;
 
     Command::new("powershell.exe")
+        .current_dir(&temp_dir)
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -844,6 +960,8 @@ pub struct AppUpdater {
     tx: Sender<UpdaterEvent>,
     rx: Receiver<UpdaterEvent>,
     dismissed_tag: Option<String>,
+    dismissed_error: bool,
+    installing_since: Option<Instant>,
 }
 
 impl AppUpdater {
@@ -857,6 +975,8 @@ impl AppUpdater {
             tx,
             rx,
             dismissed_tag: None,
+            dismissed_error: false,
+            installing_since: None,
         }
     }
 
@@ -869,11 +989,28 @@ impl AppUpdater {
         )
     }
 
+    pub fn is_installing(&self) -> bool {
+        matches!(self.state, UpdateState::Installing { .. })
+    }
+
+    /// Returns `true` when the app has been waiting to exit for an in-flight install longer than
+    /// `grace` (guards against a dropped `ViewportCommand::Close` on Windows).
+    pub fn installing_timed_out(&self, grace: Duration) -> bool {
+        self.is_installing()
+            && self
+                .installing_since
+                .is_some_and(|started| started.elapsed() >= grace)
+    }
+
     pub fn dismiss_banner(&mut self) {
-        if let UpdateState::Available(info)
-        | UpdateState::ReadyToInstall { info, .. } = &self.state
-        {
-            self.dismissed_tag = Some(info.tag.clone());
+        match &self.state {
+            UpdateState::Available(info) | UpdateState::ReadyToInstall { info, .. } => {
+                self.dismissed_tag = Some(info.tag.clone());
+            }
+            UpdateState::Error(_) => {
+                self.dismissed_error = true;
+            }
+            _ => {}
         }
     }
 
@@ -883,13 +1020,26 @@ impl AppUpdater {
                 self.dismissed_tag.as_deref() != Some(info.tag.as_str())
             }
             UpdateState::Downloading { .. } | UpdateState::Installing { .. } => true,
+            UpdateState::Error(_) => !self.dismissed_error,
             _ => false,
         }
     }
 
     pub fn check(&mut self, silent: bool) {
-        if self.offline || self.busy() {
+        if self.busy() {
             return;
+        }
+        if self.offline {
+            if !silent {
+                self.dismissed_error = false;
+                self.state =
+                    UpdateState::Error("Offline mode: update check is disabled.".to_owned());
+            }
+            return;
+        }
+        if !silent {
+            self.dismissed_tag = None;
+            self.dismissed_error = false;
         }
         self.state = UpdateState::Checking { silent };
         let tx = self.tx.clone();
@@ -903,20 +1053,28 @@ impl AppUpdater {
     }
 
     /// Download the available update and automatically launch the installer once verified.
-    pub fn download_and_install(&mut self) {
+    /// Returns `true` if an already-verified installer was launched immediately and the app should exit.
+    pub fn download_and_install(&mut self) -> bool {
         if self.offline {
-            return;
+            self.dismissed_error = false;
+            self.state =
+                UpdateState::Error("Offline mode: update download is disabled.".to_owned());
+            return false;
         }
         let info = match &self.state {
             UpdateState::Available(info) => info.clone(),
             UpdateState::ReadyToInstall { .. } => {
-                return;
+                return self.install_ready();
             }
-            _ => return,
+            _ => return false,
         };
+        self.dismissed_tag = None;
+        self.dismissed_error = false;
         if info.asset.is_none() {
-            let _ = open_external_url(&info.release_url);
-            return;
+            if let Err(err) = open_external_url(&info.release_url) {
+                self.state = UpdateState::Error(err);
+            }
+            return false;
         }
         let total = info.asset.as_ref().map_or(0, |a| a.size);
         self.state = UpdateState::Downloading {
@@ -949,6 +1107,7 @@ impl AppUpdater {
             });
             ctx.request_repaint_of(ViewportId::ROOT);
         });
+        false
     }
 
     /// Launch the already-downloaded verified installer. Returns `true` if the app should exit now.
@@ -960,14 +1119,16 @@ impl AppUpdater {
             } => (info.clone(), installer_path.clone()),
             _ => return false,
         };
-        match launch_installer(&path) {
+        match launch_installer(&path, &self.data_dir) {
             Ok(InstallAction::ExitForRestart) => {
+                self.installing_since = Some(Instant::now());
                 self.state = UpdateState::Installing {
                     version: info.version,
                 };
                 true
             }
             Ok(InstallAction::ManualReveal(p)) => {
+                self.installing_since = None;
                 self.state = UpdateState::ManualReady {
                     version: info.version,
                     path: p,
@@ -975,6 +1136,8 @@ impl AppUpdater {
                 false
             }
             Err(err) => {
+                self.installing_since = None;
+                self.dismissed_error = false;
                 self.state = UpdateState::Error(err);
                 false
             }
@@ -988,6 +1151,7 @@ impl AppUpdater {
             match event {
                 UpdaterEvent::Checked { silent, result } => match result {
                     Ok(CheckOutcome::UpdateAvailable(info)) => {
+                        self.dismissed_error = false;
                         self.state = UpdateState::Available(info);
                     }
                     Ok(CheckOutcome::UpToDate { latest, .. }) => {
@@ -998,6 +1162,7 @@ impl AppUpdater {
                         };
                     }
                     Err(err) => {
+                        self.dismissed_error = false;
                         self.state = if silent {
                             UpdateState::Idle
                         } else {
@@ -1037,6 +1202,7 @@ impl AppUpdater {
                         }
                     }
                     Err(err) => {
+                        self.dismissed_error = false;
                         self.state = UpdateState::Error(err);
                     }
                 },
@@ -1278,5 +1444,32 @@ mod tests {
             other => panic!("expected fallback update available, got {other:?}"),
         }
         let _ = server.join();
+    }
+
+    #[test]
+    fn windows_update_script_avoids_tree_kill_and_has_retry_and_logging() {
+        let script = build_windows_update_script(
+            4242,
+            r"C:\Users\me\AppData\Roaming\spire-visor\updates\3.3.6-Setup.exe",
+            r"C:\Users\me\AppData\Local\Programs\Spire Visor\SpireVisor.exe",
+            r"C:\Users\me\AppData\Roaming\spire-visor\logs\updater.log",
+        );
+        assert!(script.contains("Set-Location -LiteralPath $env:TEMP"));
+        assert!(script.contains("Unblock-File -LiteralPath $setup"));
+        assert!(script.contains("Wait-ForTargetUnlock"));
+        assert!(script.contains("for ($attempt = 1; $attempt -le 2; $attempt++)"));
+        assert!(script.contains("launching interactive installer fallback"));
+        assert!(!script.contains("taskkill"));
+        assert!(!script.contains("/T"));
+    }
+
+    #[test]
+    fn error_banner_stays_visible_until_dismissed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut updater = AppUpdater::new(egui::Context::default(), dir.path().to_path_buf(), false);
+        updater.state = UpdateState::Error("Download HTTP 502".into());
+        assert!(updater.banner_visible());
+        updater.dismiss_banner();
+        assert!(!updater.banner_visible());
     }
 }

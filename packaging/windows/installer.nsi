@@ -47,10 +47,11 @@ VIAddVersionKey /LANG=0 "LegalCopyright" "${APP}"
 !insertmacro MUI_LANGUAGE "English"
 
 !macro CloseApp
-  ; The app keeps running in the tray, so close every copy before touching its files.
-  nsExec::Exec 'taskkill /F /T /IM "${EXE}"'
+  ; Terminate running SpireVisor instances without /T so an installer spawned by
+  ; the detached updater helper cannot terminate its own ancestor process tree.
+  nsExec::Exec 'taskkill /F /IM "${EXE}"'
   Pop $0
-  Sleep 1500
+  Sleep 1000
 !macroend
 
 !macro RemoveProgramFiles
@@ -81,9 +82,22 @@ VIAddVersionKey /LANG=0 "LegalCopyright" "${APP}"
 Section "Install"
   !insertmacro CloseApp
   SetOutPath "$INSTDIR"
+  SetOverwrite on
   !insertmacro RemoveProgramFiles
   RMDir /r "$INSTDIR\spirenet-server"
+  ClearErrors
   File "${SOURCE}\${EXE}"
+  IfErrors 0 exe_written
+    ; Transient file lock (antivirus or exiting handle): stop any remaining copy and retry once.
+    nsExec::Exec 'taskkill /F /IM "${EXE}"'
+    Pop $0
+    Sleep 2000
+    ClearErrors
+    File "${SOURCE}\${EXE}"
+    IfErrors 0 exe_written
+      SetErrorLevel 2
+      Abort "Failed to overwrite ${EXE}"
+  exe_written:
   SetOutPath "$INSTDIR\spirenet-server"
   File /r "${SOURCE}\spirenet-server\*.*"
   SetOutPath "$INSTDIR"
