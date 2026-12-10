@@ -86,10 +86,67 @@ jobs:
           python-version: '3.12'
       - name: Ensure macOS build tools and stable Rust
         run: |
-          if ! xcrun clang --version >/dev/null 2>&1; then
-            echo "::error::Xcode Command Line Tools (clang) are missing or the Xcode license is not accepted on this self-hosted macOS runner. Run 'xcode-select --install' (or 'sudo xcodebuild -license accept') on the runner host."
-            exit 1
+          ensure_clang() {
+            xcrun clang --version >/dev/null 2>&1
+          }
+
+          if ! ensure_clang; then
+            echo "Default xcrun clang check failed:"
+            xcrun clang --version 2>&1 || true
+
+            if [ -x /Library/Developer/CommandLineTools/usr/bin/clang ] \
+               && DEVELOPER_DIR=/Library/Developer/CommandLineTools xcrun clang --version >/dev/null 2>&1; then
+              export DEVELOPER_DIR=/Library/Developer/CommandLineTools
+              echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+              echo "Using existing Command Line Tools at $DEVELOPER_DIR"
+            fi
           fi
+
+          if ! ensure_clang; then
+            for xcode_dev in /Applications/Xcode*.app/Contents/Developer; do
+              [ -d "$xcode_dev" ] || continue
+              if DEVELOPER_DIR="$xcode_dev" xcrun clang --version >/dev/null 2>&1; then
+                export DEVELOPER_DIR="$xcode_dev"
+                echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+                echo "Using existing Xcode at $DEVELOPER_DIR"
+                break
+              elif sudo -n true 2>/dev/null; then
+                echo "Attempting to accept Xcode license for $xcode_dev..."
+                sudo -n env DEVELOPER_DIR="$xcode_dev" xcodebuild -license accept || true
+                if DEVELOPER_DIR="$xcode_dev" xcrun clang --version >/dev/null 2>&1; then
+                  export DEVELOPER_DIR="$xcode_dev"
+                  echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+                  echo "Using existing Xcode at $DEVELOPER_DIR"
+                  break
+                fi
+              fi
+            done
+          fi
+
+          if ! ensure_clang; then
+            if sudo -n true 2>/dev/null; then
+              echo "Installing Xcode Command Line Tools via softwareupdate..."
+              clt_flag=/tmp/.com.apple.dt.CommandLineTools.installondemand.in-progress
+              touch "$clt_flag"
+              clt_label="$(softwareupdate -l 2>&1 | sed -n 's/^[[:space:]]*\*[[:space:]]*\(Label:[[:space:]]*\)\{0,1\}\(Command Line Tools.*\)$/\2/p' | sed 's/[[:space:]]*$//' | sort -V | tail -n 1)"
+              if [ -n "$clt_label" ]; then
+                echo "Found softwareupdate package: $clt_label"
+                sudo -n softwareupdate -i "$clt_label" --verbose
+              else
+                echo "No Command Line Tools package reported by softwareupdate -l"
+              fi
+              rm -f "$clt_flag"
+              if [ -d /Library/Developer/CommandLineTools ]; then
+                sudo -n xcode-select -s /Library/Developer/CommandLineTools || true
+                export DEVELOPER_DIR=/Library/Developer/CommandLineTools
+                echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+              fi
+            else
+              echo "::error::Xcode Command Line Tools are not installed and passwordless sudo is unavailable. Run 'xcode-select --install' on the runner host."
+            fi
+          fi
+
+          xcrun clang --version
           cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
           if ! command -v rustup >/dev/null 2>&1; then
             echo "rustup not found on self-hosted runner; installing rustup..."
