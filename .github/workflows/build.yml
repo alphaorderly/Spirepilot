@@ -70,7 +70,7 @@ jobs:
     runs-on: self-hosted
     timeout-minutes: 45
     steps:
-      - name: Configure self-hosted macOS PATH
+      - name: Configure self-hosted macOS environment
         run: |
           cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
           for dir in /usr/local/bin /opt/homebrew/sbin /opt/homebrew/bin /usr/local/opt/rustup/bin /opt/homebrew/opt/rustup/bin "$cargo_bin"; do
@@ -78,6 +78,9 @@ jobs:
               echo "$dir" >> "$GITHUB_PATH"
             fi
           done
+          cargo_target_dir="$HOME/.cache/spire-visor/cargo-target"
+          mkdir -p "$cargo_target_dir"
+          echo "CARGO_TARGET_DIR=$cargo_target_dir" >> "$GITHUB_ENV"
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
@@ -158,11 +161,6 @@ jobs:
           rustup override set stable
           rustc -vV
           cargo -V
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: release
-          cache-on-failure: true
       - name: Build native package
         env:
           SPIRE_VISOR_BUILD_SHA: ${{ github.sha }}
