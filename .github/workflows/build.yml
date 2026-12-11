@@ -22,8 +22,12 @@ jobs:
         run: |
           $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
           $cargoBin = Join-Path $cargoHome 'bin'
+          $baseCache = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { $env:USERPROFILE }
+          $toolsRoot = Join-Path $baseCache 'spire-visor\tools'
           $extraDirs = @(
             $cargoBin,
+            (Join-Path $toolsRoot 'nsis-3.11'),
+            (Join-Path $toolsRoot '7zip-26.06'),
             "${env:ProgramFiles(x86)}\NSIS",
             "${env:ProgramFiles}\NSIS",
             "${env:ProgramFiles}\7-Zip",
@@ -34,7 +38,6 @@ jobs:
               $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
             }
           }
-          $baseCache = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { $env:USERPROFILE }
           $cargoTargetDir = Join-Path $baseCache 'spire-visor\cargo-target'
           New-Item -ItemType Directory -Force -Path $cargoTargetDir | Out-Null
           "CARGO_TARGET_DIR=$cargoTargetDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
@@ -47,12 +50,15 @@ jobs:
       - name: Ensure stable Rust
         shell: powershell
         run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
           $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
           $cargoBin = Join-Path $cargoHome 'bin'
           if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
             Write-Host 'rustup not found on self-hosted Windows runner; installing rustup...'
             $installer = Join-Path $env:RUNNER_TEMP 'rustup-init.exe'
-            Invoke-WebRequest 'https://win.rustup.rs/x86_64' -OutFile $installer
+            Invoke-WebRequest -UseBasicParsing 'https://win.rustup.rs/x86_64' -OutFile $installer
             & $installer -y --default-toolchain stable --profile minimal --no-modify-path
             if ($LASTEXITCODE -ne 0) { throw 'rustup installation failed' }
             $env:PATH = "$cargoBin;$env:PATH"
@@ -64,27 +70,93 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'rustup override failed' }
           rustc -vV
           cargo -V
-      - name: Install Windows packaging tool
+      - name: Ensure Windows packaging tools
         shell: powershell
         run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+          $baseCache = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { $env:RUNNER_TEMP }
+          $toolsRoot = Join-Path $baseCache 'spire-visor\tools'
+          New-Item -ItemType Directory -Force -Path $toolsRoot | Out-Null
+
+          # Ensure portable NSIS (makensis.exe) without requiring administrator privileges.
+          $nsisDir = Join-Path $toolsRoot 'nsis-3.11'
           $nsisExe = @(
+            (Get-Command makensis -ErrorAction SilentlyContinue).Source,
+            (Join-Path $nsisDir 'makensis.exe'),
             "${env:ProgramFiles(x86)}\NSIS\makensis.exe",
             "${env:ProgramFiles}\NSIS\makensis.exe"
-          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
-          if (-not $nsisExe -and -not (Get-Command makensis -ErrorAction SilentlyContinue)) {
-            if (Get-Command choco -ErrorAction SilentlyContinue) {
-              choco install nsis -y --no-progress
-            } elseif (Get-Command winget -ErrorAction SilentlyContinue) {
-              winget install --id NSIS.NSIS -e --silent --accept-package-agreements --accept-source-agreements
-            } else {
-              throw 'NSIS (makensis.exe) is missing and neither choco nor winget is available.'
+          ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+
+          if (-not $nsisExe) {
+            Write-Host 'NSIS not found; downloading portable NSIS 3.11 into user cache...'
+            $nsisZip = Join-Path $env:RUNNER_TEMP 'nsis-3.11.zip'
+            $nsisStage = Join-Path $toolsRoot '.nsis-3.11-stage'
+            Invoke-WebRequest -UseBasicParsing -UserAgent 'curl/8.0' `
+              'https://downloads.sourceforge.net/project/nsis/NSIS%203/3.11/nsis-3.11.zip' `
+              -OutFile $nsisZip
+            if ((Get-FileHash $nsisZip -Algorithm SHA256).Hash -ne 'C7D27F780DDB6CFFB4730138CD1591E841F4B7EDB155856901CDF5F214394FA1') {
+              throw 'NSIS 3.11 checksum mismatch'
             }
-          }
-          foreach ($dir in @("${env:ProgramFiles(x86)}\NSIS", "${env:ProgramFiles}\NSIS")) {
-            if (Test-Path $dir) {
-              $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            if (Test-Path $nsisStage) { Remove-Item -Recurse -Force $nsisStage }
+            Expand-Archive -Path $nsisZip -DestinationPath $nsisStage -Force
+            $extracted = Join-Path $nsisStage 'nsis-3.11'
+            if (-not (Test-Path (Join-Path $extracted 'makensis.exe'))) {
+              throw 'Portable NSIS archive did not contain nsis-3.11\makensis.exe'
             }
+            if (Test-Path $nsisDir) { Remove-Item -Recurse -Force $nsisDir }
+            Move-Item -Path $extracted -Destination $nsisDir
+            Remove-Item -Recurse -Force $nsisStage
+            Remove-Item -Force $nsisZip
+            $nsisExe = Join-Path $nsisDir 'makensis.exe'
           }
+          (Split-Path -Parent $nsisExe) | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "MAKENSIS=$nsisExe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Using NSIS: $nsisExe"
+          & $nsisExe /VERSION
+          if ($LASTEXITCODE -ne 0) { throw 'makensis /VERSION failed' }
+
+          # Ensure full portable 7-Zip (7z.exe + 7z.dll) for Mesa .7z and NSIS smoke-test extraction.
+          $sevenZipDir = Join-Path $toolsRoot '7zip-26.06'
+          $sevenZipExe = @(
+            (Get-Command 7z -ErrorAction SilentlyContinue).Source,
+            (Join-Path $sevenZipDir '7z.exe'),
+            "${env:ProgramFiles}\7-Zip\7z.exe",
+            "${env:ProgramFiles(x86)}\7-Zip\7z.exe"
+          ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+
+          if (-not $sevenZipExe) {
+            Write-Host '7-Zip not found; downloading portable 7-Zip 26.06 into user cache...'
+            $sevenZr = Join-Path $env:RUNNER_TEMP '7zr.exe'
+            $sevenZipInstaller = Join-Path $env:RUNNER_TEMP '7z2606-x64.exe'
+            $sevenZipStage = Join-Path $toolsRoot '.7zip-26.06-stage'
+            Invoke-WebRequest -UseBasicParsing `
+              'https://github.com/ip7z/7zip/releases/download/26.06/7zr.exe' `
+              -OutFile $sevenZr
+            if ((Get-FileHash $sevenZr -Algorithm SHA256).Hash -ne 'E80DB2DAD715A6C5ADABE292D31ED54E11F4E9B99CA349827B50573B175891BC') {
+              throw '7zr.exe checksum mismatch'
+            }
+            Invoke-WebRequest -UseBasicParsing `
+              'https://github.com/ip7z/7zip/releases/download/26.06/7z2606-x64.exe' `
+              -OutFile $sevenZipInstaller
+            if ((Get-FileHash $sevenZipInstaller -Algorithm SHA256).Hash -ne '9B697F65ECC2D9B0152F5EE96D72DDE522A7827690349D9307935DACF40F42EC') {
+              throw '7z2606-x64.exe checksum mismatch'
+            }
+            if (Test-Path $sevenZipStage) { Remove-Item -Recurse -Force $sevenZipStage }
+            New-Item -ItemType Directory -Force -Path $sevenZipStage | Out-Null
+            & $sevenZr x $sevenZipInstaller "-o$sevenZipStage" -y | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw '7-Zip portable extraction failed' }
+            if (-not (Test-Path (Join-Path $sevenZipStage '7z.exe')) -or -not (Test-Path (Join-Path $sevenZipStage '7z.dll'))) {
+              throw 'Extracted 7-Zip directory is missing 7z.exe or 7z.dll'
+            }
+            if (Test-Path $sevenZipDir) { Remove-Item -Recurse -Force $sevenZipDir }
+            Move-Item -Path $sevenZipStage -Destination $sevenZipDir
+            Remove-Item -Force $sevenZr, $sevenZipInstaller
+            $sevenZipExe = Join-Path $sevenZipDir '7z.exe'
+          }
+          (Split-Path -Parent $sevenZipExe) | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          Write-Host "Using 7-Zip: $sevenZipExe"
       - name: Build native package
         shell: powershell
         env:
@@ -93,28 +165,23 @@ jobs:
       - name: Provide software OpenGL on the Windows CI runner
         shell: powershell
         run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
           $baseCache = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { $env:RUNNER_TEMP }
           $driver = Join-Path $baseCache 'spire-visor\mesa-26.3.1'
           $glPath = Join-Path $driver 'x64\opengl32.dll'
           if (-not (Test-Path $glPath)) {
-            $sevenZip = (Get-Command 7z -ErrorAction SilentlyContinue).Source
-            if (-not $sevenZip) {
-              $sevenZip = @("${env:ProgramFiles}\7-Zip\7z.exe", "${env:ProgramFiles(x86)}\7-Zip\7z.exe") |
-                Where-Object { Test-Path $_ } | Select-Object -First 1
-            }
-            if (-not $sevenZip) {
-              if (Get-Command choco -ErrorAction SilentlyContinue) {
-                choco install 7zip -y --no-progress
-              } elseif (Get-Command winget -ErrorAction SilentlyContinue) {
-                winget install --id 7zip.7zip -e --silent --accept-package-agreements --accept-source-agreements
-              }
-              $sevenZip = @((Get-Command 7z -ErrorAction SilentlyContinue).Source, "${env:ProgramFiles}\7-Zip\7z.exe", "${env:ProgramFiles(x86)}\7-Zip\7z.exe") |
-                Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
-              if (-not $sevenZip) { throw '7-Zip (7z.exe) is required to extract Mesa software OpenGL.' }
-            }
+            $sevenZip = @(
+              (Get-Command 7z -ErrorAction SilentlyContinue).Source,
+              (Join-Path $baseCache 'spire-visor\tools\7zip-26.06\7z.exe'),
+              "${env:ProgramFiles}\7-Zip\7z.exe",
+              "${env:ProgramFiles(x86)}\7-Zip\7z.exe"
+            ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+            if (-not $sevenZip) { throw '7-Zip (7z.exe) is required to extract Mesa software OpenGL.' }
             $archive = Join-Path $env:RUNNER_TEMP 'mesa.7z'
-            Invoke-WebRequest 'https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-msvc.7z' -OutFile $archive
-            if ((Get-FileHash $archive).Hash -ne '64E84CF13D67DD354640BF443ED0445E6A83AFD06A5729F0750B3744D633B3F1') { throw 'Mesa checksum mismatch' }
+            Invoke-WebRequest -UseBasicParsing 'https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-msvc.7z' -OutFile $archive
+            if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne '64E84CF13D67DD354640BF443ED0445E6A83AFD06A5729F0750B3744D633B3F1') { throw 'Mesa checksum mismatch' }
             New-Item -ItemType Directory -Force -Path $driver | Out-Null
             & $sevenZip x $archive "-o$driver" 'x64/*' -y | Out-Null
             if ($LASTEXITCODE -ne 0) { throw 'Mesa extraction failed' }
