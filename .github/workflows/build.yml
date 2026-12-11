@@ -26,6 +26,7 @@ jobs:
           $toolsRoot = Join-Path $baseCache 'spire-visor\tools'
           $extraDirs = @(
             $cargoBin,
+            (Join-Path $toolsRoot 'python-3.12.10'),
             (Join-Path $toolsRoot 'nsis-3.11'),
             (Join-Path $toolsRoot '7zip-26.06'),
             "${env:ProgramFiles(x86)}\NSIS",
@@ -44,9 +45,6 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
-        with:
-          python-version: '3.12'
       - name: Ensure stable Rust
         shell: powershell
         run: |
@@ -79,6 +77,33 @@ jobs:
           $baseCache = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { $env:RUNNER_TEMP }
           $toolsRoot = Join-Path $baseCache 'spire-visor\tools'
           New-Item -ItemType Directory -Force -Path $toolsRoot | Out-Null
+
+          # Ensure portable Python 3.12 without requiring administrator privileges.
+          $pyDir = Join-Path $toolsRoot 'python-3.12.10'
+          $pyExe = Join-Path $pyDir 'python.exe'
+          if (-not (Test-Path $pyExe)) {
+            Write-Host 'Portable Python 3.12.10 not found; downloading embeddable package into user cache...'
+            $pyZip = Join-Path $env:RUNNER_TEMP 'python-3.12.10-embed-amd64.zip'
+            $pyStage = Join-Path $toolsRoot '.python-3.12.10-stage'
+            Invoke-WebRequest -UseBasicParsing `
+              'https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip' `
+              -OutFile $pyZip
+            if ((Get-FileHash $pyZip -Algorithm SHA256).Hash -ne '4ACBED6DD1C744B0376E3B1CF57CE906F9DC9E95E68824584C8099A63025A3C3') {
+              throw 'Python 3.12.10 embeddable checksum mismatch'
+            }
+            if (Test-Path $pyStage) { Remove-Item -Recurse -Force $pyStage }
+            Expand-Archive -Path $pyZip -DestinationPath $pyStage -Force
+            if (-not (Test-Path (Join-Path $pyStage 'python.exe'))) {
+              throw 'Portable Python archive did not contain python.exe'
+            }
+            if (Test-Path $pyDir) { Remove-Item -Recurse -Force $pyDir }
+            Move-Item -Path $pyStage -Destination $pyDir
+            Remove-Item -Force $pyZip
+          }
+          $pyDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          Write-Host "Using Python: $pyExe"
+          & $pyExe --version
+          if ($LASTEXITCODE -ne 0) { throw 'python --version failed' }
 
           # Ensure portable NSIS (makensis.exe) without requiring administrator privileges.
           $nsisDir = Join-Path $toolsRoot 'nsis-3.11'
