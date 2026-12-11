@@ -81,10 +81,8 @@ internal sealed class InfoHoverTooltip : IDisposable {
 
         if (lastBorderAccent != accent) {
             bool danger = accent.R > 0.78f && accent.G < 0.60f;
-            bool gold = accent.R > 0.78f && accent.G > 0.60f;
             box.AddThemeStyleboxOverride("panel",
                 danger ? HudSkins.PanelDanger(20, 16, 0.98f)
-                : gold ? HudSkins.PanelGold(20, 16, 0.98f)
                 : HudSkins.Tooltip(20, 16));
             lastBorderAccent = accent;
         }

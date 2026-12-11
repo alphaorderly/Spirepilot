@@ -89,9 +89,9 @@ internal sealed class CompactEnergyBar {
             if (lo == "fool" || lo == "the_fool") {
                 nextShowMelody = true;
                 try {
-                    nextWah = MelodyCmd.PlayedThisTurn(player, CardTag.Wah);
-                    nextCho = MelodyCmd.PlayedThisTurn(player, CardTag.Cho);
-                    nextKi = MelodyCmd.PlayedThisTurn(player, CardTag.Ki);
+                    nextWah = MelodyCmd.HasMelody(player, CardTag.Wah);
+                    nextCho = MelodyCmd.HasMelody(player, CardTag.Cho);
+                    nextKi = MelodyCmd.HasMelody(player, CardTag.Ki);
                 } catch (Exception) { }
             }
         }

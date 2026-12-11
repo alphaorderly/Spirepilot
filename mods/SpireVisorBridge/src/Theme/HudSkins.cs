@@ -82,6 +82,7 @@ internal static class HudSkins {
     // Official STS2 res:// UI textures
     public static Texture2D? OfficialHoverTip => HudIcons.LoadGame("res://images/ui/hover_tip.png");
     public static Texture2D? OfficialTinyNinePatch => HudIcons.LoadGame("res://images/ui/tiny_nine_patch.png");
+    public static Texture2D? OfficialRewardBanner => HudIcons.LoadGame("res://images/ui/reward_screen/reward_banner.png");
     public static Texture2D? OfficialRewardButton => HudIcons.LoadGame("res://images/ui/reward_screen/reward_item_button.png");
     public static Texture2D? OfficialSkipButton => HudIcons.LoadGame("res://images/ui/reward_screen/reward_skip_button.png");
     public static Texture2D? OfficialColorTabBar => HudIcons.LoadGame("res://images/ui/color_tab_bar.png");
@@ -190,6 +191,52 @@ internal static class HudSkins {
                 tint ?? new Color(1f, 1f, 1f, 0.98f), HudStyle.StsTealDeep, HudStyle.Gold);
         }
         return Panel(padH, padV, 0.98f);
+    }
+
+    // Authentic STS2 chiseled dark-slate stone panel for RunHudView & details drawer (replaces boxy yellow-rim panel)
+    public static StyleBox CoachPanel(float padH = 18, float padV = 14, float alpha = 0.97f) {
+        var official = OfficialHoverTip;
+        if (HudIcons.Safe(official) != null) {
+            return NinePatch(official, 20, 18, 20, 18, padH, padV,
+                new Color(1f, 1f, 1f, alpha), HudStyle.StsTealDeep, HudStyle.StsRim);
+        }
+        return Panel(padH, padV, alpha);
+    }
+
+    // Sculpted 3-slice hexagonal bronze-gold / slate header bar (preserves crisp 1:1 beveled hex caps at any height)
+    internal sealed class HexPlaqueBar : MarginContainer {
+        private bool gold;
+        private bool visibleFrame = true;
+
+        public HexPlaqueBar(int padH = 16, int padV = 5) {
+            MouseFilter = MouseFilterEnum.Ignore;
+            AddThemeConstantOverride("margin_left", padH);
+            AddThemeConstantOverride("margin_right", padH);
+            AddThemeConstantOverride("margin_top", padV);
+            AddThemeConstantOverride("margin_bottom", padV);
+            Draw += OnDraw;
+        }
+
+        public void SetMode(bool isGold, bool showFrame) {
+            if (gold == isGold && visibleFrame == showFrame) return;
+            gold = isGold;
+            visibleFrame = showFrame;
+            QueueRedraw();
+        }
+
+        private void OnDraw() {
+            if (!visibleFrame || Size.X < 12f || Size.Y < 8f) return;
+            var rect = new Rect2(Vector2.Zero, Size);
+            var tex = gold ? CombatEndTurnGoldTex : CombatEndTurnSlateTex;
+            if (HudIcons.Safe(tex) != null) {
+                DrawHorizontal3Slice(this, tex, new Rect2(rect.Position + new Vector2(0f, 1.5f), rect.Size), 34f, 34f,
+                    new Color(0f, 0f, 0f, 0.42f));
+                DrawHorizontal3Slice(this, tex, rect, 34f, 34f,
+                    gold ? new Color(1.03f, 1.0f, 0.95f, 0.98f) : new Color(0.95f, 0.98f, 1.0f, 0.92f));
+            } else {
+                DrawStyleBox(gold ? PillGold() : PillSlate(), rect);
+            }
+        }
     }
 
     // Crisp chamfered co-op party card frame (uses small-chamfer 9-patch — zero diagonal stretch artifacts!)

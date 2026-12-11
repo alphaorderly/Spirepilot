@@ -520,9 +520,12 @@ internal sealed partial class RunHud {
                     .Distinct()
                     .ToArray();
                 string? hoverBody = hoverLines.Length > 0 ? string.Join("\n", hoverLines) : null;
+                string? crest = picked && !skip && !leave && screen is "reward" or "upgrade" or "selection"
+                    ? (pickIdx >= 0 ? L($"추천 #{pickIdx + 1}", $"PICK #{pickIdx + 1}") : L("추천", "PICK"))
+                    : null;
                 marks.Add(new(node, caption, picked || inBundle, Note: condition, Skip: skip || leave,
                     Row: (screen == "shop" && !(leave && picked)) ? null : (caption.Length > 0 ? (name + "  " + caption + (string.IsNullOrEmpty(condition) ? "" : "\n" + condition)) : null),
-                    Tier: ins?.Tier, HoverTitle: name, HoverBody: hoverBody, OptionKey: key));
+                    Tier: ins?.Tier, HoverTitle: name, HoverBody: hoverBody, OptionKey: key, Crest: crest));
             }
             if (opened != Guide) continue;
             string heading = (picked ? (pickIdx >= 0 ? $"[#{pickIdx + 1}] " : "[#1] ") : "") + name + (!Available(option) ? L(" · 선택 불가"," · Unavailable") : "");

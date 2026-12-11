@@ -14,7 +14,9 @@ internal sealed class RunHudView : IDisposable {
     private readonly ScrollContainer dockScroll = new() { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
     private readonly VBoxContainer dock = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
 
+    private readonly HudSkins.HexPlaqueBar headerBar = new(15, 4);
     private readonly HBoxContainer headingRow = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
+    private readonly TextureRect headerStar = HudIcons.MakeIcon(HudIcons.PickStar, 14);
     private readonly Label source = HudStyle.OutlinedLabel(false, 2);
     private readonly Label tabBadge = HudStyle.OutlinedLabel(true, 2);
 
@@ -34,7 +36,8 @@ internal sealed class RunHudView : IDisposable {
     private readonly Label cost = HudStyle.OutlinedLabel(true, 2);
     private readonly Label summary = HudStyle.Label();
 
-    private readonly Control metricRule = HudSkins.MakeDivider(8f, 0.65f);
+    private readonly Control metricRule = HudSkins.MakeDivider(9f, 0.78f);
+    private readonly PanelContainer metricsTray = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
     private readonly HFlowContainer metrics = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
     private readonly List<(HBoxContainer Row, Label Name, Label Value)> cells = new();
 
@@ -78,8 +81,9 @@ internal sealed class RunHudView : IDisposable {
     private float lastCompareWidth;
     private bool selected;
 
-    private readonly StyleBox normalPanel = HudSkins.Panel(22, 18, 0.96f),
-        accentPanel = HudSkins.PanelGold(22, 18, 0.98f);
+    private readonly StyleBox coachPanel = HudSkins.CoachPanel(20, 16, 0.97f),
+        socketNormal = HudSkins.Socket(4, 4),
+        socketGold = HudSkins.Socket(4, 4, new Color(1.24f, 1.08f, 0.78f, 1f));
 
     public Rect2 PanelRect => panel.GetRect();
     public Rect2 DrawerRect => drawer.Visible ? drawer.GetRect() : default;
@@ -99,27 +103,32 @@ internal sealed class RunHudView : IDisposable {
         DeckInspector = new DeckInspectorModal(Root, HoverPreview, InfoTooltip);
 
         Root.AddChild(panel);
-        panel.AddThemeStyleboxOverride("panel", normalPanel);
+        panel.AddThemeStyleboxOverride("panel", coachPanel);
         panel.AddChild(dockScroll);
         dockScroll.AddChild(dock);
         dock.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         dock.AddThemeConstantOverride("separation", 9);
 
-        // Header row: origin + meaningful status tag (hides noisy "비교" / "COMPARE")
+        // Header crest bar: sculpted hexagonal bronze-gold plaque when recommending, quiet slate otherwise
+        headerBar.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        headerBar.AddChild(headingRow);
+        headingRow.AddThemeConstantOverride("separation", 6);
+        headerStar.Visible = false;
+        headingRow.AddChild(headerStar);
+        tabBadge.AddThemeColorOverride("font_color", HudStyle.StsCream);
+        tabBadge.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
+        headingRow.AddChild(tabBadge);
         source.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        source.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
         source.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
         source.AddThemeColorOverride("font_color", HudStyle.Muted);
-        tabBadge.AddThemeStyleboxOverride("normal", HudSkins.OctaChip(new Color("#3b2c15ee"), 7, 2));
-        tabBadge.AddThemeColorOverride("font_color", HudStyle.Gold.Lightened(.14f));
-        headingRow.AddThemeConstantOverride("separation", 6);
         headingRow.AddChild(source);
-        headingRow.AddChild(tabBadge);
-        dock.AddChild(headingRow);
+        dock.AddChild(headerBar);
 
         // Hero block: optional portrait + title + cost badge + 2-line concise summary
         var hero = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
         hero.AddThemeConstantOverride("separation", 9);
-        artFrame.AddThemeStyleboxOverride("panel", HudSkins.Socket(4, 4));
+        artFrame.AddThemeStyleboxOverride("panel", socketNormal);
         artFrame.AddChild(portrait);
         hero.AddChild(artFrame);
 
@@ -153,9 +162,12 @@ internal sealed class RunHudView : IDisposable {
         dock.AddChild(hero);
 
         dock.AddChild(metricRule);
+        metricsTray.AddThemeStyleboxOverride("panel", HudSkins.RecessedTray(10, 6));
+        metricsTray.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         metrics.AddThemeConstantOverride("h_separation", 12);
         metrics.AddThemeConstantOverride("v_separation", 4);
-        dock.AddChild(metrics);
+        metricsTray.AddChild(metrics);
+        dock.AddChild(metricsTray);
 
         dock.AddChild(comparison);
         comparison.AddChild(comparisonText);
@@ -203,9 +215,9 @@ internal sealed class RunHudView : IDisposable {
         actionRow.AddChild(DeckBtn);
         dock.AddChild(actionRow);
 
-        // Unified STS2 deep-teal details drawer
+        // Unified STS2 chiseled stone details drawer
         Root.AddChild(drawer);
-        drawer.AddThemeStyleboxOverride("panel", HudSkins.Panel(20, 16, 0.97f));
+        drawer.AddThemeStyleboxOverride("panel", HudSkins.CoachPanel(18, 15, 0.98f));
         var column = new VBoxContainer();
         column.AddThemeConstantOverride("separation", 6);
         drawer.AddChild(column);
@@ -214,10 +226,11 @@ internal sealed class RunHudView : IDisposable {
         column.AddChild(header);
         heading.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         heading.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
-        heading.AddThemeColorOverride("font_color", HudStyle.Gold);
+        heading.AddThemeColorOverride("font_color", HudStyle.Gold.Lightened(.12f));
         header.AddChild(heading);
         header.AddChild(close);
         close.Pressed += closeClick;
+        column.AddChild(HudSkins.MakeDivider(8f, 0.72f));
         column.AddChild(cycle);
         cycle.Pressed += routeClick;
         column.AddChild(scroll);
@@ -335,19 +348,33 @@ internal sealed class RunHudView : IDisposable {
     public void Header(string origin, string ribbon, string hero, string note, bool picked) {
         if (picked != selected) {
             selected = picked;
-            panel.AddThemeStyleboxOverride("panel", picked ? accentPanel : normalPanel);
+            artFrame.AddThemeStyleboxOverride("panel", picked ? socketGold : socketNormal);
         }
         // Hide generic "비교" / "COMPARE" noise; show only meaningful tags (e.g. 추천, 대안 경로, 세트)
         bool showTab = ribbon.Length > 0
             && !ribbon.Equals("비교", StringComparison.OrdinalIgnoreCase)
             && !ribbon.Equals("COMPARE", StringComparison.OrdinalIgnoreCase);
+        bool showCrest = picked || showTab;
+        headerBar.Visible = origin.Length > 0 || showTab;
+        headerBar.SetMode(isGold: picked, showFrame: showCrest);
+        headerBar.AddThemeConstantOverride("margin_left", showCrest ? 15 : 2);
+        headerBar.AddThemeConstantOverride("margin_right", showCrest ? 15 : 2);
+        headerBar.AddThemeConstantOverride("margin_top", showCrest ? 4 : 0);
+        headerBar.AddThemeConstantOverride("margin_bottom", showCrest ? 4 : 0);
+
+        headerStar.Visible = picked && HudIcons.Safe(HudIcons.PickStar) != null;
         tabBadge.Visible = showTab;
-        if (showTab) HudStyle.SetText(tabBadge, ribbon);
-        headingRow.Visible = origin.Length > 0 || showTab;
+        if (showTab) {
+            HudStyle.SetText(tabBadge, ribbon);
+            tabBadge.AddThemeColorOverride("font_color", picked ? HudStyle.StsCream : HudStyle.Gold.Lightened(.14f));
+        }
+        source.Visible = origin.Length > 0;
+        source.HorizontalAlignment = showTab ? HorizontalAlignment.Right : HorizontalAlignment.Left;
+        source.AddThemeColorOverride("font_color", picked ? HudStyle.StsCream.Darkened(.14f) : HudStyle.Muted);
         HudStyle.SetText(source, origin);
         title.Visible = hero.Length > 0;
         HudStyle.SetText(title, hero);
-        title.AddThemeColorOverride("font_color", picked ? HudStyle.Gold.Lightened(.12f) : HudStyle.Ink);
+        title.AddThemeColorOverride("font_color", picked ? HudStyle.Gold.Lightened(.14f) : HudStyle.Ink);
         summary.Visible = note.Length > 0;
         HudStyle.SetText(summary, note);
     }
@@ -379,7 +406,7 @@ internal sealed class RunHudView : IDisposable {
             HudStyle.SetText(cell.Value, entry.Value);
             cell.Value.AddThemeColorOverride("font_color", entry.Tone);
         }
-        metricRule.Visible = metrics.Visible = values.Count > 0;
+        metricRule.Visible = metricsTray.Visible = metrics.Visible = values.Count > 0;
     }
 
     public void ShowDetails(string? id, string caption, string body, bool ko, bool routes, List<HudStat> rows) {

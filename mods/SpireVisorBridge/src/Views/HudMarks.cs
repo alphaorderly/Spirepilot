@@ -11,12 +11,21 @@ namespace SpireVisorBridge;
 // while cards tween or the map scrolls between the bridge's semantic samples.
 internal sealed partial class HudMarks {
     internal record Mark(Control? Node, string Text, bool Selected, string? Note = null, bool Target = false, bool Skip = false,
-        string? Row = null, string? Tier = null, string? HoverTitle = null, string? HoverBody = null, string? OptionKey = null);
+        string? Row = null, string? Tier = null, string? HoverTitle = null, string? HoverBody = null, string? OptionKey = null,
+        string? Crest = null);
     internal sealed record HoveredOption(Control Anchor, string Title, string Badge, string Body, Color Accent, string? OptionKey);
 
     private sealed record PillToken(string Text, Color Color, bool Bold, bool IsTier, bool IsStarIcon = false);
     private sealed record PillLayout(PillToken[] Tokens, float[] Widths, Vector2 Size);
     private sealed record PlacedBadge(Mark Mark, Rect2 Hit, Rect2 Rect, PillLayout Pill, bool Beside);
+    private sealed record PlacedCrest(Rect2 Rect, string Text, bool HasStar);
+
+    private readonly Control auraClip = new() { MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false };
+    private readonly List<(ColorRect Rect, ShaderMaterial Mat)> auraPool = new();
+    private readonly List<Rect2> auraTargets = new();
+    private readonly List<PlacedCrest> crests = new();
+    private static Shader? cardAuraShader;
+    private static bool cardAuraShaderAttempted;
 
     private readonly Control layer = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
     private readonly List<PlacedBadge> badges = new();
@@ -67,9 +76,114 @@ internal sealed partial class HudMarks {
     public string ListRows { get; private set; } = "";
 
     public HudMarks(Control root) {
+        root.AddChild(auraClip);
         root.AddChild(layer);
         layer.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
         layer.Draw += Paint;
+    }
+
+    private static Shader? GetCardAuraShader() {
+        if (cardAuraShaderAttempted) return cardAuraShader;
+        cardAuraShaderAttempted = true;
+        try {
+            cardAuraShader = new Shader {
+                Code = """
+shader_type canvas_item;
+
+uniform vec2 rect_size = vec2(260.0, 360.0);
+uniform float pad = 22.0;
+uniform float corner_radius = 16.0;
+uniform vec4 core_color : source_color = vec4(1.0, 0.90, 0.58, 1.0);
+uniform vec4 glow_color : source_color = vec4(0.91, 0.65, 0.22, 1.0);
+uniform float pulse_speed = 2.15;
+
+float sd_round_box(vec2 p, vec2 b, float r) {
+    vec2 q = abs(p) - b + vec2(r);
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+void fragment() {
+    vec2 total = rect_size + vec2(pad * 2.0);
+    vec2 px = UV * total - total * 0.5;
+    vec2 half_box = rect_size * 0.5;
+    float d = sd_round_box(px, half_box, corner_radius);
+
+    if (d < -1.4) {
+        COLOR = vec4(0.0);
+    } else {
+        float angle = atan(px.y, px.x);
+        float pulse = 0.82 + 0.18 * sin(TIME * pulse_speed);
+        float sheen = 0.5 + 0.5 * sin(angle * 2.0 - TIME * 1.35);
+        float sheen2 = 0.5 + 0.5 * cos(angle * 3.0 + TIME * 0.85);
+
+        float outer_t = max(d, 0.0);
+        float halo = exp(-outer_t * (3.2 / max(pad, 1.0))) * (0.46 + 0.18 * sheen) * pulse;
+        float edge_fade = 1.0 - smoothstep(pad * 0.66, pad, outer_t);
+        halo *= edge_fade;
+
+        float rim = (1.0 - smoothstep(0.0, 2.6, abs(d - 0.5))) * (0.85 + 0.15 * sheen2);
+        float shadow = (1.0 - smoothstep(0.0, 3.0, abs(d - 2.5))) * 0.34;
+
+        vec3 col = mix(glow_color.rgb, core_color.rgb, clamp(rim * 0.78 + sheen * 0.24, 0.0, 1.0));
+        float alpha = clamp(halo + rim * 0.90, 0.0, 1.0);
+        col = mix(vec3(0.05, 0.04, 0.03), col, clamp(alpha / max(alpha + shadow * (1.0 - rim), 0.001), 0.0, 1.0));
+        float final_alpha = clamp(alpha + shadow * 0.42 * edge_fade, 0.0, 0.96);
+        COLOR = vec4(col, final_alpha);
+    }
+}
+"""
+            };
+        } catch (Exception) {
+            cardAuraShader = null;
+        }
+        return cardAuraShader;
+    }
+
+    private void SyncAuras(float clipTop) {
+        if (!GodotObject.IsInstanceValid(auraClip)) return;
+        var shader = auraTargets.Count > 0 ? GetCardAuraShader() : null;
+        if (shader == null || auraTargets.Count == 0) {
+            auraClip.Visible = false;
+            for (int i = 0; i < auraPool.Count; i++) {
+                if (GodotObject.IsInstanceValid(auraPool[i].Rect)) auraPool[i].Rect.Visible = false;
+            }
+            return;
+        }
+
+        bool clipped = screen is "upgrade" or "selection" && clipTop > 0f;
+        auraClip.ClipContents = clipped;
+        auraClip.Position = clipped ? new Vector2(0f, clipTop) : Vector2.Zero;
+        auraClip.Size = clipped
+            ? new Vector2(layer.Size.X, Math.Max(0f, layer.Size.Y - clipTop))
+            : layer.Size;
+        auraClip.Visible = true;
+
+        for (int i = 0; i < auraTargets.Count; i++) {
+            if (i >= auraPool.Count) {
+                var mat = new ShaderMaterial { Shader = shader };
+                var rect = new ColorRect {
+                    MouseFilter = Control.MouseFilterEnum.Ignore,
+                    Color = Colors.White,
+                    Material = mat
+                };
+                auraClip.AddChild(rect);
+                auraPool.Add((rect, mat));
+            }
+            var (node, matRef) = auraPool[i];
+            if (!GodotObject.IsInstanceValid(node)) continue;
+            var card = auraTargets[i];
+            float pad = card.Size.Y >= 120f ? 22f : 14f;
+            float radius = Math.Clamp(Math.Min(card.Size.X, card.Size.Y) * 0.065f, 6f, 16f);
+            node.Position = card.Position - new Vector2(pad, pad) - auraClip.Position;
+            node.Size = card.Size + new Vector2(pad * 2f, pad * 2f);
+            matRef.SetShaderParameter("rect_size", card.Size);
+            matRef.SetShaderParameter("pad", pad);
+            matRef.SetShaderParameter("corner_radius", radius);
+            node.Visible = true;
+        }
+        for (int i = auraTargets.Count; i < auraPool.Count; i++) {
+            if (GodotObject.IsInstanceValid(auraPool[i].Rect)) auraPool[i].Rect.Visible = false;
+        }
     }
 
     public void Set(string scene, List<Mark> labels, List<Control> blocked, int size,
@@ -285,11 +399,13 @@ internal sealed partial class HudMarks {
     }
 
     public void Layout(Rect2 panel, Rect2 drawer, bool details) {
-        if (marks.Count == 0 && route == null && badges.Count == 0 && combatCards.Count == 0 && enemyThreatBadges.Count == 0
+        if (marks.Count == 0 && route == null && badges.Count == 0 && crests.Count == 0 && auraTargets.Count == 0
+            && combatCards.Count == 0 && enemyThreatBadges.Count == 0
             && combatTarget == null && combatFocus == null && combatArc == null && previewTarget == null && previewArc == null && guardEndTurn == null
             && allyHighlight == null && allyHighlightNode == null
             && lines.Count == 0 && waypoints.Count == 0 && ring == null) {
             ListRows = "";
+            SyncAuras(0f);
             dirty = false;
             return;
         }
@@ -297,13 +413,14 @@ internal sealed partial class HudMarks {
         if (!dirty && layoutHash == lastLayoutHash) return;
         lastLayoutHash = layoutHash;
         dirty = false;
-        badges.Clear(); combatCards.Clear(); enemyThreatBadges.Clear(); protectedRects.Clear(); combatTarget = null; combatFocus = null; combatArc = null;
+        badges.Clear(); crests.Clear(); auraTargets.Clear(); combatCards.Clear(); enemyThreatBadges.Clear(); protectedRects.Clear(); combatTarget = null; combatFocus = null; combatArc = null;
         previewTarget = null; previewArc = null; guardEndTurn = null; allyHighlight = null;
         lines.Clear(); waypoints.Clear(); ring = null;
         var unplaced = new List<string>();
         float topClip = screen is "map" or "shop" or "upgrade" or "selection" ? mapTopY : 0f;
         var area = new Rect2(4f, Math.Max(4f, topClip + 2f), Math.Max(0f, layer.Size.X - 8f), Math.Max(0f, layer.Size.Y - Math.Max(4f, topClip + 2f) - 4f));
         if (screen == "combat") {
+            SyncAuras(0f);
             LayoutCombat(area);
             ListRows = "";
             layer.QueueRedraw();
@@ -409,10 +526,32 @@ internal sealed partial class HudMarks {
                     break;
                 }
             }
-            if (placed.HasValue) badges.Add(new PlacedBadge(mark, h, placed.Value, pill, beside));
+            if (placed.HasValue) {
+                var placedBadge = new PlacedBadge(mark, h, placed.Value, pill, beside);
+                badges.Add(placedBadge);
+                if (mark.Selected && screen != "map" && !beside && h.Size.X > 12f && h.Size.Y > 12f) {
+                    auraTargets.Add(h);
+                    if (!mark.Skip && !string.IsNullOrWhiteSpace(mark.Crest) && h.Size.Y >= 120f) {
+                        int crestPx = Math.Max(12, fontSize - 1);
+                        bool hasStar = HudIcons.Safe(HudIcons.PickStar) != null;
+                        var textDim = HudStyle.Bold.GetStringSize(mark.Crest!, HorizontalAlignment.Left, -1, crestPx);
+                        float contentW = textDim.X + (hasStar ? crestPx + 5f : 0f);
+                        float cw = Math.Clamp(Math.Max(contentW + 64f, h.Size.X * 0.62f), 124f, Math.Min(212f, h.Size.X * 0.96f));
+                        float ch = Math.Clamp(cw / 4.8f, 28f, 38f);
+                        float cx = Math.Clamp(h.GetCenter().X - cw * 0.5f, area.Position.X, Math.Max(area.Position.X, area.End.X - cw));
+                        float cy = h.Position.Y - ch * 0.78f;
+                        var crestRect = new Rect2(cx, cy, cw, ch);
+                        if (area.Encloses(crestRect) && !crestRect.Intersects(panel) && !crestRect.Intersects(drawer)
+                            && !crestRect.Intersects(placed.Value) && !crests.Any(c => c.Rect.Grow(2f).Intersects(crestRect))) {
+                            crests.Add(new PlacedCrest(crestRect, mark.Crest!, hasStar));
+                        }
+                    }
+                }
+            }
             else if (mark.Row != null) unplaced.Add(mark.Row);
         }
         ListRows = string.Join("\n", unplaced);
+        SyncAuras(topClip);
 
         if (route != null) {
             var mapClip = new Rect2(0f, topClip, layer.Size.X, Math.Max(0f, layer.Size.Y - topClip));
@@ -453,10 +592,11 @@ internal sealed partial class HudMarks {
 
         var tokens = TokenizePill(mark);
         var widths = new float[tokens.Length];
-        float padX = shopCompact ? 12f : 16f;
-        float tokenGap = shopCompact ? 6f : 7f;
-        float tierPad = shopCompact ? 10f : 12f;
-        float padY = shopCompact ? 6f : 9f;
+        // Extra horizontal margin keeps text cleanly inside the 3-slice hexagonal plaque bevel tips.
+        float padX = shopCompact ? 20f : 28f;
+        float tokenGap = shopCompact ? 7f : 10f;
+        float tierPad = shopCompact ? 11f : 13f;
+        float padY = shopCompact ? 7f : 10f;
         float totalW = padX;
         for (int i = 0; i < tokens.Length; i++) {
             var tok = tokens[i];
@@ -588,59 +728,51 @@ internal sealed partial class HudMarks {
 
         bool shopCompact = screen == "shop";
         int sizePx = shopCompact ? Math.Max(11, fontSize - 2) : Math.Max(12, fontSize - 1);
-        float padHalf = shopCompact ? 6f : 8f;
-        float tokenGap = shopCompact ? 6f : 7f;
-        float tierHalf = shopCompact ? 5f : 6f;
+        float padHalf = shopCompact ? 10f : 14f;
+        float tokenGap = shopCompact ? 7f : 10f;
+        float tierHalf = shopCompact ? 5.5f : 6.5f;
         float ascent = HudStyle.Bold.GetAscent(sizePx);
         float textH = HudStyle.Bold.GetHeight(sizePx);
+        bool shaderFallback = cardAuraShader == null;
+
         foreach (var b in badges) {
-            // Recommended highlight: gold corner brackets on card/slot/rest screens, gold left bar on stacked buttons.
-            // On map screens, the circular route ring already highlights the start cleanly without square brackets clashing.
             if (b.Mark.Selected && screen != "map") {
                 var gold = HudStyle.Gold.Lightened(.12f);
                 if (b.Beside) {
-                    var leftBar = new Rect2(b.Hit.Position.X - 2f, b.Hit.Position.Y + 3f, 4f, Math.Max(8f, b.Hit.Size.Y - 6f));
-                    layer.DrawRect(leftBar.Grow(1f), new Color(0, 0, 0, 0.65f));
-                    layer.DrawRect(leftBar, gold);
-                } else {
+                    DrawSideCrestBar(b.Hit, gold);
+                } else if (shaderFallback) {
                     var hitRect = screen is "upgrade" or "selection" && mapTopY > 0f
                         ? b.Hit.Intersection(new Rect2(0f, mapTopY, layer.Size.X, Math.Max(0f, layer.Size.Y - mapTopY)))
                         : b.Hit;
                     if (hitRect.Size.X > 8f && hitRect.Size.Y > 8f)
-                        DrawCornerBrackets(hitRect, gold, 5f);
+                        DrawFallbackCardHalo(hitRect, gold);
                 }
             }
 
-            var style = b.Mark.Selected ? pillSelected : b.Mark.Skip ? pillSkip : pillNormal;
-            layer.DrawStyleBox(style, b.Rect);
-
-            // Subtle gold top rim sheen on recommended pill
-            if (b.Mark.Selected) {
-                layer.DrawLine(
-                    new Vector2(b.Rect.Position.X + 7f, b.Rect.Position.Y + 1.5f),
-                    new Vector2(b.Rect.End.X - 7f, b.Rect.Position.Y + 1.5f),
-                    HudStyle.Gold.Lightened(.3f), 1.2f, true);
-            }
+            DrawStatPlaque(b.Rect, b.Mark.Selected, b.Mark.Skip);
 
             float x = b.Rect.Position.X + padHalf;
             float baseY = b.Rect.Position.Y + (b.Rect.Size.Y - textH) * 0.5f + ascent;
+            float centerY = b.Rect.GetCenter().Y;
             var shadow = new Color(0f, 0f, 0f, 0.85f);
             for (int i = 0; i < b.Pill.Tokens.Length; i++) {
                 var tok = b.Pill.Tokens[i];
                 float w = b.Pill.Widths[i];
+                if (i > 0 && !tok.IsStarIcon && !tok.IsTier && !b.Pill.Tokens[i - 1].IsStarIcon && !b.Pill.Tokens[i - 1].IsTier) {
+                    DrawDiamondPip(new Vector2(x - tokenGap * 0.5f, centerY), 2.1f,
+                        b.Mark.Selected ? HudStyle.Gold.Darkened(.12f) : HudStyle.StsRim.Lightened(.18f));
+                }
                 var font = tok.Bold ? HudStyle.Bold : HudStyle.Regular;
                 if (tok.IsStarIcon && HudIcons.Safe(HudIcons.PickStar) is { } starTex) {
                     float isz = sizePx + 1f;
                     float iy = b.Rect.Position.Y + (b.Rect.Size.Y - isz) * 0.5f;
                     try { layer.DrawTextureRect(starTex, new Rect2(x, iy, isz, isz), false); } catch (ObjectDisposedException) { }
                 } else if (tok.IsTier) {
-                    var tagRect = new Rect2(x, b.Rect.Position.Y + 3f, w, b.Rect.Size.Y - 6f);
-                    var tagFill = new Color(tok.Color.R, tok.Color.G, tok.Color.B, 0.22f);
-                    layer.DrawRect(tagRect, tagFill);
-                    layer.DrawRect(tagRect, tok.Color.Darkened(.12f), false, 1.2f);
+                    var tagRect = new Rect2(x, b.Rect.Position.Y + 3.5f, w, b.Rect.Size.Y - 7f);
+                    DrawTierMedallion(tagRect, tok.Color);
                     float tx = x + tierHalf;
                     layer.DrawString(font, new Vector2(tx + 1f, baseY + 1f), tok.Text, HorizontalAlignment.Left, -1, sizePx, shadow);
-                    layer.DrawString(font, new Vector2(tx, baseY), tok.Text, HorizontalAlignment.Left, -1, sizePx, tok.Color);
+                    layer.DrawString(font, new Vector2(tx, baseY), tok.Text, HorizontalAlignment.Left, -1, sizePx, tok.Color.Lightened(.12f));
                 } else {
                     layer.DrawString(font, new Vector2(x + 1f, baseY + 1f), tok.Text, HorizontalAlignment.Left, -1, sizePx, shadow);
                     layer.DrawString(font, new Vector2(x, baseY), tok.Text, HorizontalAlignment.Left, -1, sizePx, tok.Color);
@@ -648,5 +780,127 @@ internal sealed partial class HudMarks {
                 x += w + tokenGap;
             }
         }
+
+        foreach (var crest in crests) {
+            DrawTopPickRibbon(crest);
+        }
+    }
+
+    private void DrawStatPlaque(Rect2 rect, bool selected, bool skip) {
+        var tex = selected ? HudSkins.CombatEndTurnGoldTex : HudSkins.CombatEndTurnSlateTex;
+        if (HudIcons.Safe(tex) != null) {
+            var shadowRect = new Rect2(rect.Position + new Vector2(0f, 2.2f), rect.Size);
+            HudSkins.DrawHorizontal3Slice(layer, tex, shadowRect, 34f, 34f, new Color(0f, 0f, 0f, 0.50f));
+            var tint = selected
+                ? new Color(1.04f, 1.01f, 0.96f, 0.98f)
+                : skip
+                    ? new Color(0.76f, 0.80f, 0.84f, 0.88f)
+                    : new Color(0.95f, 0.98f, 1.01f, 0.95f);
+            HudSkins.DrawHorizontal3Slice(layer, tex, rect, 34f, 34f, tint);
+            if (selected) {
+                DrawDiamondPip(new Vector2(rect.GetCenter().X, rect.Position.Y + 1.5f), 2.8f, HudStyle.Gold.Lightened(.28f));
+            }
+            return;
+        }
+        var style = selected ? pillSelected : skip ? pillSkip : pillNormal;
+        layer.DrawStyleBox(style, rect);
+    }
+
+    private void DrawTierMedallion(Rect2 rect, Color tierColor) {
+        float c = Math.Min(4.5f, Math.Min(rect.Size.X, rect.Size.Y) * 0.28f);
+        var pts = new[] {
+            new Vector2(rect.Position.X + c, rect.Position.Y),
+            new Vector2(rect.End.X - c, rect.Position.Y),
+            new Vector2(rect.End.X, rect.Position.Y + c),
+            new Vector2(rect.End.X, rect.End.Y - c),
+            new Vector2(rect.End.X - c, rect.End.Y),
+            new Vector2(rect.Position.X + c, rect.End.Y),
+            new Vector2(rect.Position.X, rect.End.Y - c),
+            new Vector2(rect.Position.X, rect.Position.Y + c),
+            new Vector2(rect.Position.X + c, rect.Position.Y)
+        };
+        var poly = pts[..8];
+        layer.DrawColoredPolygon(poly, new Color(0.05f, 0.09f, 0.11f, 0.90f));
+        layer.DrawColoredPolygon(poly, new Color(tierColor.R, tierColor.G, tierColor.B, 0.24f));
+        layer.DrawPolyline(pts, new Color(0f, 0f, 0f, 0.60f), 2.4f, true);
+        layer.DrawPolyline(pts, tierColor.Lightened(.08f), 1.3f, true);
+    }
+
+    private void DrawDiamondPip(Vector2 center, float r, Color color) {
+        var pts = new[] {
+            center + new Vector2(0f, -r),
+            center + new Vector2(r, 0f),
+            center + new Vector2(0f, r),
+            center + new Vector2(-r, 0f)
+        };
+        layer.DrawColoredPolygon(pts, color);
+    }
+
+    private void DrawSideCrestBar(Rect2 hit, Color gold) {
+        float x = hit.Position.X - 3f;
+        float top = hit.Position.Y + 4f;
+        float bot = Math.Max(top + 12f, hit.End.Y - 4f);
+        float mid = (top + bot) * 0.5f;
+        // Soft warm outer glow along left edge
+        layer.DrawRect(new Rect2(x - 4f, top - 2f, 12f, bot - top + 4f), new Color(gold.R, gold.G, gold.B, 0.18f));
+        var pts = new[] {
+            new Vector2(x + 2f, top),
+            new Vector2(x + 5f, top + 4f),
+            new Vector2(x + 5f, bot - 4f),
+            new Vector2(x + 2f, bot),
+            new Vector2(x - 1f, bot - 4f),
+            new Vector2(x - 1f, top + 4f)
+        };
+        var loop = new[] { pts[0], pts[1], pts[2], pts[3], pts[4], pts[5], pts[0] };
+        layer.DrawPolyline(loop, new Color(0f, 0f, 0f, 0.72f), 3.2f, true);
+        layer.DrawColoredPolygon(pts, gold);
+        DrawDiamondPip(new Vector2(x + 2f, mid), 3.6f, HudStyle.StsCream);
+    }
+
+    private void DrawFallbackCardHalo(Rect2 hit, Color gold) {
+        for (int i = 3; i >= 1; i--) {
+            var r = hit.Grow(i * 3.5f);
+            layer.DrawRect(r, new Color(gold.R, gold.G, gold.B, 0.16f * (4 - i) / 3f), false, 3.5f);
+        }
+        layer.DrawRect(hit.Grow(1.5f), gold, false, 2.0f);
+    }
+
+    private void DrawTopPickRibbon(PlacedCrest crest) {
+        var rect = crest.Rect;
+        var banner = HudIcons.Safe(HudSkins.OfficialRewardBanner);
+        if (banner != null) {
+            try {
+                layer.DrawTextureRect(banner, new Rect2(rect.Position + new Vector2(0f, 2.5f), rect.Size), false, new Color(0f, 0f, 0f, 0.45f));
+                layer.DrawTextureRect(banner, rect, false, new Color(1.06f, 0.98f, 0.84f, 0.98f));
+            } catch (ObjectDisposedException) { }
+        } else if (HudIcons.Safe(HudSkins.CombatEndTurnGoldTex) is { } hexTex) {
+            HudSkins.DrawHorizontal3Slice(layer, hexTex, new Rect2(rect.Position + new Vector2(0f, 2f), rect.Size), 34f, 34f, new Color(0f, 0f, 0f, 0.48f));
+            HudSkins.DrawHorizontal3Slice(layer, hexTex, rect, 34f, 34f, new Color(1.06f, 1.02f, 0.95f, 0.99f));
+        }
+
+        int px = Math.Max(12, fontSize - 1);
+        var textDim = HudStyle.Bold.GetStringSize(crest.Text, HorizontalAlignment.Left, -1, px);
+        float textH = HudStyle.Bold.GetHeight(px);
+        float ascent = HudStyle.Bold.GetAscent(px);
+        var starTex = crest.HasStar ? HudIcons.Safe(HudIcons.PickStar) : null;
+        float starSz = starTex != null ? px + 1f : 0f;
+        float gap = starTex != null ? 5f : 0f;
+        float totalW = starSz + gap + textDim.X;
+        float startX = rect.GetCenter().X - totalW * 0.5f;
+        // Official reward_banner scroll body sits slightly above geometric center because of curved lower ribbon tails.
+        float bodyCenterY = banner != null ? rect.Position.Y + rect.Size.Y * 0.42f : rect.GetCenter().Y;
+
+        if (starTex != null) {
+            try {
+                layer.DrawTextureRect(starTex, new Rect2(startX, bodyCenterY - starSz * 0.5f, starSz, starSz), false);
+            } catch (ObjectDisposedException) { }
+        }
+        float tx = startX + starSz + gap;
+        float baseY = bodyCenterY - textH * 0.5f + ascent;
+        var outline = new Color("#2b1c0de6");
+        foreach (var off in new[] { new Vector2(-1, 0), new Vector2(1, 0), new Vector2(0, -1), new Vector2(0, 1), new Vector2(1, 1.5f) }) {
+            layer.DrawString(HudStyle.Bold, new Vector2(tx, baseY) + off, crest.Text, HorizontalAlignment.Left, -1, px, outline);
+        }
+        layer.DrawString(HudStyle.Bold, new Vector2(tx, baseY), crest.Text, HorizontalAlignment.Left, -1, px, HudStyle.StsCream);
     }
 }
