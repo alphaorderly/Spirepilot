@@ -137,12 +137,22 @@ pub fn discover_spireadvisor_models_dir() -> Option<PathBuf> {
                 .join("SpireAdvisor")
                 .join("models"),
         );
-        candidates.push(home.join(".local").join("share").join("SpireAdvisor").join("models"));
+        candidates.push(
+            home.join(".local")
+                .join("share")
+                .join("SpireAdvisor")
+                .join("models"),
+        );
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         let home = crate::platform::game::home_dir();
-        candidates.push(home.join(".local").join("share").join("SpireAdvisor").join("models"));
+        candidates.push(
+            home.join(".local")
+                .join("share")
+                .join("SpireAdvisor")
+                .join("models"),
+        );
     }
     candidates.into_iter().find(|p| p.is_dir())
 }
@@ -214,10 +224,8 @@ pub fn discover_models(data_dir: &Path, share_spireadvisor: bool) -> Vec<Discove
     scan_dir(&models_dir(data_dir), ModelSource::Owned, &mut out);
     if share_spireadvisor {
         if let Some(shared) = discover_spireadvisor_models_dir() {
-            let owned_names: std::collections::HashSet<String> = out
-                .iter()
-                .map(|m| m.file.to_ascii_lowercase())
-                .collect();
+            let owned_names: std::collections::HashSet<String> =
+                out.iter().map(|m| m.file.to_ascii_lowercase()).collect();
             let mut shared_list = Vec::new();
             scan_dir(&shared, ModelSource::SharedSpireAdvisor, &mut shared_list);
             for m in shared_list {
@@ -305,7 +313,12 @@ pub fn download_character_model(
     let base = std::env::var("SPIRE_VISOR_SPIRENET_RELEASE_BASE")
         .or_else(|_| std::env::var("SPIREPILOT_SPIRENET_RELEASE_BASE"))
         .unwrap_or_else(|_| DEFAULT_RELEASE_BASE.to_owned());
-    let url = format!("{}/{}/{}", base.trim_end_matches('/'), entry.tag, entry.file);
+    let url = format!(
+        "{}/{}/{}",
+        base.trim_end_matches('/'),
+        entry.tag,
+        entry.file
+    );
     on_progress(entry.character, 0);
 
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -389,7 +402,10 @@ mod tests {
     fn normalizes_character_ids_and_catalog() {
         assert_eq!(normalize_character_id("CHARACTER.DEFECT"), Some("DEFECT"));
         assert_eq!(normalize_character_id("The Fool"), Some("FOOL"));
-        assert_eq!(normalize_character_id("NECROBINDER-s50.pt"), Some("NECROBINDER"));
+        assert_eq!(
+            normalize_character_id("NECROBINDER-s50.pt"),
+            Some("NECROBINDER")
+        );
         assert_eq!(V22_CATALOG.len(), 6);
         assert!(catalog_for_character("silent").is_some());
     }

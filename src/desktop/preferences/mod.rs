@@ -142,7 +142,11 @@ impl Preferences {
                     .color(INK),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let shortcut = if cfg!(target_os = "macos") { "⌘," } else { "Ctrl+," };
+                let shortcut = if cfg!(target_os = "macos") {
+                    "⌘,"
+                } else {
+                    "Ctrl+,"
+                };
                 ui.label(RichText::new(shortcut).font(mono_font(12.0)).color(DIM));
             });
         });
@@ -151,7 +155,11 @@ impl Preferences {
             ui.spacing_mut().item_spacing.x = 8.0;
             for (tab, ko, eng) in [
                 (SettingsTab::General, "일반 · 오버레이", "General & Overlay"),
-                (SettingsTab::CardTiers, "카드 티어 · Codex", "Card Tiers & Codex"),
+                (
+                    SettingsTab::CardTiers,
+                    "카드 티어 · Codex",
+                    "Card Tiers & Codex",
+                ),
                 (SettingsTab::AiProfiles, "AI · RL 엔진", "AI & RL Engine"),
             ] {
                 if ui_tab_button(ui, tr(en, ko, eng), self.tab == tab).clicked() {
@@ -213,7 +221,8 @@ impl Preferences {
                     if ui_button(ui, tr(en, "되돌리기", "Discard"), FrameTone::Iron, true).clicked()
                     {
                         self.discard_changes(coach);
-                        self.notice = tr(en, "변경 사항을 되돌렸습니다.", "Changes discarded.").into();
+                        self.notice =
+                            tr(en, "변경 사항을 되돌렸습니다.", "Changes discarded.").into();
                     }
                 });
             });
@@ -381,7 +390,12 @@ impl Preferences {
                             ),
                             (
                                 ("D", "상세 / 다음 페이지", "Details / next page", false),
-                                ("M", "협동 파티 바 미리보기", "Preview co-op party bar", false),
+                                (
+                                    "M",
+                                    "협동 파티 바 미리보기",
+                                    "Preview co-op party bar",
+                                    false,
+                                ),
                             ),
                         ];
                         for (left_item, right_item) in rows {
@@ -711,12 +725,8 @@ impl Preferences {
                                 Margin::symmetric(12, 10),
                                 Some(tr(en, "변경 사항", "Release notes")),
                                 |ui| {
-                                    let preview: String = info
-                                        .notes
-                                        .lines()
-                                        .take(10)
-                                        .collect::<Vec<_>>()
-                                        .join("\n");
+                                    let preview: String =
+                                        info.notes.lines().take(10).collect::<Vec<_>>().join("\n");
                                     ui.label(body_text(preview, 12.5, MUTED));
                                 },
                             );
@@ -810,10 +820,7 @@ impl Preferences {
                     UpdateState::ManualReady { version, path } => {
                         ui.label(body_text(
                             if en {
-                                format!(
-                                    "Verified v{version} downloaded to: {}",
-                                    path.display()
-                                )
+                                format!("Verified v{version} downloaded to: {}", path.display())
                             } else {
                                 format!(
                                     "검증된 v{version} 파일이 다운로드되었습니다: {}",
@@ -852,10 +859,7 @@ impl Preferences {
                     )
                     .clicked()
                     {
-                        open_url = Some(format!(
-                            "https://github.com/{}/releases",
-                            updater::REPO
-                        ));
+                        open_url = Some(format!("https://github.com/{}/releases", updater::REPO));
                     }
                 });
 

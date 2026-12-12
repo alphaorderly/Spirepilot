@@ -50,6 +50,7 @@ internal sealed class HudChannel {
             } catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) {
                 // Keep the last valid reply across transient Windows sharing violations or in-flight writes;
                 // HudReply.Recent still expires stale replies if the desktop process actually stopped.
+                Diagnostics.Warn("hud.read." + Path.GetFileName(path), e);
             }
         }
     }
@@ -67,7 +68,9 @@ internal sealed class HudChannel {
             if (parsed == null) return;
             if (kind == "settings") settings.Accept(parsed);
             else if (kind == "hud") reply.Accept(parsed);
-        } catch (JsonException) { }
+        } catch (JsonException ex) {
+            Diagnostics.Warn("hud.invalidReply", ex);
+        }
     }
     public void Poll(string directory) {
         settings.Read(Path.Combine(directory, "hud-settings-v2.json"), 8192);

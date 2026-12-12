@@ -25,7 +25,7 @@ where
 }
 
 /// One legal action entry mapped on the C# side from live CLR game objects to Spire Visor keys.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MappedAction {
     /// Zero-based action row index matching `ObsEncoder` / SpireNet `actions[].row`.
@@ -347,7 +347,6 @@ pub fn parse_infer_reply(
         .map(|v| v.clamp(0.0, 1.0));
 
     let mut candidates = Vec::new();
-    let mut unmapped_top = false;
     if let Some(actions) = resp["actions"].as_array() {
         for (rank, item) in actions.iter().enumerate() {
             let Some(row) = item["row"].as_u64().map(|v| v as usize) else {
@@ -358,9 +357,7 @@ pub fn parse_infer_reply(
                 .filter(|v| v.is_finite())
                 .unwrap_or(0.0)
                 .clamp(0.0, 1.0);
-            let delta_logit = item["delta_logit"]
-                .as_f64()
-                .filter(|v| v.is_finite());
+            let delta_logit = item["delta_logit"].as_f64().filter(|v| v.is_finite());
             let banned = item["banned"].as_bool().unwrap_or(false);
             let mapped = action_by_row.get(&row).copied();
             let (key, target, label) = match mapped {
@@ -374,12 +371,7 @@ pub fn parse_infer_reply(
                     };
                     (m.key.clone(), m.target.clone(), lbl)
                 }
-                None => {
-                    if rank == 0 {
-                        unmapped_top = true;
-                    }
-                    (String::new(), None, format!("Action #{row}"))
-                }
+                None => (String::new(), None, format!("Action #{row}")),
             };
             let is_best = rank == 0 && !banned;
             candidates.push(RlCandidate {
@@ -424,7 +416,7 @@ pub fn parse_infer_reply(
     if !pkt.version_warning.is_empty() {
         reasons.push(pkt.version_warning.clone());
     }
-    if unmapped_top {
+    if best.is_some_and(|candidate| candidate.key.is_empty()) {
         reasons.push(if en {
             "Top SpireNet action could not map to a UI slot".into()
         } else {
@@ -438,7 +430,11 @@ pub fn parse_infer_reply(
     };
 
     let model_label = format_model_label(resp);
-    let note = if let Some(warn) = resp.get("auto_switch_error").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+    let note = if let Some(warn) = resp
+        .get("auto_switch_error")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
         warn.to_owned()
     } else if !pkt.version_warning.is_empty() {
         pkt.version_warning.clone()
@@ -534,7 +530,10 @@ mod tests {
         assert_eq!(decode_base64("Zg==").unwrap(), b"f");
         assert_eq!(decode_base64("Zm8=").unwrap(), b"fo");
         assert_eq!(decode_base64("Zm9v").unwrap(), b"foo");
-        assert_eq!(decode_base64("SGVsbG8sIFdvcmxkIQ==").unwrap(), b"Hello, World!");
+        assert_eq!(
+            decode_base64("SGVsbG8sIFdvcmxkIQ==").unwrap(),
+            b"Hello, World!"
+        );
     }
 
     #[test]

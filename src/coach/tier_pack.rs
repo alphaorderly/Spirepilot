@@ -211,7 +211,21 @@ fn normalize_grade(raw: &str) -> Option<String> {
     let upper = cleaned.to_ascii_uppercase();
     if matches!(
         upper.as_str(),
-        "S+" | "S" | "S-" | "A+" | "A" | "A-" | "B+" | "B" | "B-" | "C+" | "C" | "C-" | "D+" | "D" | "D-" | "F"
+        "S+" | "S"
+            | "S-"
+            | "A+"
+            | "A"
+            | "A-"
+            | "B+"
+            | "B"
+            | "B-"
+            | "C+"
+            | "C"
+            | "C-"
+            | "D+"
+            | "D"
+            | "D-"
+            | "F"
     ) {
         return Some(upper);
     }
@@ -368,7 +382,14 @@ pub fn parse_codex_shared_tierlist(
                 .and_then(|map| map.get(raw_card))
                 .and_then(Value::as_str)
                 .and_then(|c| clean_note(Some(c)));
-            insert_entry(&mut characters, None, raw_card, grade.clone(), note, &mut report);
+            insert_entry(
+                &mut characters,
+                None,
+                raw_card,
+                grade.clone(),
+                note,
+                &mut report,
+            );
         }
     }
     if report.matched == 0 {
@@ -491,7 +512,14 @@ fn parse_json_pack(
         for (raw_card, entry_val) in obj {
             if matches!(
                 raw_card.as_str(),
-                "schemaVersion" | "id" | "name" | "author" | "sourceUrl" | "gameVersion" | "updatedAt" | "codexShareId"
+                "schemaVersion"
+                    | "id"
+                    | "name"
+                    | "author"
+                    | "sourceUrl"
+                    | "gameVersion"
+                    | "updatedAt"
+                    | "codexShareId"
             ) {
                 continue;
             }
@@ -505,9 +533,7 @@ fn parse_json_pack(
         return Err("No known cards were matched in the JSON".into());
     }
 
-    let name = s(value, "name")
-        .trim()
-        .to_owned();
+    let name = s(value, "name").trim().to_owned();
     let name = if !name.is_empty() {
         name
     } else if !name_hint.trim().is_empty() {
@@ -561,10 +587,8 @@ fn parse_character_heading(line: &str) -> Option<String> {
     let trimmed = line.trim();
     let inner = if let Some(rest) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
         rest.trim()
-    } else if let Some(rest) = trimmed.strip_prefix('#') {
-        rest.trim_start_matches('#').trim()
     } else {
-        return None;
+        trimmed.strip_prefix('#')?.trim_start_matches('#').trim()
     };
     let upper = inner.to_ascii_uppercase();
     if matches!(
@@ -714,8 +738,8 @@ pub fn parse_pack_input(
         return Err("Tier pack input is too large".into());
     }
     if trimmed.starts_with('{') {
-        let value: Value = serde_json::from_str(trimmed)
-            .map_err(|e| format!("Invalid JSON: {e}"))?;
+        let value: Value =
+            serde_json::from_str(trimmed).map_err(|e| format!("Invalid JSON: {e}"))?;
         parse_json_pack(&value, name_hint, author_hint, version_hint)
     } else {
         parse_text_pack(trimmed, name_hint, author_hint, version_hint)
@@ -743,7 +767,10 @@ pub fn load_pack(app_dir: &Path, id: &str) -> Result<Option<TierPack>, String> {
     let path = packs_dir(app_dir).join(format!("{trimmed}.json"));
     if let Ok(meta) = fs::metadata(&path) {
         if meta.len() > MAX_PACK_BYTES as u64 {
-            return Err(format!("{}: file exceeds max tier pack size", path.display()));
+            return Err(format!(
+                "{}: file exceeds max tier pack size",
+                path.display()
+            ));
         }
     }
     match fs::read(&path) {
@@ -790,7 +817,7 @@ pub fn list_packs(app_dir: &Path) -> Vec<TierPackSummary> {
         };
         out.push(pack.summary());
     }
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out.sort_by_cached_key(|pack| pack.name.to_lowercase());
     out
 }
 
@@ -815,7 +842,8 @@ S: Battle Trance, Ashen Strike+ - strong exhaust payoff
 A: Burning Pact, Unknown Fake Card
 Body Slam: B - block decks
 ";
-        let (pack, report) = parse_pack_input(raw, "My Ironclad Pack", "Player", "v0.114.0").unwrap();
+        let (pack, report) =
+            parse_pack_input(raw, "My Ironclad Pack", "Player", "v0.114.0").unwrap();
         assert_eq!(pack.id, "my-ironclad-pack");
         assert_eq!(pack.game_version, "v0.114.0");
         assert_eq!(report.matched, 4);
@@ -892,7 +920,10 @@ Body Slam: B - block decks
         assert_eq!(pack.updated_at, "2026-12-03");
         assert_eq!(report.matched, 3);
         assert_eq!(
-            pack.lookup("IRONCLAD", "ASHEN_STRIKE").unwrap().note.as_deref(),
+            pack.lookup("IRONCLAD", "ASHEN_STRIKE")
+                .unwrap()
+                .note
+                .as_deref(),
             Some("Great in exhaust decks")
         );
     }

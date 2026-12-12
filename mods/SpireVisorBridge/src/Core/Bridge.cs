@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Net.Sockets;
-using System.Text;
 using System.Text.Json;
 using System.Threading;
 using Godot;
@@ -22,7 +21,7 @@ internal sealed class Publisher : IDisposable {
     private readonly Thread worker;
     private Fields? latest;
     private Fields? latestSpireNetObs;
-    private bool stopping;
+    private volatile bool stopping;
     private long sequence;
 
     public Publisher() {
@@ -48,59 +47,54 @@ internal sealed class Publisher : IDisposable {
         }
     }
 
-    private TcpClient? ipcClient;
-    private NetworkStream? ipcStream;
-    private int ipcPort;
+    private const int WriteTimeoutMs = 500;
+    private volatile TcpClient? ipcClient;
     private long nextIpcRetry;
-    private readonly object ipcWriteGate = new();
 
-    private void CloseIpc() {
-        lock (ipcWriteGate) {
-            try { ipcStream?.Dispose(); } catch (Exception) { }
-            try { ipcClient?.Dispose(); } catch (Exception) { }
-            ipcStream = null;
-            ipcClient = null;
-            ipcPort = 0;
-        }
+    // Only the publisher writes. Closing must interrupt a stalled write, and a reader
+    // finishing on an old connection must never close its replacement.
+    private void CloseIpc(TcpClient? expected = null) {
+        var client = expected ?? ipcClient;
+        if (client != null && ReferenceEquals(Interlocked.CompareExchange(ref ipcClient, null, client), client))
+            client.Dispose();
     }
 
     private bool EnsureIpc(long now) {
-        if (ipcStream != null || now < nextIpcRetry) return false;
+        if (stopping || ipcClient != null || now < nextIpcRetry) return false;
         nextIpcRetry = now + 2000;
+        TcpClient? client = null;
         try {
             string portFile = Path.Combine(directory, "ipc-v1.port");
             if (!File.Exists(portFile)) return false;
             if (!int.TryParse(File.ReadAllText(portFile).Trim(), out int port) || port <= 0 || port > 65535) return false;
-            var client = new TcpClient { NoDelay = true };
-            if (!client.ConnectAsync("127.0.0.1", port).Wait(150)) {
+            client = new TcpClient { NoDelay = true, SendTimeout = WriteTimeoutMs };
+            if (!client.ConnectAsync("127.0.0.1", port).Wait(150) || stopping) {
                 client.Dispose();
                 return false;
             }
             var stream = client.GetStream();
-            lock (ipcWriteGate) {
-                ipcClient = client;
-                ipcStream = stream;
-                ipcPort = port;
-            }
+            ipcClient = client;
             var readerThread = new Thread(() => ReadIpcLoop(client, stream)) {
                 Name = "Spire Visor IPC reader",
                 IsBackground = true
             };
             readerThread.Start();
             return true;
-        } catch (Exception) {
-            CloseIpc();
+        } catch (Exception ex) {
+            if (client != null) {
+                Interlocked.CompareExchange(ref ipcClient, null, client);
+                client.Dispose();
+            }
+            if (!stopping) Diagnostics.Warn("publisher.connect", ex.GetBaseException());
             return false;
         }
     }
 
     private void ReadIpcLoop(TcpClient client, NetworkStream stream) {
         try {
-            using var reader = new StreamReader(stream, Encoding.UTF8, false, 8192, leaveOpen: true);
-            while (!stopping) {
-                string? line = reader.ReadLine();
-                if (line == null) break;
-                if (line.Length == 0) continue;
+            var reader = new IpcLineReader(stream);
+            while (!stopping && reader.TryRead(out var line)) {
+                if (line.IsEmpty) continue;
                 try {
                     using var doc = JsonDocument.Parse(line);
                     if (doc.RootElement.TryGetProperty("kind", out var k) &&
@@ -108,32 +102,33 @@ internal sealed class Publisher : IDisposable {
                         k.GetString() is { Length: > 0 } kind) {
                         Hud.AcceptPush(kind, d);
                     }
-                } catch (JsonException) { }
+                } catch (Exception ex) when (ex is JsonException or InvalidOperationException) {
+                    Diagnostics.Warn("publisher.invalidEnvelope", ex);
+                }
             }
-        } catch (Exception) {
+        } catch (Exception ex) {
+            if (!stopping && ReferenceEquals(ipcClient, client))
+                Diagnostics.Warn("publisher.readIpc", ex);
         } finally {
-            lock (ipcWriteGate) {
-                if (ReferenceEquals(ipcClient, client)) CloseIpc();
-            }
+            CloseIpc(client);
         }
     }
 
     private bool TryPushEnvelope(ReadOnlySpan<byte> prefix, byte[] payloadJson) {
-        lock (ipcWriteGate) {
-            if (ipcStream == null) return false;
-            try {
-                ReadOnlySpan<byte> suffix = "}\n"u8;
-                byte[] frame = new byte[prefix.Length + payloadJson.Length + suffix.Length];
-                prefix.CopyTo(frame);
-                Buffer.BlockCopy(payloadJson, 0, frame, prefix.Length, payloadJson.Length);
-                suffix.CopyTo(frame.AsSpan(prefix.Length + payloadJson.Length));
-                ipcStream.Write(frame, 0, frame.Length);
-                ipcStream.Flush();
-                return true;
-            } catch (Exception) {
-                CloseIpc();
-                return false;
-            }
+        var client = ipcClient;
+        if (client == null) return false;
+        try {
+            ReadOnlySpan<byte> suffix = "}\n"u8;
+            byte[] frame = new byte[prefix.Length + payloadJson.Length + suffix.Length];
+            prefix.CopyTo(frame);
+            Buffer.BlockCopy(payloadJson, 0, frame, prefix.Length, payloadJson.Length);
+            suffix.CopyTo(frame.AsSpan(prefix.Length + payloadJson.Length));
+            client.GetStream().Write(frame, 0, frame.Length);
+            return true;
+        } catch (Exception ex) {
+            CloseIpc(client);
+            if (!stopping) Diagnostics.Warn("publisher.writeIpc", ex);
+            return false;
         }
     }
 
@@ -163,7 +158,7 @@ internal sealed class Publisher : IDisposable {
             long now = Environment.TickCount64;
             bool reconnected = EnsureIpc(now);
             if (reconnected) previous = null;
-            if (ipcStream == null) Hud.Poll(directory);
+            if (ipcClient == null) Hud.Poll(directory);
             if (spirenetObs != null) {
                 try {
                     byte[] obsWire = JsonSerializer.SerializeToUtf8Bytes(spirenetObs);
@@ -200,13 +195,16 @@ internal sealed class Publisher : IDisposable {
             }
         }
         CloseIpc();
-        try { File.Delete(pending); } catch (IOException) {} catch (UnauthorizedAccessException) {}
+        try { File.Delete(pending); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
+            Diagnostics.Warn("publisher.cleanup", ex);
+        }
     }
 
     public void Dispose() {
         lock (gate) { stopping = true; Monitor.Pulse(gate); }
         CloseIpc();
-        worker.Join(1000);
+        if (!worker.Join(1000)) Diagnostics.Warn("publisher.stop", "Snapshot writer did not stop within 1s.");
     }
 }
 

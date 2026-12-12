@@ -8,8 +8,8 @@ use super::super::{
         FrameTone, SubNavIndicator,
     },
     theme::{
-        body_text, bold_font, mono_font, tr, CAUTION, DIM, GOLD, GOLD_STROKE, HAIRLINE, INK,
-        MUTED, POSITIVE, SURFACE, SURFACE_ALT, SURFACE_ELEVATED,
+        body_text, bold_font, mono_font, tr, CAUTION, DIM, GOLD, GOLD_STROKE, HAIRLINE, INK, MUTED,
+        POSITIVE, SURFACE, SURFACE_ALT, SURFACE_ELEVATED,
     },
 };
 use super::Preferences;
@@ -176,7 +176,11 @@ impl Preferences {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(tr(en, "프로필", "Profiles")).size(12.5).color(DIM));
+            ui.label(
+                RichText::new(tr(en, "프로필", "Profiles"))
+                    .size(12.5)
+                    .color(DIM),
+            );
             let mut open_id = None;
             for p in &self.draft.profiles {
                 let is_active = p.id == self.draft.ai_profile;
@@ -347,7 +351,10 @@ impl Preferences {
         section_box_with_meta(
             ui,
             tr(en, "로컬 RL 엔진", "Local RL engine"),
-            Some((tr(en, "오프라인 · API 비용 0원", "Offline · $0 API cost"), POSITIVE)),
+            Some((
+                tr(en, "오프라인 · API 비용 0원", "Offline · $0 API cost"),
+                POSITIVE,
+            )),
             FrameTone::Iron,
             |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
@@ -374,65 +381,63 @@ impl Preferences {
                     ),
                 ];
                 let wide_cards = ui.available_width() >= 480.0;
-                let mut draw_engine_card = |ui: &mut egui::Ui,
-                                            kind: RlEngineKind,
-                                            title: &str,
-                                            spec: &str| {
-                    let selected = self.draft.rl_engine == kind;
-                    let w = ui.available_width().max(180.0);
-                    let (rect, resp) =
-                        ui.allocate_exact_size(egui::vec2(w, 56.0), egui::Sense::click());
-                    if resp.clicked() {
-                        self.draft.rl_engine = kind;
-                    }
-                    let p = ui.painter();
-                    let r = egui::CornerRadius::same(8);
-                    p.rect_filled(
-                        rect,
-                        r,
-                        if selected {
-                            SURFACE_ELEVATED
-                        } else {
-                            SURFACE_ALT
-                        },
-                    );
-                    p.rect_stroke(
-                        rect,
-                        r,
-                        egui::Stroke::new(
-                            1.0_f32,
-                            if selected || resp.hovered() {
-                                GOLD_STROKE
+                let mut draw_engine_card =
+                    |ui: &mut egui::Ui, kind: RlEngineKind, title: &str, spec: &str| {
+                        let selected = self.draft.rl_engine == kind;
+                        let w = ui.available_width().max(180.0);
+                        let (rect, resp) =
+                            ui.allocate_exact_size(egui::vec2(w, 56.0), egui::Sense::click());
+                        if resp.clicked() {
+                            self.draft.rl_engine = kind;
+                        }
+                        let p = ui.painter();
+                        let r = egui::CornerRadius::same(8);
+                        p.rect_filled(
+                            rect,
+                            r,
+                            if selected {
+                                SURFACE_ELEVATED
                             } else {
-                                HAIRLINE
+                                SURFACE_ALT
                             },
-                        ),
-                        egui::StrokeKind::Inside,
-                    );
-                    p.circle_filled(
-                        egui::pos2(rect.left() + 16.0, rect.top() + 20.0),
-                        4.0,
-                        if selected {
-                            GOLD
-                        } else {
-                            egui::Color32::from_rgb(42, 52, 59)
-                        },
-                    );
-                    p.text(
-                        egui::pos2(rect.left() + 28.0, rect.top() + 20.0),
-                        egui::Align2::LEFT_CENTER,
-                        title,
-                        bold_font(13.0),
-                        if selected { INK } else { MUTED },
-                    );
-                    p.text(
-                        egui::pos2(rect.left() + 28.0, rect.top() + 40.0),
-                        egui::Align2::LEFT_CENTER,
-                        spec,
-                        mono_font(10.5),
-                        if selected { MUTED } else { DIM },
-                    );
-                };
+                        );
+                        p.rect_stroke(
+                            rect,
+                            r,
+                            egui::Stroke::new(
+                                1.0_f32,
+                                if selected || resp.hovered() {
+                                    GOLD_STROKE
+                                } else {
+                                    HAIRLINE
+                                },
+                            ),
+                            egui::StrokeKind::Inside,
+                        );
+                        p.circle_filled(
+                            egui::pos2(rect.left() + 16.0, rect.top() + 20.0),
+                            4.0,
+                            if selected {
+                                GOLD
+                            } else {
+                                egui::Color32::from_rgb(42, 52, 59)
+                            },
+                        );
+                        p.text(
+                            egui::pos2(rect.left() + 28.0, rect.top() + 20.0),
+                            egui::Align2::LEFT_CENTER,
+                            title,
+                            bold_font(13.0),
+                            if selected { INK } else { MUTED },
+                        );
+                        p.text(
+                            egui::pos2(rect.left() + 28.0, rect.top() + 40.0),
+                            egui::Align2::LEFT_CENTER,
+                            spec,
+                            mono_font(10.5),
+                            if selected { MUTED } else { DIM },
+                        );
+                    };
                 if wide_cards {
                     ui.columns(2, |cols| {
                         let (k0, t0, s0) = engine_cards[0];
@@ -459,7 +464,11 @@ impl Preferences {
                         ui_toggle_row(
                             &mut cols[0],
                             &mut self.draft.show_topbar_winrate,
-                            tr(en, "상단 바 실시간 P(Win) 표시", "Top-bar live P(Win) badge"),
+                            tr(
+                                en,
+                                "상단 바 실시간 P(Win) 표시",
+                                "Top-bar live P(Win) badge",
+                            ),
                             true,
                         );
                         ui_toggle_row(
@@ -491,7 +500,11 @@ impl Preferences {
                     ui_toggle_row(
                         ui,
                         &mut self.draft.show_topbar_winrate,
-                        tr(en, "상단 바 실시간 P(Win) 표시", "Top-bar live P(Win) badge"),
+                        tr(
+                            en,
+                            "상단 바 실시간 P(Win) 표시",
+                            "Top-bar live P(Win) badge",
+                        ),
                         true,
                     );
                     ui_toggle_row(
@@ -507,7 +520,9 @@ impl Preferences {
                 match self.draft.rl_engine {
                     RlEngineKind::SpireMentor => {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(tr(en, "탐색 모드", "Search mode")).color(MUTED));
+                            ui.label(
+                                RichText::new(tr(en, "탐색 모드", "Search mode")).color(MUTED),
+                            );
                             for (mode, ko, eng) in [
                                 (RlSearchMode::Fast, "즉시 (~10ms)", "Fast (~10ms)"),
                                 (RlSearchMode::Balanced, "표준 (MCTS)", "Balanced (MCTS)"),
@@ -648,10 +663,16 @@ impl Preferences {
                     }
                     RlEngineKind::SpireNet => {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(tr(en, "추론 장치", "Inference device")).color(MUTED));
+                            ui.label(
+                                RichText::new(tr(en, "추론 장치", "Inference device")).color(MUTED),
+                            );
                             for dev in SpireNetDevice::ALL {
-                                if ui_tab_button(ui, dev.label(en), self.draft.spirenet_device == dev)
-                                    .clicked()
+                                if ui_tab_button(
+                                    ui,
+                                    dev.label(en),
+                                    self.draft.spirenet_device == dev,
+                                )
+                                .clicked()
                                 {
                                     self.draft.spirenet_device = dev;
                                 }
@@ -671,7 +692,10 @@ impl Preferences {
                         let shared_path = discover_spireadvisor_models_dir();
                         let share_label = if let Some(ref p) = shared_path {
                             if en {
-                                format!("Reuse existing SpireAdvisor models folder ({})", p.display())
+                                format!(
+                                    "Reuse existing SpireAdvisor models folder ({})",
+                                    p.display()
+                                )
                             } else {
                                 format!("기존 SpireAdvisor 모델 폴더 자동 공유 ({})", p.display())
                             }
@@ -793,10 +817,8 @@ impl Preferences {
                             ui.label(body_text(&coach.spirenet_download_note, 12.0, POSITIVE));
                         }
 
-                        let discovered = discover_models(
-                            coach.data_dir(),
-                            self.draft.share_spireadvisor_models,
-                        );
+                        let discovered =
+                            discover_models(coach.data_dir(), self.draft.share_spireadvisor_models);
                         let missing_count = V22_CATALOG
                             .iter()
                             .filter(|entry| find_catalog_model(&discovered, entry).is_none())
@@ -831,7 +853,9 @@ impl Preferences {
                                     if en {
                                         format!("Download missing v2.2 models ({missing_count})")
                                     } else {
-                                        format!("미설치 모델 전체 다운로드 (v2.2 · {missing_count}개)")
+                                        format!(
+                                            "미설치 모델 전체 다운로드 (v2.2 · {missing_count}개)"
+                                        )
                                     },
                                     FrameTone::Gold,
                                     !coach.is_offline(),
@@ -858,9 +882,15 @@ impl Preferences {
                         ui.add_space(4.0);
                         ui.label(
                             RichText::new(if en {
-                                format!("Models folder: {}", spirenet_models_dir(coach.data_dir()).display())
+                                format!(
+                                    "Models folder: {}",
+                                    spirenet_models_dir(coach.data_dir()).display()
+                                )
                             } else {
-                                format!("모델 폴더: {}", spirenet_models_dir(coach.data_dir()).display())
+                                format!(
+                                    "모델 폴더: {}",
+                                    spirenet_models_dir(coach.data_dir()).display()
+                                )
                             })
                             .size(11.5)
                             .color(DIM),
@@ -877,7 +907,9 @@ impl Preferences {
                                 |ui| {
                                     ui.horizontal(|ui| {
                                         let name = if en { entry.label_en } else { entry.label_ko };
-                                        ui.label(RichText::new(name).font(bold_font(12.5)).color(INK));
+                                        ui.label(
+                                            RichText::new(name).font(bold_font(12.5)).color(INK),
+                                        );
                                         ui.label(
                                             RichText::new(entry.arch_label)
                                                 .font(mono_font(11.0))
@@ -886,7 +918,10 @@ impl Preferences {
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| match found_v22 {
-                                                Some(m) if m.source == ModelSource::SharedSpireAdvisor => {
+                                                Some(m)
+                                                    if m.source
+                                                        == ModelSource::SharedSpireAdvisor =>
+                                                {
                                                     ui.colored_label(
                                                         POSITIVE,
                                                         tr(en, "v2.2 공유됨", "v2.2 Shared"),
@@ -901,14 +936,26 @@ impl Preferences {
                                                 None => {
                                                     let label = if has_older {
                                                         if en {
-                                                            format!("Update v2.2 (~{} MB)", entry.approx_mb)
+                                                            format!(
+                                                                "Update v2.2 (~{} MB)",
+                                                                entry.approx_mb
+                                                            )
                                                         } else {
-                                                            format!("v2.2 업데이트 (~{} MB)", entry.approx_mb)
+                                                            format!(
+                                                                "v2.2 업데이트 (~{} MB)",
+                                                                entry.approx_mb
+                                                            )
                                                         }
                                                     } else if en {
-                                                        format!("Download (~{} MB)", entry.approx_mb)
+                                                        format!(
+                                                            "Download (~{} MB)",
+                                                            entry.approx_mb
+                                                        )
                                                     } else {
-                                                        format!("다운로드 (~{} MB)", entry.approx_mb)
+                                                        format!(
+                                                            "다운로드 (~{} MB)",
+                                                            entry.approx_mb
+                                                        )
                                                     };
                                                     if ui_button(
                                                         ui,
@@ -923,7 +970,9 @@ impl Preferences {
                                                     )
                                                     .clicked()
                                                     {
-                                                        coach.download_spirenet_character(entry.character);
+                                                        coach.download_spirenet_character(
+                                                            entry.character,
+                                                        );
                                                     }
                                                     if has_older {
                                                         ui.colored_label(
@@ -1044,7 +1093,12 @@ impl Preferences {
             None
         };
         let storage_display = coach.key_storage_display(&format!("{provider}.txt"));
-        let users: Vec<String> = self.draft.key_users(provider).iter().map(|p| p.name.clone()).collect();
+        let users: Vec<String> = self
+            .draft
+            .key_users(provider)
+            .iter()
+            .map(|p| p.name.clone())
+            .collect();
         section_box(
             ui,
             &format!("{name} {}", tr(en, "공용 API 키", "shared API key")),
@@ -1142,7 +1196,9 @@ impl Preferences {
                                     self.confirm_delete_provider_key = false;
                                     self.notice = coach
                                         .set_provider_key(provider, "")
-                                        .map(|_| tr(en, "키를 삭제했습니다.", "Key deleted.").into())
+                                        .map(|_| {
+                                            tr(en, "키를 삭제했습니다.", "Key deleted.").into()
+                                        })
                                         .unwrap_or_else(|e| e);
                                 } else {
                                     self.confirm_delete_provider_key = true;
@@ -1158,7 +1214,11 @@ impl Preferences {
                         &format!(
                             "{} {}",
                             users.len(),
-                            tr(en, "개 프로필이 이 키를 잃습니다.", "profile(s) will lose this key.")
+                            tr(
+                                en,
+                                "개 프로필이 이 키를 잃습니다.",
+                                "profile(s) will lose this key."
+                            )
                         ),
                         CAUTION,
                     );
@@ -1169,7 +1229,12 @@ impl Preferences {
     }
 
     fn profile_page(&mut self, ui: &mut egui::Ui, coach: &mut Coach, en: bool) {
-        let Some(index) = self.draft.profiles.iter().position(|p| p.id == self.selected) else {
+        let Some(index) = self
+            .draft
+            .profiles
+            .iter()
+            .position(|p| p.id == self.selected)
+        else {
             self.ai_page = AiPage::Roles;
             return;
         };
@@ -1282,7 +1347,9 @@ impl Preferences {
                     ui.end_row();
 
                     if !coach.models.is_empty() {
-                        ui.label(RichText::new(tr(en, "모델 목록", "Available models")).color(MUTED));
+                        ui.label(
+                            RichText::new(tr(en, "모델 목록", "Available models")).color(MUTED),
+                        );
                         ComboBox::from_id_salt("remote_models")
                             .width(field_w)
                             .selected_text(tr(en, "모델 선택", "Choose model"))
@@ -1299,7 +1366,9 @@ impl Preferences {
                         p.effort.clear();
                     }
                     if !efforts.is_empty() {
-                        ui.label(RichText::new(tr(en, "추론 강도", "Reasoning effort")).color(MUTED));
+                        ui.label(
+                            RichText::new(tr(en, "추론 강도", "Reasoning effort")).color(MUTED),
+                        );
                         ComboBox::from_id_salt("effort")
                             .width(180.0)
                             .selected_text(effort_label(&p.effort, en))
@@ -1335,8 +1404,14 @@ impl Preferences {
                             });
                         ui.end_row();
                     }
-                    ui.label(RichText::new(tr(en, "최대 응답 토큰", "Max output tokens")).color(MUTED));
-                    ui.add(egui::DragValue::new(&mut p.max_tokens).range(64..=16384).speed(64.));
+                    ui.label(
+                        RichText::new(tr(en, "최대 응답 토큰", "Max output tokens")).color(MUTED),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut p.max_tokens)
+                            .range(64..=16384)
+                            .speed(64.),
+                    );
                     ui.end_row();
 
                     ui.label(RichText::new(tr(en, "API 키", "API key")).color(MUTED));

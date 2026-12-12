@@ -16,6 +16,23 @@ namespace SpireVisorBridge;
 /// so duplicate cards, upgraded copies, disabled event options, and shop slots never mis-index.
 /// </summary>
 internal static class SpireNetActionMapper {
+    // The decision hash does not include live UI slots. Check bindings without rebuilding
+    // labels and dictionaries on every sample (a mapped Skip can precede the cards).
+    public static bool BindingsChanged(Decision decision, Fields frame, List<Fields> previous) {
+        if (previous.Count != decision.Actions.Count) return true;
+        string screen = frame.GetValueOrDefault("screen") as string ?? "";
+        List<Fields>? options = null;
+        for (int i = 0; i < previous.Count; i++) {
+            var action = decision.Actions[i];
+            if (action.Verb is not (Verb.PickOfferCard or Verb.SelectCard or Verb.ChooseOption
+                or Verb.Proceed or Verb.Skip or Verb.Cancel or Verb.ConfirmSelection)) continue;
+            var (key, target) = Resolve(action, screen, options ??= ReadOptionList(frame));
+            if (!Equals(previous[i].GetValueOrDefault("key"), key)
+                || !Equals(previous[i].GetValueOrDefault("target"), target)) return true;
+        }
+        return false;
+    }
+
     public static List<Fields> MapActions(Decision decision, Fields frame) {
         var mapped = new List<Fields>(decision.Actions.Count);
         var frameOptions = ReadOptionList(frame);

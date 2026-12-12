@@ -196,10 +196,7 @@ pub struct ManagedSidecar {
 
 impl ManagedSidecar {
     pub fn start(config: SidecarConfig, on_log: Option<LogCallback>) -> Self {
-        let log_path = config
-            .data_dir
-            .join("logs")
-            .join("spirenet-server.log");
+        let log_path = config.data_dir.join("logs").join("spirenet-server.log");
         let mut s = Self {
             config,
             port: 0,
@@ -249,28 +246,35 @@ impl ManagedSidecar {
     }
 
     pub fn restart(&mut self) {
-        self.stop();
         self.restarts = 0;
         self.launch();
+    }
+
+    fn shared_models_dir(&self) -> Option<PathBuf> {
+        self.config
+            .share_spireadvisor_models
+            .then(discover_spireadvisor_models_dir)
+            .flatten()
+    }
+
+    fn no_models(&self) -> SpireNetStatus {
+        SpireNetStatus::NoModels {
+            models_dir: models_dir(&self.config.data_dir).display().to_string(),
+            shared_dir: self.shared_models_dir().map(|p| p.display().to_string()),
+        }
     }
 
     fn launch(&mut self) {
         self.stop();
         let owned_dir = models_dir(&self.config.data_dir);
         let _ = fs::create_dir_all(&owned_dir);
-        let shared_dir = if self.config.share_spireadvisor_models {
-            discover_spireadvisor_models_dir()
-        } else {
-            None
-        };
-        let discovered = discover_models(&self.config.data_dir, self.config.share_spireadvisor_models);
+        let discovered =
+            discover_models(&self.config.data_dir, self.config.share_spireadvisor_models);
         if discovered.is_empty() {
-            self.status = SpireNetStatus::NoModels {
-                models_dir: owned_dir.display().to_string(),
-                shared_dir: shared_dir.map(|p| p.display().to_string()),
-            };
+            self.status = self.no_models();
             return;
         }
+        let shared_dir = self.shared_models_dir();
 
         let Some(server_root) = locate_server_root() else {
             self.status = SpireNetStatus::Failed {
@@ -372,7 +376,9 @@ impl ManagedSidecar {
     pub fn poll(&mut self) -> bool {
         if matches!(
             self.status,
-            SpireNetStatus::Stopped | SpireNetStatus::NoModels { .. } | SpireNetStatus::Failed { .. }
+            SpireNetStatus::Stopped
+                | SpireNetStatus::NoModels { .. }
+                | SpireNetStatus::Failed { .. }
         ) {
             return false;
         }
@@ -380,26 +386,17 @@ impl ManagedSidecar {
         // Check if child exited unexpectedly.
         if let Some(ref mut child) = self.child {
             if let Ok(Some(exit)) = child.try_wait() {
-                let fatal = self
-                    .stage
-                    .lock()
-                    .ok()
-                    .and_then(|s| s.fatal.clone());
+                let fatal = self.stage.lock().ok().and_then(|s| s.fatal.clone());
                 self.stop();
+                // NO_MODELS is a normal exit, not a fatal model loading error.
                 if exit.code() == Some(2) {
-                    let owned_dir = models_dir(&self.config.data_dir);
-                    let shared_dir = if self.config.share_spireadvisor_models {
-                        discover_spireadvisor_models_dir()
-                    } else {
-                        None
-                    };
-                    self.status = SpireNetStatus::NoModels {
-                        models_dir: owned_dir.display().to_string(),
-                        shared_dir: shared_dir.map(|p| p.display().to_string()),
-                    };
+                    self.status = self.no_models();
                     return true;
                 }
-                if self.restarts < 2 && fatal.is_none() && self.started_at.elapsed() > Duration::from_secs(10) {
+                if self.restarts < 2
+                    && fatal.is_none()
+                    && self.started_at.elapsed() > Duration::from_secs(10)
+                {
                     self.restarts += 1;
                     self.launch();
                     return true;
@@ -423,6 +420,8 @@ impl ManagedSidecar {
             .unwrap_or_default();
 
         if let Some(msg) = fatal {
+            // Terminal states are no longer polled, so reap the child before publishing one.
+            self.stop();
             self.status = SpireNetStatus::Failed {
                 message: msg,
                 log_path: Some(self.log_path.display().to_string()),
@@ -456,8 +455,8 @@ impl ManagedSidecar {
                             .or_else(|| hello.pointer("/model/device").and_then(|v| v.as_str()))
                             .unwrap_or(self.config.device.as_cli_arg())
                             .to_owned();
-                        let reset_flags =
-                            super::spirenet::extract_server_reset_flags(&hello).unwrap_or(134216475);
+                        let reset_flags = super::spirenet::extract_server_reset_flags(&hello)
+                            .unwrap_or(134216475);
                         let discovered = discover_models(
                             &self.config.data_dir,
                             self.config.share_spireadvisor_models,
@@ -570,8 +569,6 @@ fn spawn_stage_reader<R: std::io::Read + Send + 'static>(
                             }
                         }
                         guard.stage = "Ready".into();
-                    } else if tail.starts_with("NO_MODELS") {
-                        guard.fatal = Some("No SpireNet .pt models found".into());
                     } else if tail.starts_with("LOAD_FAILED") {
                         guard.fatal = Some(tail.to_owned());
                     } else if !tail.is_empty() {
@@ -647,6 +644,31 @@ fn build_sidecar_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fatal_startup_releases_the_client_and_stays_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = ManagedSidecar::start(
+            SidecarConfig {
+                data_dir: dir.path().to_owned(),
+                device: SpireNetDevice::Cpu,
+                share_spireadvisor_models: false,
+            },
+            None,
+        );
+        assert!(matches!(server.status(), SpireNetStatus::NoModels { .. }));
+        server.client = Some(SpireNetClient::new(1));
+        server.status = SpireNetStatus::Bootstrapping {
+            stage: "loading".into(),
+        };
+        server.stage.lock().unwrap().fatal = Some("LOAD_FAILED".into());
+        assert!(server.poll());
+        assert!(server.client.is_none());
+        assert!(
+            matches!(server.status(), SpireNetStatus::Failed { message, .. } if message == "LOAD_FAILED")
+        );
+        assert!(!server.poll());
+    }
 
     #[test]
     fn picks_nonzero_ephemeral_port_distinct_from_default() {

@@ -126,11 +126,7 @@ impl Offer<'_> {
                         GOLD,
                     ));
                 } else if let Some(sc) = ins.codex_score {
-                    items.push((
-                        tr(en, "점수", "Score").to_owned(),
-                        format!("{sc:.0}"),
-                        GOLD,
-                    ));
+                    items.push((tr(en, "점수", "Score").to_owned(), format!("{sc:.0}"), GOLD));
                 }
             }
             if items.is_empty() {
@@ -338,7 +334,11 @@ impl Offer<'_> {
                                 ui.label(
                                     RichText::new(name(self.option))
                                         .font(bold_font(if skip { 14.0 } else { 15.0 }))
-                                        .color(if skip && !self.recommended { MUTED } else { INK }),
+                                        .color(if skip && !self.recommended {
+                                            MUTED
+                                        } else {
+                                            INK
+                                        }),
                                 );
                                 if !skip && self.texture.is_some() {
                                     if let Some(cost) = card_cost(self.option) {
@@ -374,13 +374,20 @@ impl Offer<'_> {
                                         rl_parts.push(super::style_kit::win_delta(d, en));
                                     }
                                     if !rl_parts.is_empty() {
-                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            ui.label(
-                                                RichText::new(rl_parts.join(" · "))
-                                                    .font(mono_font(12.0))
-                                                    .color(if self.recommended { GOLD } else { MUTED }),
-                                            );
-                                        });
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    RichText::new(rl_parts.join(" · "))
+                                                        .font(mono_font(12.0))
+                                                        .color(if self.recommended {
+                                                            GOLD
+                                                        } else {
+                                                            MUTED
+                                                        }),
+                                                );
+                                            },
+                                        );
                                     }
                                 }
                             });
@@ -388,10 +395,8 @@ impl Offer<'_> {
                             let reason = self.short_reason(en);
                             if !reason.is_empty() {
                                 ui.add(
-                                    egui::Label::new(
-                                        RichText::new(reason).size(12.0).color(MUTED),
-                                    )
-                                    .wrap(),
+                                    egui::Label::new(RichText::new(reason).size(12.0).color(MUTED))
+                                        .wrap(),
                                 );
                             }
 
@@ -469,7 +474,12 @@ pub fn show_with_layout(
     let wr_sub = rl
         .and_then(|r| r.win_rate_delta)
         .filter(|d| d.abs() >= 0.05)
-        .map(|d| (format!("{d:+.1}%"), if d >= 0.0 { POSITIVE } else { DANGER }))
+        .map(|d| {
+            (
+                format!("{d:+.1}%"),
+                if d >= 0.0 { POSITIVE } else { DANGER },
+            )
+        })
         .or_else(|| {
             rl.and_then(|r| r.win_rate)
                 .map(|_| (tr(en, "실시간 P(Win)", "P(Win) live").to_owned(), POSITIVE))
@@ -503,22 +513,20 @@ pub fn show_with_layout(
         .map(|m| m.applied_scope.as_str())
         .filter(|s| !s.is_empty())
         .unwrap_or("—");
-    let scope_sub = advice
-        .and_then(|a| a.meta.as_ref())
-        .and_then(|m| {
-            if let Some(arch) = &m.archetype {
-                Some(arch.clone())
-            } else if !m.sample_note.is_empty() {
-                Some(
-                    m.sample_note
-                        .strip_prefix("n=")
-                        .map(|n| format!("{n} runs"))
-                        .unwrap_or_else(|| m.sample_note.clone()),
-                )
-            } else {
-                None
-            }
-        });
+    let scope_sub = advice.and_then(|a| a.meta.as_ref()).and_then(|m| {
+        if let Some(arch) = &m.archetype {
+            Some(arch.clone())
+        } else if !m.sample_note.is_empty() {
+            Some(
+                m.sample_note
+                    .strip_prefix("n=")
+                    .map(|n| format!("{n} runs"))
+                    .unwrap_or_else(|| m.sample_note.clone()),
+            )
+        } else {
+            None
+        }
+    });
 
     if advice.is_some() {
         three_column_strip(
@@ -562,7 +570,9 @@ pub fn show_with_layout(
     }
 
     let empty_insights: &[OptionInsight] = &[];
-    let all_insights = advice.map(|a| a.insights.as_slice()).unwrap_or(empty_insights);
+    let all_insights = advice
+        .map(|a| a.insights.as_slice())
+        .unwrap_or(empty_insights);
 
     let mut render_offers = |ui: &mut Ui, force_details: &mut bool, art: &mut ArtCache| {
         bevel_box(
@@ -782,7 +792,9 @@ mod tests {
             assert!(text.contains_key("뚜렷한 우위가 없습니다"));
             assert!(text.contains_key("긴 전투에서 반복해서 쓸 때"));
             assert!(text.contains_key("티어 B"));
-            assert!(text.keys().any(|t| t.contains("여러 패치 합산") && t.contains("제시 240회")));
+            assert!(text
+                .keys()
+                .any(|t| t.contains("여러 패치 합산") && t.contains("제시 240회")));
             assert!(text.keys().any(|k| k.contains("세 번째 카드의 근거")));
             let [a, b, c, skip] = ["전략가", "탄성 플라스크", "맹독", "넘기기"].map(|s| text[s]);
             // Stacked horizontal STS2 panels preserve game order top-to-bottom at all widths

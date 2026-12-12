@@ -94,11 +94,11 @@ impl ShopTracking {
         }
         if spent == 0 {
             if self.remaining.is_empty() {
-                let leave_present = self
-                    .advice
-                    .choice
-                    .as_deref()
-                    .is_some_and(|k| items(frame, "options").iter().any(|o| decision::key(o) == k));
+                let leave_present = self.advice.choice.as_deref().is_some_and(|k| {
+                    items(frame, "options")
+                        .iter()
+                        .any(|o| decision::key(o) == k)
+                });
                 return leave_present.then(|| Some(self.advice.clone()));
             }
             return Some(None);
@@ -193,12 +193,9 @@ impl ShopTracking {
         for o in options {
             let id = decision::model(o);
             let name = decision::name(o);
-            if let Some((ii, ins)) = next_advice
-                .insights
-                .iter()
-                .enumerate()
-                .find(|(ii, i)| !used_insights[*ii] && (i.id == id || (!name.is_empty() && i.name == name)))
-            {
+            if let Some((ii, ins)) = next_advice.insights.iter().enumerate().find(|(ii, i)| {
+                !used_insights[*ii] && (i.id == id || (!name.is_empty() && i.name == name))
+            }) {
                 used_insights[ii] = true;
                 let mut cloned = ins.clone();
                 cloned.key = decision::key(o).to_owned();

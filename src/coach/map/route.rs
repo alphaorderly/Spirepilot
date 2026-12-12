@@ -120,10 +120,11 @@ fn repair_path(
             continue;
         }
         // Check for a 2-hop bridge cur -> mid -> next (common LLM off-by-one hop skip).
-        let bridge = room
-            .next
-            .iter()
-            .find(|mid| rooms.get(mid.as_str()).is_some_and(|m| m.next.contains(next)));
+        let bridge = room.next.iter().find(|mid| {
+            rooms
+                .get(mid.as_str())
+                .is_some_and(|m| m.next.contains(next))
+        });
         if let Some(mid) = bridge {
             if rooms.contains_key(next) {
                 fixed.push(mid.clone());
@@ -195,9 +196,15 @@ pub(crate) fn resolve_route(
     // If an unchosen alternative branch (or uncertain comparison) still failed, fall back cleanly.
     if opt_key != pick {
         let fallback = extend_suffix(rooms, &start, damage, no_rest_heal);
-        if let Ok(valid) =
-            build_route_from_path(rooms, opt_key, &fallback, damage, uses_boots, no_rest_heal, en)
-        {
+        if let Ok(valid) = build_route_from_path(
+            rooms,
+            opt_key,
+            &fallback,
+            damage,
+            uses_boots,
+            no_rest_heal,
+            en,
+        ) {
             return Ok(Some(valid));
         }
         return Ok(None);
@@ -316,4 +323,3 @@ pub(crate) fn slice_tracked_route(
     let uses_boots = matching_opt.is_some_and(|o| o["usesBoots"] == true);
     build_route_from_path(rooms, opt_key, &slice, damage, uses_boots, no_rest_heal, en).ok()
 }
-

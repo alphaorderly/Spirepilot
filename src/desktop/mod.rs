@@ -7,13 +7,13 @@ mod preferences;
 mod reward;
 mod style_kit;
 mod theme;
+mod watch;
+
+use watch::{Live, Watch};
 
 use crate::{
     coach::{Coach, LiveState},
-    platform::{
-        bridge::{live_snapshot_path, BridgeFeed, IpcServer},
-        updater::{self, AppUpdater, UpdateState},
-    },
+    platform::updater::{self, AppUpdater, UpdateState},
     protocol::hud,
 };
 use art_cache::ArtCache;
@@ -23,13 +23,8 @@ use eframe::egui::{
     ViewportId,
 };
 use preferences::Preferences;
-use serde_json::Value;
 use std::{
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Condvar, Mutex,
-    },
-    thread,
+    sync::Arc,
     time::{Duration, Instant},
 };
 use style_kit::{
@@ -70,154 +65,6 @@ pub fn run(replay_file: Option<std::path::PathBuf>) -> eframe::Result<()> {
 enum Page {
     Live,
     Settings,
-}
-
-#[derive(Default)]
-struct Live {
-    frame: Option<Arc<Value>>,
-    status: String,
-}
-
-struct Watch {
-    hud: Arc<Mutex<Option<Arc<Value>>>>,
-    display: Arc<Mutex<Option<Value>>>,
-    latest: Arc<Mutex<Option<Live>>>,
-    ipc: Option<Arc<IpcServer>>,
-    wake: Arc<(Mutex<bool>, Condvar)>,
-    stop: Arc<AtomicBool>,
-}
-impl Watch {
-    fn start(
-        ctx: egui::Context,
-        replay_file: Option<std::path::PathBuf>,
-        replay: bool,
-        smoke: bool,
-    ) -> Self {
-        let latest = Arc::new(Mutex::new(None));
-        let stop = Arc::new(AtomicBool::new(false));
-        let wake = Arc::new((Mutex::new(false), Condvar::new()));
-        let inbox = Arc::clone(&latest);
-        let stopped = Arc::clone(&stop);
-        let hud = Arc::new(Mutex::new(None::<Arc<Value>>));
-        let outbox = Arc::clone(&hud);
-        let display = Arc::new(Mutex::new(None::<Value>));
-        let prefs = Arc::clone(&display);
-
-        let path = live_snapshot_path();
-        let ipc = if !replay && !smoke {
-            let wake_cb = Arc::clone(&wake);
-            IpcServer::start(&path, move || {
-                let (lock, cvar) = &*wake_cb;
-                *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
-                cvar.notify_one();
-            })
-            .map(Arc::new)
-        } else {
-            None
-        };
-        let ipc_bg = ipc.clone();
-        let wake_bg = Arc::clone(&wake);
-
-        thread::spawn(move || {
-            let mut writer = hud::Writer::new(path.with_file_name("hud-v2.json"));
-            let mut settings_writer = hud::Writer::new(path.with_file_name("hud-settings-v2.json"));
-            let mut hud_error = None;
-            let mut feed = BridgeFeed::open(replay_file);
-            let mut frame = None;
-            let mut first = true;
-            while !stopped.load(Ordering::Relaxed) {
-                let mut changed = false;
-                if let Some(ref server) = ipc_bg {
-                    if let Some(pushed) = server.take_frame() {
-                        changed |= feed.accept_push(pushed);
-                    }
-                }
-                if !changed {
-                    changed = feed.poll();
-                }
-                if changed || first {
-                    frame = feed.snapshot().cloned().map(Arc::new);
-                }
-                let previous_error = hud_error.clone();
-                if !replay && !smoke {
-                    let message = outbox.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                    let current = message.as_deref().filter(|v| {
-                        frame.as_deref().is_some_and(|f| {
-                            hud::integrated(f)
-                                && f["session"] == v["session"]
-                                && f["hudRevision"] == v["revision"]
-                                && f["screen"] == v["screen"]
-                                && f["hudRequest"]["number"] == v["request"]
-                        })
-                    });
-                    let settings = prefs.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                    if let Some(ref server) = ipc_bg {
-                        if let Some(ref s) = settings {
-                            server.send_settings(s);
-                        }
-                        if let Some(c) = current {
-                            server.send_hud(c);
-                        }
-                        server.heartbeat();
-                    }
-                    match settings_writer.poll(settings.as_ref()).and_then(|_| writer.poll(current)) {
-                        Ok(true) => hud_error = None,
-                        Ok(false) if current.is_none() => hud_error = None,
-                        Ok(false) => {}
-                        Err(e) => hud_error = Some(e),
-                    }
-                }
-                if first || changed || previous_error != hud_error {
-                    *inbox.lock().unwrap_or_else(|e| e.into_inner()) = Some(Live {
-                        frame: frame.clone(),
-                        status: hud_error
-                            .as_ref()
-                            .map(|e| format!("HUD: {e}"))
-                            .unwrap_or_else(|| feed.status().to_owned()),
-                    });
-                    first = false;
-                    ctx.request_repaint_of(ViewportId::ROOT);
-                } else if ipc_bg.as_ref().is_some_and(|s| s.has_spirenet_obs()) {
-                    ctx.request_repaint_of(ViewportId::ROOT);
-                }
-                let wait = Duration::from_millis(if frame.is_some() { 20 } else { 250 });
-                let (lock, cvar) = &*wake_bg;
-                let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                if !*guard {
-                    let (g, _) = cvar.wait_timeout(guard, wait).unwrap_or_else(|e| e.into_inner());
-                    guard = g;
-                }
-                *guard = false;
-            }
-        });
-        Self { latest, stop, hud, display, ipc, wake }
-    }
-
-    fn take_spirenet_obs(&self) -> Option<crate::rl::SpireNetObsPacket> {
-        self.ipc.as_ref().and_then(|s| s.take_spirenet_obs())
-    }
-
-    fn push_outgoing(&self, settings: Value, reply: Option<Value>) {
-        if let Some(ref server) = self.ipc {
-            server.send_settings(&settings);
-            if let Some(ref r) = reply {
-                server.send_hud(r);
-            }
-        }
-        *self.display.lock().unwrap_or_else(|e| e.into_inner()) = Some(settings);
-        *self.hud.lock().unwrap_or_else(|e| e.into_inner()) = reply.map(Arc::new);
-        let (lock, cvar) = &*self.wake;
-        *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
-        cvar.notify_one();
-    }
-}
-impl Drop for Watch {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        let (lock, cvar) = &*self.wake;
-        *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
-        cvar.notify_all();
-    }
 }
 
 struct Desktop {
@@ -328,14 +175,9 @@ impl Desktop {
 
     fn tick(&mut self, ctx: &egui::Context) {
         self.art.poll(ctx);
-        let mut pending_obs = self.watch.take_spirenet_obs();
-        let incoming = self
-            .watch
-            .latest
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
-        if let Some(live) = incoming {
+        let updates = self.watch.take_updates();
+        let mut pending_obs = updates.obs;
+        if let Some(live) = updates.live {
             let previous_scene = self.coach.scene_revision();
             if let Some(pkt) = pending_obs.take() {
                 self.coach.stage_spirenet_obs(pkt);
@@ -391,7 +233,10 @@ impl Desktop {
         } else if self.updater.is_installing() {
             self.coach.prepare_for_exit();
             ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
-            if self.updater.installing_timed_out(Duration::from_millis(2500)) {
+            if self
+                .updater
+                .installing_timed_out(Duration::from_millis(2500))
+            {
                 std::process::exit(0);
             }
         }
@@ -531,7 +376,7 @@ impl Desktop {
                             match &self.updater.state {
                                 UpdateState::Available(info) => {
                                     // Brand header matching mockup
-                ui.horizontal(|ui| {
+                                    ui.horizontal(|ui| {
                                         ui.label(
                                             RichText::new(if en {
                                                 format!("Update {}", info.tag)
@@ -842,7 +687,7 @@ impl Desktop {
                             tr(en, "IPC 대기 · localhost", "IPC listening · localhost").to_owned()
                         });
                     // Brand header matching mockup
-                ui.horizontal(|ui| {
+                    ui.horizontal(|ui| {
                         ui.add_space(16.0);
                         ui.label(
                             RichText::new(&sub_line)
@@ -886,19 +731,17 @@ impl Desktop {
                         other => (MUTED, other.to_owned()),
                     };
                     // Brand header matching mockup
-                ui.horizontal(|ui| {
+                    ui.horizontal(|ui| {
                         let (dot, _) =
                             ui.allocate_exact_size(egui::vec2(10.0, 16.0), egui::Sense::hover());
                         ui.painter().circle_filled(dot.center(), 3.5, dot_color);
-                        ui.label(
-                            RichText::new(status_text)
-                                .font(bold_font(12.5))
-                                .color(if self.live.frame.is_some() {
-                                    INK
-                                } else {
-                                    MUTED
-                                }),
-                        );
+                        ui.label(RichText::new(status_text).font(bold_font(12.5)).color(
+                            if self.live.frame.is_some() {
+                                INK
+                            } else {
+                                MUTED
+                            },
+                        ));
                     });
 
                     ui.add_space(4.0);
@@ -1096,7 +939,8 @@ impl Desktop {
                             ui.spinner();
                         }
                         LiveState::Failed(_) => {
-                            if ui_header_button(ui, tr(en, "다시 시도", "Retry"), true).clicked() {
+                            if ui_header_button(ui, tr(en, "다시 시도", "Retry"), true).clicked()
+                            {
                                 self.coach.request_explain();
                             }
                         }
@@ -1267,30 +1111,36 @@ impl eframe::App for Desktop {
         let hdr_top: i8 = if cfg!(target_os = "macos") { 24 } else { 18 };
         if self.page == Page::Settings {
             egui::TopBottomPanel::top("settings_header")
-                .frame(
-                    Frame::new().fill(BG).inner_margin(Margin {
-                        left: 28,
-                        right: 28,
-                        top: hdr_top,
-                        bottom: 12,
-                    }),
-                )
+                .frame(Frame::new().fill(BG).inner_margin(Margin {
+                    left: 28,
+                    right: 28,
+                    top: hdr_top,
+                    bottom: 12,
+                }))
                 .show_separator_line(false)
                 .show(ctx, |ui| {
                     self.prefs.settings_header(ui, en);
                     let r = ui.max_rect().expand2(egui::vec2(28.0, 12.0));
                     #[cfg(target_os = "macos")]
                     {
-                        let drag_rect = egui::Rect::from_min_size(r.min, egui::vec2(r.width(), 22.0));
+                        let drag_rect =
+                            egui::Rect::from_min_size(r.min, egui::vec2(r.width(), 22.0));
                         if ui
-                            .interact(drag_rect, ui.id().with("settings_hdr_drag"), egui::Sense::drag())
+                            .interact(
+                                drag_rect,
+                                ui.id().with("settings_hdr_drag"),
+                                egui::Sense::drag(),
+                            )
                             .drag_started()
                         {
                             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
                         }
                     }
                     ui.painter().line_segment(
-                        [egui::pos2(r.left(), r.bottom()), egui::pos2(r.right(), r.bottom())],
+                        [
+                            egui::pos2(r.left(), r.bottom()),
+                            egui::pos2(r.right(), r.bottom()),
+                        ],
                         Stroke::new(1.0_f32, HAIRLINE),
                     );
                 });
@@ -1311,7 +1161,10 @@ impl eframe::App for Desktop {
                     .show(ctx, |ui| {
                         let r = ui.max_rect().expand2(egui::vec2(28.0, 12.0));
                         ui.painter().line_segment(
-                            [egui::pos2(r.left(), r.top()), egui::pos2(r.right(), r.top())],
+                            [
+                                egui::pos2(r.left(), r.top()),
+                                egui::pos2(r.right(), r.top()),
+                            ],
                             Stroke::new(1.0_f32, HAIRLINE),
                         );
                         self.prefs.settings_footer(
@@ -1324,14 +1177,12 @@ impl eframe::App for Desktop {
             }
 
             egui::CentralPanel::default()
-                .frame(
-                    Frame::new().fill(BG).inner_margin(Margin {
-                        left: 28,
-                        right: 24,
-                        top: 16,
-                        bottom: 20,
-                    }),
-                )
+                .frame(Frame::new().fill(BG).inner_margin(Margin {
+                    left: 28,
+                    right: 24,
+                    top: 16,
+                    bottom: 20,
+                }))
                 .show(ctx, |ui| {
                     egui::ScrollArea::vertical()
                         .id_salt(("settings-body", self.prefs.tab as u8))
@@ -1349,43 +1200,47 @@ impl eframe::App for Desktop {
                 });
         } else {
             egui::TopBottomPanel::top("live_header")
-                .frame(
-                    Frame::new().fill(BG).inner_margin(Margin {
-                        left: 28,
-                        right: 28,
-                        top: hdr_top,
-                        bottom: 14,
-                    }),
-                )
+                .frame(Frame::new().fill(BG).inner_margin(Margin {
+                    left: 28,
+                    right: 28,
+                    top: hdr_top,
+                    bottom: 14,
+                }))
                 .show_separator_line(false)
                 .show(ctx, |ui| {
                     self.live_header(ui, en);
                     let r = ui.max_rect().expand2(egui::vec2(28.0, 14.0));
                     #[cfg(target_os = "macos")]
                     {
-                        let drag_rect = egui::Rect::from_min_size(r.min, egui::vec2(r.width(), 18.0));
+                        let drag_rect =
+                            egui::Rect::from_min_size(r.min, egui::vec2(r.width(), 18.0));
                         if ui
-                            .interact(drag_rect, ui.id().with("live_hdr_drag"), egui::Sense::drag())
+                            .interact(
+                                drag_rect,
+                                ui.id().with("live_hdr_drag"),
+                                egui::Sense::drag(),
+                            )
                             .drag_started()
                         {
                             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
                         }
                     }
                     ui.painter().line_segment(
-                        [egui::pos2(r.left(), r.bottom()), egui::pos2(r.right(), r.bottom())],
+                        [
+                            egui::pos2(r.left(), r.bottom()),
+                            egui::pos2(r.right(), r.bottom()),
+                        ],
                         Stroke::new(1.0_f32, HAIRLINE),
                     );
                 });
 
             egui::CentralPanel::default()
-                .frame(
-                    Frame::new().fill(BG).inner_margin(Margin {
-                        left: 28,
-                        right: 24,
-                        top: 16,
-                        bottom: 20,
-                    }),
-                )
+                .frame(Frame::new().fill(BG).inner_margin(Margin {
+                    left: 28,
+                    right: 24,
+                    top: 16,
+                    bottom: 20,
+                }))
                 .show(ctx, |ui| {
                     egui::ScrollArea::vertical()
                         .id_salt(("work-area", self.page as u8))
@@ -1422,9 +1277,11 @@ impl eframe::App for Desktop {
                         &self.coach.settings,
                         &self.coach.live_state,
                         self.coach.advice.as_ref(),
-                        self.hidden_revision == Some(self.coach.scene_revision()),
-                        self.selected_route.as_deref(),
-                        self.coach.has_ai_explainer(),
+                        hud::ReplyContext {
+                            hidden: self.hidden_revision == Some(self.coach.scene_revision()),
+                            selected_route: self.selected_route.as_deref(),
+                            ai_available: self.coach.has_ai_explainer(),
+                        },
                     )
                 });
             self.watch.push_outgoing(display_settings, reply);
@@ -1467,7 +1324,11 @@ pub(crate) fn show_spirenet_log_panel(
 ) {
     style_kit::section_box(
         ui,
-        tr(en, "SpireNet 서버 · 추론 로그", "SpireNet Server & Inference Logs"),
+        tr(
+            en,
+            "SpireNet 서버 · 추론 로그",
+            "SpireNet Server & Inference Logs",
+        ),
         FrameTone::Iron,
         |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;

@@ -25,6 +25,33 @@ pub fn is_multiplayer(frame: &Value) -> bool {
 pub fn in_combat(frame: &Value) -> bool {
     s(frame, "screen") == "combat" || frame["inCombat"] == true
 }
+pub(super) fn is_decision_screen(frame: &Value) -> bool {
+    matches!(
+        s(frame, "screen"),
+        "combat"
+            | "reward"
+            | "shop"
+            | "map"
+            | "event"
+            | "ancient"
+            | "rest"
+            | "upgrade"
+            | "selection"
+            | "relic"
+            | "treasure"
+            | "potion_swap"
+    ) && !items(frame, "options").is_empty()
+}
+
+/// Automatic inference waits for the player's turn. Manual requests only need a decision screen.
+pub(super) fn can_infer(frame: &Value) -> bool {
+    let turn = &frame["combatTurn"];
+    is_decision_screen(frame)
+        && (s(frame, "screen") != "combat"
+            || turn.is_null()
+            || (turn["ready"] == true && turn["playerTurn"] == true))
+}
+
 pub fn legal_option_count(frame: &Value) -> usize {
     let screen = s(frame, "screen");
     items(frame, "options")
@@ -445,10 +472,7 @@ pub fn semantic(frame: &Value) -> Value {
     }
     if let Some(sel) = frame["selectedCards"].as_array() {
         if !sel.is_empty() {
-            out["selectedCards"] = sel
-                .iter()
-                .map(|i| only(i, ITEM_FIELDS))
-                .collect();
+            out["selectedCards"] = sel.iter().map(|i| only(i, ITEM_FIELDS)).collect();
         }
     }
     if frame["dominion"].is_object() {
@@ -463,12 +487,25 @@ pub fn semantic(frame: &Value) -> Value {
                     .collect();
             }
         }
-        out["allies"] = items(frame, "allies").iter().map(|v| only(v, ITEM_FIELDS)).collect();
+        out["allies"] = items(frame, "allies")
+            .iter()
+            .map(|v| only(v, ITEM_FIELDS))
+            .collect();
         if frame["combatTurn"].is_object() {
             let turn = &frame["combatTurn"];
-            out["combatTurn"] = only(turn, &["combatId", "playerTurn", "ready", "interruptions", "allyPlays"]);
+            out["combatTurn"] = only(
+                turn,
+                &[
+                    "combatId",
+                    "playerTurn",
+                    "ready",
+                    "interruptions",
+                    "allyPlays",
+                ],
+            );
             if let Some(plays) = turn["plays"].as_array() {
-                out["combatTurn"]["plays"] = plays.iter().map(|p| only(p, &["key", "target"])).collect();
+                out["combatTurn"]["plays"] =
+                    plays.iter().map(|p| only(p, &["key", "target"])).collect();
             }
         }
     }
@@ -493,7 +530,20 @@ pub fn semantic(frame: &Value) -> Value {
         );
         out["map"]["nodes"] = items(&frame["map"], "nodes")
             .iter()
-            .map(|n| only(n, &["col", "row", "kind", "available", "visited", "children", "quests"]))
+            .map(|n| {
+                only(
+                    n,
+                    &[
+                        "col",
+                        "row",
+                        "kind",
+                        "available",
+                        "visited",
+                        "children",
+                        "quests",
+                    ],
+                )
+            })
             .collect();
     }
     if s(frame, "screen") != "combat" && !items(frame, "allies").is_empty() {
@@ -552,7 +602,14 @@ pub fn decision_identity(semantic_frame: &Value) -> Value {
 pub fn remote_input(input: &Value) -> Value {
     let mut safe = input.clone();
     if let Some(m) = safe.as_object_mut() {
-        for k in ["session", "runStartTime", "screenId", "playerId", "combatTurn", "hudRevision"] {
+        for k in [
+            "session",
+            "runStartTime",
+            "screenId",
+            "playerId",
+            "combatTurn",
+            "hudRevision",
+        ] {
             m.remove(k);
         }
     }

@@ -49,10 +49,7 @@ pub fn short_sha() -> &'static str {
 /// Parse `v2.0.1` or `2.0.1` (ignoring optional `-prerelease`/`+meta`) into `(major, minor, patch)`.
 pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
     let trimmed = raw.trim().trim_start_matches('v').trim_start_matches('V');
-    let core = trimmed
-        .split(['-', '+'])
-        .next()
-        .filter(|s| !s.is_empty())?;
+    let core = trimmed.split(['-', '+']).next().filter(|s| !s.is_empty())?;
     let mut parts = core.split('.');
     let major = parts.next()?.parse().ok()?;
     let minor = parts.next()?.parse().ok()?;
@@ -110,8 +107,12 @@ pub enum InstallAction {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateState {
     Idle,
-    Checking { silent: bool },
-    UpToDate { latest: String },
+    Checking {
+        silent: bool,
+    },
+    UpToDate {
+        latest: String,
+    },
     Available(UpdateInfo),
     Downloading {
         info: UpdateInfo,
@@ -242,7 +243,10 @@ fn parse_github_release_for_platform(
         return Err("Latest release is not a stable release".into());
     }
     let tag = rel.tag_name.trim().to_owned();
-    let version = tag.trim_start_matches('v').trim_start_matches('V').to_owned();
+    let version = tag
+        .trim_start_matches('v')
+        .trim_start_matches('V')
+        .to_owned();
     if parse_semver(&version).is_none() {
         return Err(format!("Invalid release tag: {tag}"));
     }
@@ -548,11 +552,11 @@ fn download_update_inner(
                         file.write_all(&chunk).map_err(|e| e.to_string())?;
                         hasher.update(&chunk);
                         downloaded = downloaded.saturating_add(chunk.len() as u64);
-                        let pct = if total > 0 {
-                            ((downloaded.saturating_mul(100)) / total).min(99) as u8
-                        } else {
-                            0
-                        };
+                        let pct = downloaded
+                            .saturating_mul(100)
+                            .checked_div(total)
+                            .unwrap_or(0)
+                            .min(99) as u8;
                         if pct >= last_pct.saturating_add(2) || downloaded == total {
                             last_pct = pct;
                             on_progress(downloaded, total, pct);
@@ -775,7 +779,10 @@ try {{\r\n\
 }
 
 #[cfg(target_os = "windows")]
-fn launch_windows_installer(installer_path: &Path, data_dir: &Path) -> Result<InstallAction, String> {
+fn launch_windows_installer(
+    installer_path: &Path,
+    data_dir: &Path,
+) -> Result<InstallAction, String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
@@ -1316,8 +1323,11 @@ mod tests {
         )
         .is_ok());
         assert!(validate_download_url("https://evil.example.com/Setup.exe", false).is_err());
-        assert!(validate_download_url("http://github.com/spire-visor/spire-visor/Setup.exe", false)
-            .is_err());
+        assert!(validate_download_url(
+            "http://github.com/spire-visor/spire-visor/Setup.exe",
+            false
+        )
+        .is_err());
         assert!(validate_download_url("http://127.0.0.1:8080/Setup.exe", true).is_ok());
     }
 
@@ -1349,7 +1359,11 @@ mod tests {
                         ("200 OK", "application/json", body.into_bytes())
                     }
                     "/setup.exe" => ("200 OK", "application/octet-stream", payload_srv.clone()),
-                    "/bad.exe" => ("200 OK", "application/octet-stream", b"MZcorrupted".to_vec()),
+                    "/bad.exe" => (
+                        "200 OK",
+                        "application/octet-stream",
+                        b"MZcorrupted".to_vec(),
+                    ),
                     _ => ("404 Not Found", "text/plain", b"not found".to_vec()),
                 };
                 let header = format!(
@@ -1466,7 +1480,8 @@ mod tests {
     #[test]
     fn error_banner_stays_visible_until_dismissed() {
         let dir = tempfile::tempdir().unwrap();
-        let mut updater = AppUpdater::new(egui::Context::default(), dir.path().to_path_buf(), false);
+        let mut updater =
+            AppUpdater::new(egui::Context::default(), dir.path().to_path_buf(), false);
         updater.state = UpdateState::Error("Download HTTP 502".into());
         assert!(updater.banner_visible());
         updater.dismiss_banner();

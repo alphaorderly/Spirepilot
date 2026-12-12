@@ -299,9 +299,7 @@ impl Codex {
     }
 
     pub fn set_api_key(&mut self, key: Option<String>) {
-        let normalized = key
-            .map(|k| k.trim().to_owned())
-            .filter(|k| !k.is_empty());
+        let normalized = key.map(|k| k.trim().to_owned()).filter(|k| !k.is_empty());
         if self.api_key != normalized {
             self.api_key = normalized;
             self.cooldowns.clear();
@@ -315,11 +313,7 @@ impl Codex {
                     .insert(endpoint.to_owned(), Instant::now() + *retry_after);
                 self.last_status = Some(format!(
                     "{} ({}s)",
-                    tr(
-                        en,
-                        "Spire Codex 호출 한도 초과",
-                        "Spire Codex rate limited"
-                    ),
+                    tr(en, "Spire Codex 호출 한도 초과", "Spire Codex rate limited"),
                     retry_after.as_secs()
                 ));
             }
@@ -334,24 +328,12 @@ impl Codex {
                 );
             }
             CodexError::Timeout => {
-                self.last_status = Some(
-                    tr(
-                        en,
-                        "Spire Codex 응답 지연",
-                        "Spire Codex timed out",
-                    )
-                    .into(),
-                );
+                self.last_status =
+                    Some(tr(en, "Spire Codex 응답 지연", "Spire Codex timed out").into());
             }
             CodexError::Network => {
-                self.last_status = Some(
-                    tr(
-                        en,
-                        "Spire Codex 오프라인",
-                        "Spire Codex offline",
-                    )
-                    .into(),
-                );
+                self.last_status =
+                    Some(tr(en, "Spire Codex 오프라인", "Spire Codex offline").into());
             }
             CodexError::NotFoundOrInvalid | CodexError::InvalidJson | CodexError::Cancelled => {}
         }
@@ -360,7 +342,10 @@ impl Codex {
     fn is_cooling_down(&mut self, endpoint: &str, en: bool) -> bool {
         self.cooldowns.retain(|_, until| *until > Instant::now());
         if let Some(until) = self.cooldowns.get(endpoint) {
-            let secs = until.saturating_duration_since(Instant::now()).as_secs().max(1);
+            let secs = until
+                .saturating_duration_since(Instant::now())
+                .as_secs()
+                .max(1);
             self.last_status = Some(format!(
                 "{} ({secs}s)",
                 tr(
@@ -480,39 +465,34 @@ impl Codex {
         }
     }
 
-    /// The first `runs/metrics/{plural}` row for `id` across `scopes`, most specific first,
-    /// with the scope it came from. Responses are cached, so repeated lookups cost no requests.
-    fn entity_row(
+    /// Find card metrics in the most specific available scope, preferring the same upgrade.
+    fn card_metrics_row(
         &mut self,
         http: &Client,
-        plural: &str,
-        id: &str,
-        upgraded: Option<bool>,
+        card: &Value,
         scopes: &[&str],
         character: &str,
         en: bool,
         active: &dyn Fn() -> bool,
     ) -> Option<(Value, String)> {
+        let id = model(card);
+        let upgraded = decision::upgraded(card);
         for &scope in scopes {
             let mut params = vec![("bracket", scope)];
-            if !character.is_empty() && plural != "potions" {
+            if !character.is_empty() {
                 params.push(("character", character));
             }
-            let Some(table) = active()
-                .then(|| self.get(http, &format!("runs/metrics/{plural}"), &params, en, active))
-                .flatten()
-            else {
+            if !active() {
+                return None;
+            }
+            let Some(table) = self.get(http, "runs/metrics/cards", &params, en, active) else {
                 continue;
             };
             let rows = items(&table, "rows");
-            let found = match upgraded {
-                Some(want) => rows
-                    .iter()
-                    .find(|r| s(r, "id") == id && (r["upgraded"] == true) == want)
-                    .or_else(|| rows.iter().find(|r| s(r, "id") == id && r["upgraded"] != true))
-                    .or_else(|| rows.iter().find(|r| s(r, "id") == id)),
-                None => rows.iter().find(|r| s(r, "id") == id),
-            };
+            let found = rows
+                .iter()
+                .find(|r| s(r, "id") == id && (r["upgraded"] == true) == upgraded)
+                .or_else(|| rows.iter().find(|r| s(r, "id") == id));
             if let Some(row) = found {
                 return Some((row.clone(), scope.to_owned()));
             }
@@ -693,7 +673,8 @@ impl Codex {
                 let fallback_row = card_tier::row(all.as_ref(), o)
                     .filter(|_| !changed.as_ref().is_some_and(|ids| ids.contains(model(o))));
                 let (row, scope, widened) = if let Some(r) = patch_row.filter(|r| {
-                    (fallback_row.is_none()) || number(r, "offered").unwrap_or(0) >= card_tier::MIN_OFFERS
+                    (fallback_row.is_none())
+                        || number(r, "offered").unwrap_or(0) >= card_tier::MIN_OFFERS
                 }) {
                     used_exact = true;
                     if data_through.is_none() {
@@ -741,7 +722,6 @@ impl Codex {
             if let Some(dt) = data_through {
                 meta["dataThrough"] = json!(dt);
             }
-
         }
 
         if screen == "reward" {
@@ -799,9 +779,8 @@ impl Codex {
                     .flatten()
                 {
                     if pc["available"] == true {
-                        if let Some(target_name) = pc["target"]["name"]
-                            .as_str()
-                            .filter(|s| !s.is_empty())
+                        if let Some(target_name) =
+                            pc["target"]["name"].as_str().filter(|s| !s.is_empty())
                         {
                             let sim = pc["target"]["similarity"].as_f64();
                             let label = match sim {
@@ -1020,11 +999,9 @@ impl Codex {
                                     "{} {support:.0}%",
                                     tr(en, "유사 승리 덱 보유율", "Winning-deck support")
                                 );
-                                let arr = result[k]["drivers"]
-                                    .as_array_mut()
-                                    .map(|v| {
-                                        v.push(json!(driver));
-                                    });
+                                let arr = result[k]["drivers"].as_array_mut().map(|v| {
+                                    v.push(json!(driver));
+                                });
                                 if arr.is_none() {
                                     result[k]["drivers"] = json!([driver]);
                                 }
@@ -1102,7 +1079,9 @@ impl Codex {
                             }
                             let syn_word = tr(en, "시너지", "synergy");
                             let label = match wr {
-                                Some(w) => format!("{seed_name} {syn_word} (NPMI {npmi:.2} · {w:.1}%)"),
+                                Some(w) => {
+                                    format!("{seed_name} {syn_word} (NPMI {npmi:.2} · {w:.1}%)")
+                                }
                                 None => format!("{seed_name} {syn_word} (NPMI {npmi:.2})"),
                             };
                             if let Some(arr) = result[k]["drivers"].as_array_mut() {
@@ -1412,10 +1391,7 @@ impl Codex {
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || c == b'_')
             {
-                let mut params = vec![
-                    ("encounter", encounter_id),
-                    ("bracket", bracket.as_str()),
-                ];
+                let mut params = vec![("encounter", encounter_id), ("bracket", bracket.as_str())];
                 let exact = version.and_then(|v| {
                     let mut p = params.clone();
                     p.push(("build_id", v));
@@ -1540,7 +1516,8 @@ impl Codex {
                 if !act_room_stats.is_empty() {
                     result["actRoomStats"] = Value::Object(act_room_stats);
                 }
-                let use_weak_monster = act_floor <= 2 && pooled.get("weakMonster").is_some_and(|p| p.0 >= 30);
+                let use_weak_monster =
+                    act_floor <= 2 && pooled.get("weakMonster").is_some_and(|p| p.0 >= 30);
                 for o in options {
                     let room = match s(o, "mapKind").to_ascii_lowercase().as_str() {
                         "monster" | "combat" if use_weak_monster => "weakMonster",
@@ -1602,7 +1579,11 @@ impl Codex {
             }
         }
 
-        let scopes: Vec<&str> = patch_bracket.iter().map(String::as_str).chain([bracket.as_str()]).collect();
+        let scopes: Vec<&str> = patch_bracket
+            .iter()
+            .map(String::as_str)
+            .chain([bracket.as_str()])
+            .collect();
 
         // Deck choices: cards with the worst held-run win delta are the first to remove,
         // transform or enchant away; upgrades favour the best ones.
@@ -1621,16 +1602,8 @@ impl Codex {
                 if id.is_empty() {
                     continue;
                 }
-                let Some((row, scope)) = self.entity_row(
-                    http,
-                    "cards",
-                    id,
-                    Some(decision::upgraded(c)),
-                    &scopes,
-                    character,
-                    en,
-                    &active,
-                )
+                let Some((row, scope)) =
+                    self.card_metrics_row(http, c, &scopes, character, en, &active)
                 else {
                     continue;
                 };
@@ -1640,7 +1613,10 @@ impl Codex {
                         "scope": scope, "widened": scope != requested_scope,
                     });
                 }
-                if let Some(lift) = row["lift"].as_f64().filter(|_| number(&row, "lift_n").is_none_or(|n| n >= 30)) {
+                if let Some(lift) = row["lift"]
+                    .as_f64()
+                    .filter(|_| number(&row, "lift_n").is_none_or(|n| n >= 30))
+                {
                     if seen_ids.insert(id.to_owned()) {
                         deck_lifts.push((lift, name(c).to_owned()));
                     }
@@ -1651,15 +1627,21 @@ impl Codex {
                 let worst: Vec<_> = deck_lifts.iter().take(2).map(|(_, n)| n.as_str()).collect();
                 if let Some(remove) = options.iter().find(|o| s(o, "kind") == "remove") {
                     if !worst.is_empty() {
-                        result[key(remove)]["hint"] =
-                            json!(format!("{} {}", tr(en, "제거 후보", "Remove"), worst.join(", ")));
+                        result[key(remove)]["hint"] = json!(format!(
+                            "{} {}",
+                            tr(en, "제거 후보", "Remove"),
+                            worst.join(", ")
+                        ));
                     }
                 }
             }
         }
 
         // Similar winning decks: the staples this deck still lacks.
-        if matches!(screen, "reward" | "map") && !character.is_empty() && meta["deckSuggestions"].is_null() {
+        if matches!(screen, "reward" | "map")
+            && !character.is_empty()
+            && meta["deckSuggestions"].is_null()
+        {
             let cards_csv = deck_ids.join(",");
             let relics_csv = relic_ids.join(",");
             let params = [
@@ -1677,7 +1659,13 @@ impl Codex {
                 let staples: Vec<_> = items(&da, "items")
                     .iter()
                     .take(5)
-                    .map(|i| format!("{} ({:.0}%)", i["name"].as_str().unwrap_or(s(i, "id")), i["support"].as_f64().unwrap_or(0.0)))
+                    .map(|i| {
+                        format!(
+                            "{} ({:.0}%)",
+                            i["name"].as_str().unwrap_or(s(i, "id")),
+                            i["support"].as_f64().unwrap_or(0.0)
+                        )
+                    })
                     .collect();
                 if !staples.is_empty() {
                     meta["deckSuggestions"] = json!(staples);
@@ -1721,7 +1709,15 @@ impl Codex {
                     continue;
                 }
                 if let Some(doc) = active()
-                    .then(|| self.get(http, &format!("{kind}/{id}"), &[("lang", "eng")], en, &active))
+                    .then(|| {
+                        self.get(
+                            http,
+                            &format!("{kind}/{id}"),
+                            &[("lang", "eng")],
+                            en,
+                            &active,
+                        )
+                    })
                     .flatten()
                     .filter(|d| s(d, "id") == id)
                 {
@@ -1762,8 +1758,13 @@ impl Codex {
                     })
                     .flatten()
                 {
-                    let card_terms = has_cards.then(|| super::super::reward::GuideTerms::new(
-                        options, items(run, "deck"), items(run, "relics")));
+                    let card_terms = has_cards.then(|| {
+                        super::super::reward::GuideTerms::new(
+                            options,
+                            items(run, "deck"),
+                            items(run, "relics"),
+                        )
+                    });
                     let guides: Vec<_> = table
                         .as_array()
                         .into_iter()
@@ -1779,13 +1780,23 @@ impl Codex {
                             });
                             if let Some(terms) = &card_terms {
                                 let slug = s(v, "slug");
-                                if slug.is_empty() || slug.len() > 120 ||
-                                    !slug.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') {
+                                if slug.is_empty()
+                                    || slug.len() > 120
+                                    || !slug.bytes().all(|c| {
+                                        c.is_ascii_alphanumeric() || c == b'-' || c == b'_'
+                                    })
+                                {
                                     return None;
                                 }
-                                let guide = active().then(|| self.get(http, &format!("guides/{slug}"), &[], en, &active)).flatten()?;
+                                let guide = active()
+                                    .then(|| {
+                                        self.get(http, &format!("guides/{slug}"), &[], en, &active)
+                                    })
+                                    .flatten()?;
                                 let excerpts = terms.excerpts(s(&guide, "content"));
-                                if excerpts.is_empty() { return None; }
+                                if excerpts.is_empty() {
+                                    return None;
+                                }
                                 entry["excerpts"] = json!(excerpts);
                                 entry["slug"] = json!(slug);
                             }

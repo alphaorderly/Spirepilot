@@ -4,6 +4,7 @@ use serde_json::json;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+use std::thread;
 use std::time::{Duration, Instant};
 
 fn spawn_mock(
@@ -157,6 +158,54 @@ fn wait_until(coach: &mut Coach, timeout: Duration, pred: impl Fn(&Coach) -> boo
 }
 
 #[test]
+fn toggles_commit_together_and_only_refresh_when_needed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut coach = Coach::open(dir.path().to_owned());
+    coach.set_offline(true);
+    let before = coach.scene_revision();
+    coach
+        .set_app_auto_update(!coach.settings.app_auto_update)
+        .unwrap();
+    assert_eq!(coach.scene_revision(), before);
+    coach.set_rl_enabled(false).unwrap();
+    coach.set_combat_rl_enabled(true).unwrap();
+    let rev = coach.scene_revision();
+    assert_eq!(rev, before + 2);
+    coach.set_combat_rl_enabled(true).unwrap();
+    assert_eq!(coach.scene_revision(), rev);
+    let saved = settings::json_file(&dir.path().join(PREFS))
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved["rl_enabled"], true);
+    assert_eq!(saved["combat_rl_enabled"], true);
+}
+
+#[test]
+fn failed_preference_write_preserves_memory_and_advice_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut coach = Coach::open(dir.path().to_owned());
+    let initial = coach.settings.clone();
+    let rev = coach.scene_revision();
+    std::fs::create_dir(dir.path().join(PREFS)).unwrap();
+    assert!(coach.set_coop_auto_ai(!initial.coop_auto_ai).is_err());
+    assert_eq!(coach.settings, initial);
+    assert_eq!(coach.scene_revision(), rev);
+}
+
+#[test]
+fn decision_and_turn_readiness_remain_distinct() {
+    let mut frame = json!({"screen":"combat", "options":[{"key":"END_TURN"}]});
+    assert!(decision::can_infer(&frame));
+    frame["combatTurn"] = json!({"playerTurn":false, "ready":true});
+    assert!(decision::is_decision_screen(&frame));
+    assert!(!decision::can_infer(&frame));
+    frame["screen"] = json!("selection");
+    assert!(decision::can_infer(&frame));
+    frame["options"] = json!([]);
+    assert!(!decision::is_decision_screen(&frame));
+}
+
+#[test]
 fn settings_migration_prefers_legacy_analysis_profile_and_drops_fast_ai_fields() {
     let raw = json!({
         "language": "en",
@@ -197,9 +246,11 @@ fn obsolete_review_data_does_not_block_existing_settings() {
 fn legacy_import_migrates_native_spiresmith_settings_and_keys() {
     let dir = tempfile::tempdir().unwrap();
     let legacy = tempfile::tempdir().unwrap();
-    let mut old = Settings::default();
-    old.language = "en".into();
-    old.ai_enabled = true;
+    let old = Settings {
+        language: "en".into(),
+        ai_enabled: true,
+        ..Settings::default()
+    };
     std::fs::write(
         legacy.path().join(PREFS),
         serde_json::to_vec_pretty(&old).unwrap(),
@@ -207,12 +258,12 @@ fn legacy_import_migrates_native_spiresmith_settings_and_keys() {
     .unwrap();
     let old_keys = legacy.path().join("spiresmith-keys");
     std::fs::create_dir_all(&old_keys).unwrap();
-    let key_name = old
-        .profile(&old.ai_profile)
-        .unwrap()
-        .key_name()
-        .to_owned();
-    std::fs::write(old_keys.join(format!("{key_name}.txt")), b"sk-old-profile-key").unwrap();
+    let key_name = old.profile(&old.ai_profile).unwrap().key_name().to_owned();
+    std::fs::write(
+        old_keys.join(format!("{key_name}.txt")),
+        b"sk-old-profile-key",
+    )
+    .unwrap();
     std::fs::write(old_keys.join("spire-codex.txt"), b"sk-codex-old-key").unwrap();
 
     let mut coach = Coach::open(dir.path().to_owned());
@@ -233,7 +284,10 @@ fn legacy_import_migrates_native_spiresmith_settings_and_keys() {
         settings::optional_codex_key(dir.path()).unwrap().as_deref(),
         Some("sk-codex-old-key")
     );
-    assert!(dir.path().join("spire-visor-keys/spire-codex.txt").is_file());
+    assert!(dir
+        .path()
+        .join("spire-visor-keys/spire-codex.txt")
+        .is_file());
 }
 
 #[test]
@@ -249,7 +303,10 @@ fn update_never_auto_calls_llm_and_merges_codex_as_auxiliary() {
     let done = wait_until(&mut coach, Duration::from_secs(5), |c| !c.rl_pending());
     assert!(done, "local RL worker should finish");
     assert_eq!(coach.live_state, LiveState::Idle);
-    assert!(!coach.explain_pending, "LLM must never be auto-invoked on update()");
+    assert!(
+        !coach.explain_pending,
+        "LLM must never be auto-invoked on update()"
+    );
 
     // Merge auxiliary Codex stats preview without overriding RL's pick.
     let original_choice = coach.advice.as_ref().and_then(|a| a.choice.clone());
@@ -360,8 +417,17 @@ fn manual_explain_rl_never_overrides_rl_decision_and_cancel_preserves_rl() {
     p.provider = "anthropic".into();
     p.model = "claude-sonnet-4-6".into();
 
-    let exp = remote::explain_rl(&http, &p, "sk-test", &frame, &rl, &Value::Null, true, &|| true)
-        .unwrap();
+    let exp = remote::explain_rl(
+        &http,
+        &p,
+        "sk-test",
+        &frame,
+        &rl,
+        &Value::Null,
+        true,
+        &|| true,
+    )
+    .unwrap();
     assert_eq!(calls.load(AtomicOrdering::SeqCst), 1);
     assert_eq!(exp.rl_fingerprint, "fp-test-1");
     assert!(exp.headline.contains("Shrug It Off"));
@@ -410,9 +476,15 @@ fn coop_combat_disables_all_ai_and_keeps_hud_vitals_summary() {
     enable_test_ai(&mut coach, true);
     coach.update(&frame);
     assert!(!coach.rl_pending(), "co-op combat must not dispatch RL");
-    assert!(!coach.auto_ai_pending(), "co-op combat must not schedule auto AI");
+    assert!(
+        !coach.auto_ai_pending(),
+        "co-op combat must not schedule auto AI"
+    );
     assert!(!coach.explain_pending, "co-op combat must not dispatch AI");
-    assert!(coach.advice.is_none(), "co-op combat must not produce AI/RL advice");
+    assert!(
+        coach.advice.is_none(),
+        "co-op combat must not produce AI/RL advice"
+    );
     assert_eq!(coach.live_state, LiveState::Idle);
 
     // Manual Ask AI / hotkey must also be a no-op during multiplayer combat.
@@ -489,9 +561,21 @@ fn rl_combat_plan_surfaces_only_single_next_action() {
         is_close_call: false,
         model_label: "Spire Mentor (Instinct)".into(),
         pv: vec![
-            crate::rl::types::RlStep { key: "hand:1:BASH".into(), target: "NIBBIT:1".into(), label: "Bash".into() },
-            crate::rl::types::RlStep { key: "hand:2:STRIKE_IRONCLAD".into(), target: "NIBBIT:1".into(), label: "Strike".into() },
-            crate::rl::types::RlStep { key: "END_TURN".into(), target: String::new(), label: "End Turn".into() },
+            crate::rl::types::RlStep {
+                key: "hand:1:BASH".into(),
+                target: "NIBBIT:1".into(),
+                label: "Bash".into(),
+            },
+            crate::rl::types::RlStep {
+                key: "hand:2:STRIKE_IRONCLAD".into(),
+                target: "NIBBIT:1".into(),
+                label: "Strike".into(),
+            },
+            crate::rl::types::RlStep {
+                key: "END_TURN".into(),
+                target: String::new(),
+                label: "End Turn".into(),
+            },
         ],
         is_lethal: true,
         candidates: vec![crate::rl::types::RlCandidate {
@@ -512,7 +596,11 @@ fn rl_combat_plan_surfaces_only_single_next_action() {
     });
     let advice = coach.advice.as_ref().unwrap();
     let plan = advice.combat_plan.as_ref().unwrap();
-    assert_eq!(plan.steps.len(), 1, "combat plan must surface only the single next action");
+    assert_eq!(
+        plan.steps.len(),
+        1,
+        "combat plan must surface only the single next action"
+    );
     assert_eq!(plan.steps[0].key, "hand:1:BASH");
     assert_eq!(plan.steps[0].target, "NIBBIT:1");
     assert!(advice.title.contains("Bash"));
@@ -563,7 +651,9 @@ fn enable_test_ai(coach: &mut Coach, coop_auto_ai: bool) {
     s.ai_enabled = true;
     s.coop_auto_ai = coop_auto_ai;
     let id = s.ai_profile.clone();
-    coach.apply_settings(s, &id, Some("sk-ant-test-1234567890")).unwrap();
+    coach
+        .apply_settings(s, &id, Some("sk-ant-test-1234567890"))
+        .unwrap();
 }
 
 #[test]
@@ -812,28 +902,43 @@ fn coop_noncombat_preserves_ally_decks_relics_potions_strips_pii_and_builds_coop
     assert_eq!(sem["allies"][1]["potions"][0]["id"], "POISON_POTION");
 
     let safe = decision::remote_input(&sem);
-    assert!(safe["allies"][1].get("id").is_none(), "NetId must be stripped before LLM call");
-    assert!(safe["allies"][1].get("name").is_none(), "player username must be stripped before LLM call");
+    assert!(
+        safe["allies"][1].get("id").is_none(),
+        "NetId must be stripped before LLM call"
+    );
+    assert!(
+        safe["allies"][1].get("name").is_none(),
+        "player username must be stripped before LLM call"
+    );
     assert_eq!(safe["allies"][1]["character"], "SILENT");
-    assert_eq!(safe["allies"][1]["deck"][0]["description"], "Apply 7 Poison.");
+    assert_eq!(
+        safe["allies"][1]["deck"][0]["description"],
+        "Apply 7 Poison."
+    );
     assert_eq!(
         safe["allies"][1]["relics"][0]["description"],
         "At the start of each combat, draw 2 additional cards."
     );
-    assert_eq!(safe["allies"][1]["potions"][0]["description"], "Apply 6 Poison.");
+    assert_eq!(
+        safe["allies"][1]["potions"][0]["description"],
+        "Apply 6 Poison."
+    );
 
     // Adding a card to an ally's deck must not alter decision_identity on non-combat screens.
     let mut updated = frame.clone();
-    updated["allies"][1]["deck"].as_array_mut().unwrap().push(json!({
-        "id": "CATALYST",
-        "name": "Catalyst",
-        "cardType": "Skill",
-        "rarity": "Uncommon",
-        "cost": 1,
-        "upgrade": 0,
-        "count": 1,
-        "description": "Double an enemy's Poison."
-    }));
+    updated["allies"][1]["deck"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "CATALYST",
+            "name": "Catalyst",
+            "cardType": "Skill",
+            "rarity": "Uncommon",
+            "cost": 1,
+            "upgrade": 0,
+            "count": 1,
+            "description": "Double an enemy's Poison."
+        }));
     assert_eq!(
         decision::decision_identity(&sem),
         decision::decision_identity(&decision::semantic(&updated))
@@ -1068,10 +1173,20 @@ fn noncombat_multi_select_llm_fallback_returns_all_choices() {
             {"key": "selection:2:BASH", "id": "BASH", "kind": "card", "name": "Bash", "enabled": true}
         ]
     }));
-    let advice =
-        remote::advise_fallback(&http, &profile, "sk-test", &frame, &Value::Null, true, &|| true)
-            .unwrap();
-    assert_eq!(advice.choice.as_deref(), Some("selection:0:STRIKE_IRONCLAD"));
+    let advice = remote::advise_fallback(
+        &http,
+        &profile,
+        "sk-test",
+        &frame,
+        &Value::Null,
+        true,
+        &|| true,
+    )
+    .unwrap();
+    assert_eq!(
+        advice.choice.as_deref(),
+        Some("selection:0:STRIKE_IRONCLAD")
+    );
     assert_eq!(
         advice.choices,
         vec!["selection:0:STRIKE_IRONCLAD", "selection:1:STRIKE_IRONCLAD"]
@@ -1106,6 +1221,12 @@ fn spirenet_result_survives_rev_bump_scales_hp_pred_and_avoids_double_target() {
         reset_flags: 134216475,
         character: "IRONCLAD".into(),
         is_combat: true,
+        actions: vec![crate::rl::spirenet::MappedAction {
+            key: "hand:1:STRIKE_IRONCLAD".into(),
+            target: Some("NIBBIT:1".into()),
+            label: "Strike → Nibbit".into(),
+            ..Default::default()
+        }],
         ..Default::default()
     };
     let key = pkt.eval_key();
@@ -1122,58 +1243,105 @@ fn spirenet_result_survives_rev_bump_scales_hp_pred_and_avoids_double_target() {
     // Inference completes after the rev bump; it must still apply instead of being dropped.
     coach.set_offline(false);
     coach.handle(Event::SpireNetRl(
-        key.clone(),
-        crate::rl::RlRecommendation {
-            engine_kind: RlEngineKind::SpireNet,
-            brain: "spirenet".into(),
-            coverage: crate::rl::RlCoverage::Exact,
-            choice: Some("hand:1:STRIKE_IRONCLAD".into()),
-            choices: Vec::new(),
-            target: Some("NIBBIT:1".into()),
-            win_rate: Some(90.2),
-            win_rate_delta: None,
-            state_value: Some(1.05),
-            expected_hp: Some(0.875),
-            floors_pred: Some(43.5),
-            entropy: Some(0.5),
-            entropy_norm: Some(0.4),
-            is_close_call: false,
-            model_label: "SpireNet IRONCLAD (IRONCLAD-s49r4)".into(),
-            pv: vec![crate::rl::types::RlStep {
-                key: "hand:1:STRIKE_IRONCLAD".into(),
-                target: "NIBBIT:1".into(),
-                label: "Strike → Nibbit".into(),
-            }],
-            is_lethal: false,
-            candidates: vec![crate::rl::types::RlCandidate {
-                key: "hand:1:STRIKE_IRONCLAD".into(),
-                label: "Strike → Nibbit".into(),
-                target: Some("NIBBIT:1".into()),
-                prob: 0.72,
-                win_rate: Some(90.2),
-                delta_wr: None,
-                delta_logit: Some(0.0),
-                banned: false,
-                is_best: true,
-            }],
-            route_nodes: Vec::new(),
+        key,
+        Ok(workers::SpireNetInference {
+            raw: json!({
+                "ok": true, "pwin": 0.902, "hp_pred": 0.875,
+                "actions": [{"row": 0, "prob": 0.72}]
+            }),
             latency_ms: 42,
-            note: String::new(),
-            fingerprint: "spirenet:sn-race-1:123456:hand:1:STRIKE_IRONCLAD:NIBBIT:1".into(),
-        },
+        }),
     ));
 
-    let advice = coach.advice.as_ref().expect("SpireNet advice must apply after rev bump");
+    let advice = coach
+        .advice
+        .as_ref()
+        .expect("SpireNet advice must apply after rev bump");
     let rl = advice.rl.as_ref().unwrap();
-    assert!((rl.expected_hp.unwrap() - 70.0).abs() < 0.01, "0.875 * 80 maxHp must scale to 70 HP");
+    assert!(
+        (rl.expected_hp.unwrap() - 70.0).abs() < 0.01,
+        "0.875 * 80 maxHp must scale to 70 HP"
+    );
     assert_eq!(advice.choice.as_deref(), Some("hand:1:STRIKE_IRONCLAD"));
     let step_label = &advice.combat_plan.as_ref().unwrap().steps[0].label;
-    assert_eq!(step_label.matches("Nibbit").count(), 1, "must not duplicate target suffix");
+    assert_eq!(
+        step_label.matches("Nibbit").count(),
+        1,
+        "must not duplicate target suffix"
+    );
 
     // Another harmless frame update with the same obs must re-apply synchronously from cache.
     frame["run"]["block"] = json!(6);
     coach.update(&frame);
     assert!(coach.advice.as_ref().and_then(|a| a.rl.as_ref()).is_some());
+}
+
+#[test]
+fn spirenet_log_keeps_only_the_latest_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut coach = Coach::open(dir.path().to_owned());
+    coach.set_offline(true);
+    coach.clear_spirenet_logs();
+    for n in 0..1000 {
+        coach.push_spirenet_log(n.to_string());
+    }
+    assert_eq!(coach.spirenet_logs.len(), 250);
+    assert_eq!(coach.spirenet_logs[0], "750");
+    assert_eq!(coach.spirenet_logs[249], "999");
+}
+
+#[test]
+fn spirenet_remaps_in_flight_and_cached_rows_without_another_inference() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut coach = Coach::open(dir.path().to_owned());
+    coach.set_offline(true);
+    coach.settings.rl_engine = RlEngineKind::SpireNet;
+    coach.update(&json!({
+        "connected": true, "session": "s", "screen": "reward",
+        "run": {"players": 1, "seed": "seed"},
+        "options": [{"key":"reward:A", "name":"A"}, {"key":"reward:B", "name":"B"}]
+    }));
+    let mut packet = SpireNetObsPacket {
+        session: "s".into(),
+        screen: "reward".into(),
+        game: "s-1".into(),
+        state: "ask".into(),
+        decision_hash: 123,
+        actions: vec![Default::default()],
+        ..Default::default()
+    };
+    let key = packet.eval_key();
+    coach.stage_spirenet_obs(packet.clone());
+    coach.spirenet_in_flight = Some(key.clone());
+    coach.offline = false;
+    packet.peek = true;
+    packet.actions[0].key = "reward:A".into();
+    coach.observe_spirenet_obs(packet.clone());
+    coach.handle(Event::SpireNetRl(
+        key,
+        Ok(workers::SpireNetInference {
+            raw: json!({"ok": true, "pwin": 0.7, "actions": [{"row": 0, "prob": 1.0}]}),
+            latency_ms: 15,
+        }),
+    ));
+    let choice = |coach: &Coach| coach.advice.as_ref().unwrap().choice.clone();
+    assert_eq!(choice(&coach).as_deref(), Some("reward:A"));
+
+    packet.actions[0].key.clear();
+    coach.observe_spirenet_obs(packet.clone());
+    assert_eq!(choice(&coach), None);
+    assert!(coach.advice.as_ref().unwrap().insights.is_empty());
+    packet.actions[0].key = "reward:B".into();
+    coach.observe_spirenet_obs(packet.clone());
+    assert_eq!(choice(&coach).as_deref(), Some("reward:B"));
+
+    packet.actions[0].label = "Updated label".into();
+    coach.observe_spirenet_obs(packet);
+    let rl = coach.advice.as_ref().unwrap().rl.as_ref().unwrap();
+    assert_eq!(rl.candidates[0].label, "Updated label");
+    assert_eq!(rl.win_rate_delta, None);
+    assert!(coach.spirenet_in_flight.is_none());
+    assert!(!coach.rl_pending());
 }
 
 #[test]
@@ -1207,9 +1375,16 @@ fn shop_fallback_accepts_leave_echoed_in_bundle_and_alternative_bundle() {
     });
     let mut http1 = remote::client().unwrap();
     http1.mock_provider = Some((base1, Duration::from_secs(2)));
-    let advice1 =
-        remote::advise_fallback(&http1, &profile, "sk-test", &shop_frame, &Value::Null, true, &|| true)
-            .expect("LEAVE echoed in bundle must normalize cleanly");
+    let advice1 = remote::advise_fallback(
+        &http1,
+        &profile,
+        "sk-test",
+        &shop_frame,
+        &Value::Null,
+        true,
+        &|| true,
+    )
+    .expect("LEAVE echoed in bundle must normalize cleanly");
     assert_eq!(advice1.choice.as_deref(), Some("LEAVE"));
     assert_eq!(advice1.purchases.len(), 1);
     assert!(advice1.purchases[0].alternative);
@@ -1232,9 +1407,16 @@ fn shop_fallback_accepts_leave_echoed_in_bundle_and_alternative_bundle() {
     });
     let mut http2 = remote::client().unwrap();
     http2.mock_provider = Some((base2, Duration::from_secs(2)));
-    let advice2 =
-        remote::advise_fallback(&http2, &profile, "sk-test", &shop_frame, &Value::Null, true, &|| true)
-            .expect("LEAVE inside alternativeBundle must normalize cleanly");
+    let advice2 = remote::advise_fallback(
+        &http2,
+        &profile,
+        "sk-test",
+        &shop_frame,
+        &Value::Null,
+        true,
+        &|| true,
+    )
+    .expect("LEAVE inside alternativeBundle must normalize cleanly");
     assert_eq!(advice2.choice.as_deref(), Some("shop:0:SHRUG_IT_OFF"));
     assert_eq!(advice2.purchases.len(), 1);
     assert!(!advice2.purchases[0].alternative);
@@ -1242,7 +1424,8 @@ fn shop_fallback_accepts_leave_echoed_in_bundle_and_alternative_bundle() {
 }
 
 #[test]
-fn shop_tracking_transitions_to_leave_after_final_planned_purchase_and_lone_leave_triggers_locally() {
+fn shop_tracking_transitions_to_leave_after_final_planned_purchase_and_lone_leave_triggers_locally()
+{
     let dir = tempfile::tempdir().unwrap();
     let mut coach = Coach::open(dir.path().to_owned());
     enable_test_ai(&mut coach, true);
@@ -1302,7 +1485,10 @@ fn shop_tracking_transitions_to_leave_after_final_planned_purchase_and_lone_leav
     });
     coach.update(&shop_after);
     assert!(!coach.auto_ai_pending() && !coach.explain_pending);
-    assert_eq!(coach.advice.as_ref().and_then(|a| a.choice.as_deref()), Some("LEAVE"));
+    assert_eq!(
+        coach.advice.as_ref().and_then(|a| a.choice.as_deref()),
+        Some("LEAVE")
+    );
 
     // Peeking at deck (`idle`) and returning to shop preserves the local LEAVE recommendation.
     let idle = json!({
@@ -1319,7 +1505,10 @@ fn shop_tracking_transitions_to_leave_after_final_planned_purchase_and_lone_leav
     let mut shop_return = shop_after.clone();
     shop_return["hudRevision"] = json!(43);
     coach.update(&shop_return);
-    assert_eq!(coach.advice.as_ref().and_then(|a| a.choice.as_deref()), Some("LEAVE"));
+    assert_eq!(
+        coach.advice.as_ref().and_then(|a| a.choice.as_deref()),
+        Some("LEAVE")
+    );
 
     // Fresh shop with insufficient gold for any item immediately synthesizes local LEAVE advice.
     let broke_shop = json!({
@@ -1337,5 +1526,8 @@ fn shop_tracking_transitions_to_leave_after_final_planned_purchase_and_lone_leav
     });
     coach.update(&broke_shop);
     assert!(!coach.auto_ai_pending() && !coach.explain_pending);
-    assert_eq!(coach.advice.as_ref().and_then(|a| a.choice.as_deref()), Some("LEAVE"));
+    assert_eq!(
+        coach.advice.as_ref().and_then(|a| a.choice.as_deref()),
+        Some("LEAVE")
+    );
 }

@@ -329,11 +329,7 @@ pub(super) fn analyze_start(
     no_rest_heal: bool,
 ) -> StartAnalysis {
     let order = topo_order(rooms, start);
-    let idx_of: HashMap<&str, usize> = order
-        .iter()
-        .enumerate()
-        .map(|(i, &id)| (id, i))
-        .collect();
+    let idx_of: HashMap<&str, usize> = order.iter().enumerate().map(|(i, &id)| (id, i)).collect();
     let n = order.len();
     let children: Vec<Vec<usize>> = order
         .iter()
@@ -348,10 +344,7 @@ pub(super) fn analyze_start(
             ch
         })
         .collect();
-    let cats: Vec<RoomCategory> = order
-        .iter()
-        .map(|&id| categorize(rooms[id].kind))
-        .collect();
+    let cats: Vec<RoomCategory> = order.iter().map(|&id| categorize(rooms[id].kind)).collect();
     let has_quest: Vec<u32> = order
         .iter()
         .map(|&id| u32::from(!rooms[id].quests.is_empty()))
@@ -481,7 +474,10 @@ pub(super) fn analyze_start(
             }
             guard += 1;
             path.push(order[u].to_owned());
-            cur = dp.get(u).and_then(|entry| *entry).and_then(|(_, next)| next);
+            cur = dp
+                .get(u)
+                .and_then(|entry| *entry)
+                .and_then(|(_, next)| next);
         }
         path
     }

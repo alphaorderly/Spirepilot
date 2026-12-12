@@ -12,8 +12,6 @@ pub enum RlEngineKind {
 }
 
 impl RlEngineKind {
-    pub const ALL: [Self; 2] = [Self::SpireMentor, Self::SpireNet];
-
     pub fn as_wire(self) -> &'static str {
         match self {
             Self::SpireMentor => "spire_mentor",
@@ -303,11 +301,7 @@ impl RlRecommendation {
             return;
         }
         if self.entropy.is_none() || self.entropy_norm.is_none() {
-            let sum: f64 = self
-                .candidates
-                .iter()
-                .map(|c| c.prob.max(0.0))
-                .sum();
+            let sum: f64 = self.candidates.iter().map(|c| c.prob.max(0.0)).sum();
             if sum > 1e-9 {
                 let mut h = 0.0;
                 for c in &self.candidates {

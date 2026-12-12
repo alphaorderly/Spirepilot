@@ -39,7 +39,7 @@ internal static class SpireNetObsHost {
     private static ulong lastHash;
     private static string lastSentState = "";
     private static string lastSentScreen = "";
-    private static int lastMappedKeyCount = -1;
+    private static List<Fields> lastMappedActions = new();
     private static int lastEpisode = -1;
     private static int step;
     private static int autoSteps;
@@ -158,18 +158,16 @@ internal static class SpireNetObsHost {
                 }
                 // Re-emit with fresh UI action mappings if the bridge screen just transitioned
                 // (e.g. "idle" -> "event"/"reward"/"combat") or newly bound option keys appeared.
-                var remapped = currentScreen != lastSentScreen || (lastMappedKeyCount == 0 && currentScreen != "idle")
-                    ? SpireNetActionMapper.MapActions(d, frame)
-                    : null;
-                int mappedCount = remapped != null ? CountMappedKeys(remapped) : lastMappedKeyCount;
-                if (remapped == null || (currentScreen == lastSentScreen && mappedCount <= lastMappedKeyCount)) {
+                if (currentScreen == lastSentScreen && (currentScreen == "idle"
+                    || !SpireNetActionMapper.BindingsChanged(d, frame, lastMappedActions))) {
                     return;
                 }
+                var remapped = SpireNetActionMapper.MapActions(d, frame);
                 if (askedOpen && askedStep > 0 && encodedStep != askedStep) {
                     obsBytes = frames.Encode(d, episode, askedStep, autoSteps);
                 }
                 lastSentScreen = currentScreen;
-                lastMappedKeyCount = mappedCount;
+                lastMappedActions = remapped;
                 publisher.OfferSpireNetObs(new Fields {
                     ["session"] = session,
                     ["screen"] = currentScreen,
@@ -249,7 +247,7 @@ internal static class SpireNetObsHost {
             string runGameMode = CurrentRunGameMode();
             string runChar = CurrentRunCharacterId();
             var mappedActions = SpireNetActionMapper.MapActions(d, frame);
-            lastMappedKeyCount = CountMappedKeys(mappedActions);
+            lastMappedActions = mappedActions;
 
             publisher.OfferSpireNetObs(new Fields {
                 ["session"] = session,
@@ -359,19 +357,11 @@ internal static class SpireNetObsHost {
         }
     }
 
-    private static int CountMappedKeys(List<Fields> actions) {
-        int count = 0;
-        for (int i = 0; i < actions.Count; i++) {
-            if (actions[i].GetValueOrDefault("key") is string k && k.Length > 0) count++;
-        }
-        return count;
-    }
-
     private static void ResetRunState() {
         lastHash = 0;
         lastSentState = "";
         lastSentScreen = "";
-        lastMappedKeyCount = -1;
+        lastMappedActions = new();
         asked.Clear();
         askedOpen = false;
         askedHash = 0;

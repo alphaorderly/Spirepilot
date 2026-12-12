@@ -4,8 +4,8 @@ use super::{remote, Advice, AiExplanation};
 use crate::rl::{
     sidecar::{ManagedSidecar, SidecarConfig},
     spirenet::{decode_base64, parse_infer_reply},
-    RlEngine, RlEngineKind, RlRecommendation, RlSearchMode, SpireNetDevice, SpireNetEvalKey,
-    SpireNetObsPacket, SpireNetStatus, WeightPaths,
+    RlEngine, RlRecommendation, RlSearchMode, SpireNetDevice, SpireNetEvalKey, SpireNetObsPacket,
+    SpireNetStatus, WeightPaths,
 };
 use serde_json::Value;
 use std::path::PathBuf;
@@ -62,9 +62,14 @@ pub(super) struct ExplainJob {
     pub(super) en: bool,
 }
 
+pub(super) struct SpireNetInference {
+    pub raw: Value,
+    pub latency_ms: u32,
+}
+
 pub(super) enum Event {
     Rl(u64, RlRecommendation),
-    SpireNetRl(SpireNetEvalKey, RlRecommendation),
+    SpireNetRl(SpireNetEvalKey, Result<SpireNetInference, String>),
     SpireNetStatus(SpireNetStatus),
     SpireNetLog(String),
     SpireNetLogPath(PathBuf),
@@ -166,16 +171,21 @@ pub(super) fn rl_worker(
             };
 
             let mut mentor_eval: Option<(u64, Value, RlSearchMode, bool)> = None;
-            let mut spirenet_eval: Option<(SpireNetEvalKey, SpireNetObsPacket, bool)> = None;
 
             let mut handle_job = |job: RlJob,
                                   mentor: &mut RlEngine,
                                   sidecar: &mut Option<ManagedSidecar>,
                                   last_game: &mut String,
-                                  pending_sn: &mut Option<(SpireNetEvalKey, SpireNetObsPacket, bool)>| {
+                                  pending_sn: &mut Option<(
+                SpireNetEvalKey,
+                SpireNetObsPacket,
+                bool,
+            )>| {
                 match job {
                     RlJob::ReloadWeights(paths) => mentor.reload_weights(paths),
                     RlJob::Reset(reason) => {
+                        mentor_eval = None;
+                        *pending_sn = None;
                         mentor.reset(&reason);
                         if !last_game.is_empty() {
                             if let Some(sc) = sidecar.as_mut() {
@@ -204,9 +214,15 @@ pub(super) fn rl_worker(
                                 device,
                                 share_spireadvisor_models,
                             };
-                            let needs_start = sidecar
-                                .as_ref()
-                                .is_none_or(|sc| sc.config() != &cfg || matches!(sc.status(), SpireNetStatus::Stopped | SpireNetStatus::NoModels { .. } | SpireNetStatus::Failed { .. }));
+                            let needs_start = sidecar.as_ref().is_none_or(|sc| {
+                                sc.config() != &cfg
+                                    || matches!(
+                                        sc.status(),
+                                        SpireNetStatus::Stopped
+                                            | SpireNetStatus::NoModels { .. }
+                                            | SpireNetStatus::Failed { .. }
+                                    )
+                            });
                             if needs_start {
                                 let sc = ManagedSidecar::start(cfg, Some(make_log_cb()));
                                 let st = sc.status().clone();
@@ -218,6 +234,8 @@ pub(super) fn rl_worker(
                         }
                     }
                     RlJob::RestartSpireNet => {
+                        *pending_sn = None;
+                        last_game.clear();
                         if let Some(sc) = sidecar.as_mut() {
                             sc.restart();
                             send_event(Event::SpireNetStatus(sc.status().clone()));
@@ -232,7 +250,8 @@ pub(super) fn rl_worker(
                         mentor_eval = Some((r, frame, search_mode, en));
                     }
                     RlJob::EvaluateSpireNet { key, packet, en } => {
-                        spirenet_eval = Some((key, packet, en));
+                        // Keep only the latest job, respecting any later reset or disable in this batch.
+                        *pending_sn = Some((key, packet, en));
                     }
                 }
             };
@@ -272,24 +291,15 @@ pub(super) fn rl_worker(
                 }
             }
 
-            if let Some(job) = spirenet_eval {
-                pending_spirenet = Some(job);
-            }
-
-            if let Some((job_key, packet, en)) = pending_spirenet.clone() {
+            if let Some((job_key, packet, en)) = pending_spirenet.take() {
                 if packet.multiplayer {
-                    pending_spirenet = None;
-                    let rec = RlRecommendation::unsupported_for(
-                        RlEngineKind::SpireNet,
-                        if en {
-                            "Co-op multiplayer is not supported by SpireNet — press Ask AI."
-                        } else {
-                            "SpireNet은 멀티플레이(협동)를 지원하지 않습니다 — AI 설명/추천을 사용하세요."
-                        },
-                    );
-                    send_event(Event::SpireNetRl(job_key, rec));
+                    let message = if en {
+                        "Co-op multiplayer is not supported by SpireNet — press Ask AI."
+                    } else {
+                        "SpireNet은 멀티플레이(협동)를 지원하지 않습니다 — AI 설명/추천을 사용하세요."
+                    };
+                    send_event(Event::SpireNetRl(job_key, Err(message.into())));
                 } else if packet.state == "no_run" {
-                    pending_spirenet = None;
                     if !last_spirenet_game.is_empty() {
                         if let Some(sc) = sidecar.as_mut() {
                             if let Some(client) = sc.client_mut() {
@@ -302,7 +312,6 @@ pub(super) fn rl_worker(
                     match sc.status().clone() {
                         SpireNetStatus::Ready { ref device, .. } => {
                             let device_label = device.clone();
-                            pending_spirenet = None;
                             let t0 = Instant::now();
                             let result = decode_base64(&packet.obs_b64).and_then(|obs_bytes| {
                                 let client = sc
@@ -320,7 +329,7 @@ pub(super) fn rl_worker(
                                 client.infer(&packet, &obs_bytes)
                             });
                             let ms = t0.elapsed().as_millis().min(u32::MAX as u128) as u32;
-                            let rec = match result {
+                            let inference = match result {
                                 Ok(raw) => {
                                     let parsed = parse_infer_reply(&raw, &packet, ms, en);
                                     let dev_str = parsed
@@ -372,39 +381,39 @@ pub(super) fn rl_worker(
                                     ) {
                                         send_event(Event::SpireNetStatus(sc.status().clone()));
                                     }
-                                    parsed.rec
+                                    if parsed.rec.coverage.is_supported() {
+                                        Ok(SpireNetInference {
+                                            raw,
+                                            latency_ms: ms,
+                                        })
+                                    } else {
+                                        Err(parsed.rec.note)
+                                    }
                                 }
                                 Err(err) => {
                                     send_event(Event::SpireNetLog(format!(
                                         "[infer] ERROR ({ms}ms): {err}"
                                     )));
-                                    RlRecommendation::unsupported_for(RlEngineKind::SpireNet, err)
+                                    Err(err)
                                 }
                             };
-                            send_event(Event::SpireNetRl(job_key, rec));
+                            send_event(Event::SpireNetRl(job_key, inference));
                         }
                         SpireNetStatus::NoModels { .. } => {
-                            pending_spirenet = None;
-                            let rec = RlRecommendation::unsupported_for(
-                                RlEngineKind::SpireNet,
-                                if en {
-                                    "No SpireNet .pt model found — download one in Settings > RL Engine."
-                                } else {
-                                    "SpireNet .pt 모델이 없습니다 — 설정 > RL 엔진에서 다운로드하거나 SpireAdvisor 모델 폴더를 연결하세요."
-                                },
-                            );
-                            send_event(Event::SpireNetRl(job_key, rec));
+                            let message = if en {
+                                "No SpireNet .pt model found — download one in Settings > RL Engine."
+                            } else {
+                                "SpireNet .pt 모델이 없습니다 — 설정 > RL 엔진에서 다운로드하거나 SpireAdvisor 모델 폴더를 연결하세요."
+                            };
+                            send_event(Event::SpireNetRl(job_key, Err(message.into())));
                         }
                         SpireNetStatus::Failed { message, .. } => {
-                            pending_spirenet = None;
-                            let rec =
-                                RlRecommendation::unsupported_for(RlEngineKind::SpireNet, message);
-                            send_event(Event::SpireNetRl(job_key, rec));
+                            send_event(Event::SpireNetRl(job_key, Err(message)));
                         }
                         SpireNetStatus::Bootstrapping { .. }
                         | SpireNetStatus::Downloading { .. }
                         | SpireNetStatus::Stopped => {
-                            // Keep pending_spirenet queued until sidecar becomes Ready.
+                            pending_spirenet = Some((job_key, packet, en));
                         }
                     }
                 }
@@ -445,14 +454,9 @@ pub(super) fn codex_worker(
                 display: job.tier_display,
                 custom_pack: job.custom_pack.as_ref(),
             };
-            let data = codex.data_with_tiers(
-                http,
-                &job.input,
-                false,
-                job.en,
-                tier_query,
-                || current() && Instant::now() < deadline,
-            );
+            let data = codex.data_with_tiers(http, &job.input, false, job.en, tier_query, || {
+                current() && Instant::now() < deadline
+            });
             if !current() {
                 continue;
             }
@@ -508,14 +512,9 @@ pub(super) fn explain_worker(
                     display: job.tier_display,
                     custom_pack: job.custom_pack.as_ref(),
                 };
-                codex.data_with_tiers(
-                    http,
-                    &job.input,
-                    true,
-                    job.en,
-                    tier_query,
-                    || current() && Instant::now() < deadline,
-                )
+                codex.data_with_tiers(http, &job.input, true, job.en, tier_query, || {
+                    current() && Instant::now() < deadline
+                })
             };
             if !current() {
                 continue;

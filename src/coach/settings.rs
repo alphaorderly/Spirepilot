@@ -112,7 +112,9 @@ impl Profile {
             "anthropic" => &["low", "medium", "high", "max"],
             "openai" if model.starts_with("gpt-4") || model.starts_with("chatgpt-4") => &[],
             "openai"
-                if model.starts_with("o1") || model.starts_with("o3") || model.starts_with("o4") =>
+                if model.starts_with("o1")
+                    || model.starts_with("o3")
+                    || model.starts_with("o4") =>
             {
                 &["low", "medium", "high"]
             }
@@ -282,9 +284,15 @@ impl CodexBracket {
             (Self::Wr30, false) => "승천 10에서 통산 승률 30% 이상 플레이어의 런만 집계합니다.",
             (Self::Wr30, true) => "A10 runs from players with >= 30% lifetime win rate.",
             (Self::Wr50, false) => "승천 10에서 통산 승률 50% 이상 숙련자의 런만 집계합니다.",
-            (Self::Wr50, true) => "A10 runs from experienced players with >= 50% lifetime win rate.",
-            (Self::Wr75, false) => "승천 10에서 통산 승률 75% 이상 최상위권의 런만 집계합니다. (표본 적음)",
-            (Self::Wr75, true) => "A10 runs from top players with >= 75% lifetime win rate (smaller sample).",
+            (Self::Wr50, true) => {
+                "A10 runs from experienced players with >= 50% lifetime win rate."
+            }
+            (Self::Wr75, false) => {
+                "승천 10에서 통산 승률 75% 이상 최상위권의 런만 집계합니다. (표본 적음)"
+            }
+            (Self::Wr75, true) => {
+                "A10 runs from top players with >= 75% lifetime win rate (smaller sample)."
+            }
         }
     }
 }
@@ -452,7 +460,10 @@ impl Settings {
     }
     /// Profiles that read the stored key `name` (a provider's shared key or a dedicated one).
     pub fn key_users(&self, name: &str) -> Vec<&Profile> {
-        self.profiles.iter().filter(|p| p.key_name() == name).collect()
+        self.profiles
+            .iter()
+            .filter(|p| p.key_name() == name)
+            .collect()
     }
     pub fn validate(&self) -> Result<(), String> {
         if self.profiles.is_empty() || self.profiles.len() > 64 {
@@ -469,7 +480,13 @@ impl Settings {
         if !matches!(self.language.as_str(), "en" | "ko")
             || !matches!(
                 self.position.as_str(),
-                "bottom-left" | "bottom-right" | "top-left" | "top-right" | "left" | "right" | "bottom"
+                "bottom-left"
+                    | "bottom-right"
+                    | "top-left"
+                    | "top-right"
+                    | "left"
+                    | "right"
+                    | "bottom"
             )
             || !(10.0..=36.0).contains(&self.font_size)
         {
@@ -677,7 +694,10 @@ mod position_tests {
         dedicated.key_ref = format!("anthropic-{}", dedicated.id);
         s.profiles.extend([second.clone(), dedicated.clone()]);
         write_provider_key(dir.path(), "anthropic", "shared-secret").unwrap();
-        assert_eq!(read_key(dir.path(), &s.profiles[0]).unwrap(), "shared-secret");
+        assert_eq!(
+            read_key(dir.path(), &s.profiles[0]).unwrap(),
+            "shared-secret"
+        );
         assert_eq!(read_key(dir.path(), &second).unwrap(), "shared-secret");
         assert!(optional_key(dir.path(), &dedicated).unwrap().is_none());
         assert_eq!(s.key_users("anthropic").len(), 2);

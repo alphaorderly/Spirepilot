@@ -105,8 +105,7 @@ fn send(
                     None => format!("HTTP {}", code.as_u16()),
                 });
             }
-            serde_json::from_slice(&raw)
-                .map_err(|_| "Invalid provider response".into())
+            serde_json::from_slice(&raw).map_err(|_| "Invalid provider response".into())
         };
         let mut operation = std::pin::pin!(operation);
         // Dropping the request future also stops reading its response and frees the live worker.

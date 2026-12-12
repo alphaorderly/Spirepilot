@@ -33,7 +33,8 @@ fn paint_minimap_canvas(
     let mut max_col = i32::MIN;
     let mut min_row = i32::MAX;
     let mut max_row = i32::MIN;
-    let mut coords: std::collections::HashMap<(i32, i32), &Value> = std::collections::HashMap::new();
+    let mut coords: std::collections::HashMap<(i32, i32), &Value> =
+        std::collections::HashMap::new();
     for node in nodes {
         let (Some(c), Some(r)) = (node["col"].as_i64(), node["row"].as_i64()) else {
             continue;
@@ -56,7 +57,10 @@ fn paint_minimap_canvas(
     let route_nodes: &[(i32, i32)] = active_route.map(|r| r.nodes.as_slice()).unwrap_or(&[]);
     let route_set: std::collections::HashSet<(i32, i32)> = route_nodes.iter().copied().collect();
     let uses_boots = active_route.is_some_and(|r| r.stats.uses_boots);
-    let options = state["options"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let options = state["options"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
     let option_by_pos: std::collections::HashMap<(i32, i32), &str> = options
         .iter()
         .filter_map(|o| {
@@ -95,7 +99,10 @@ fn paint_minimap_canvas(
         } else {
             1.0 - ((r - min_row) as f32 / row_span)
         };
-        pos2(inner.left() + nx * inner.width(), inner.top() + ny * inner.height())
+        pos2(
+            inner.left() + nx * inner.width(),
+            inner.top() + ny * inner.height(),
+        )
     };
 
     // 1. Subtle background edges
@@ -136,7 +143,10 @@ fn paint_minimap_canvas(
                 for s in (0..steps).step_by(2) {
                     let t0 = s as f32 / steps as f32;
                     let t1 = ((s + 1) as f32 / steps as f32).min(1.0);
-                    p.line_segment([a.lerp(b, t0), a.lerp(b, t1)], Stroke::new(2.6_f32, route_col));
+                    p.line_segment(
+                        [a.lerp(b, t0), a.lerp(b, t1)],
+                        Stroke::new(2.6_f32, route_col),
+                    );
                 }
             } else {
                 p.line_segment([a, b], Stroke::new(2.6_f32, route_col));
@@ -151,7 +161,10 @@ fn paint_minimap_canvas(
     }
 
     // 3. Nodes + click hit-test
-    let click_pos = resp.clicked().then(|| resp.interact_pointer_pos()).flatten();
+    let click_pos = resp
+        .clicked()
+        .then(|| resp.interact_pointer_pos())
+        .flatten();
     for (&(c, r), node) in &coords {
         let center = to_pos(c, r);
         let kind = node["kind"].as_str().unwrap_or("");
@@ -364,7 +377,9 @@ pub(super) fn show_map(
         .as_array()
         .is_some_and(|n| !n.is_empty());
 
-    let render_route_details = |ui: &mut Ui, selected_route: &mut Option<String>, art: &mut ArtCache| {
+    let render_route_details = |ui: &mut Ui,
+                                selected_route: &mut Option<String>,
+                                art: &mut ArtCache| {
         if let Some(route) = active_route {
             let (tone, tab) = if recommended {
                 (FrameTone::Gold, tr(en, "추천 경로", "Recommended route"))
@@ -373,7 +388,11 @@ pub(super) fn show_map(
             } else {
                 (FrameTone::Iron, tr(en, "대안 경로", "Alternative route"))
             };
-            let pmod = if cfg!(target_os = "macos") { "Opt" } else { "Alt" };
+            let pmod = if cfg!(target_os = "macos") {
+                "Opt"
+            } else {
+                "Alt"
+            };
             let meta_right = format!("{pmod}+Shift+T");
             section_box_with_meta(ui, tab, Some((&meta_right, POSITIVE)), tone, |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
@@ -406,15 +425,16 @@ pub(super) fn show_map(
                             chips.push((format!("{} ?", s.unknowns), MUTED));
                         }
                         if s.quests > 0 {
-                            chips.push((format!("{} {}", s.quests, tr(en, "퀘스트", "Quests")), GOLD));
+                            chips.push((
+                                format!("{} {}", s.quests, tr(en, "퀘스트", "Quests")),
+                                GOLD,
+                            ));
                         }
                         for (txt, col) in chips {
                             let fnt = smart_font(&txt, 11.5);
                             let g = ui.painter().layout_no_wrap(txt, fnt, col);
-                            let (r, _) = ui.allocate_exact_size(
-                                vec2(g.size().x + 14.0, 24.0),
-                                Sense::hover(),
-                            );
+                            let (r, _) = ui
+                                .allocate_exact_size(vec2(g.size().x + 14.0, 24.0), Sense::hover());
                             ui.painter().rect_filled(r, CornerRadius::same(6), BG);
                             ui.painter().rect_stroke(
                                 r,
@@ -423,7 +443,10 @@ pub(super) fn show_map(
                                 StrokeKind::Inside,
                             );
                             ui.painter().galley(
-                                pos2(r.center().x - g.size().x * 0.5, r.center().y - g.size().y * 0.5),
+                                pos2(
+                                    r.center().x - g.size().x * 0.5,
+                                    r.center().y - g.size().y * 0.5,
+                                ),
                                 g,
                                 col,
                             );
@@ -440,7 +463,11 @@ pub(super) fn show_map(
                         .find(|i| i.key == route.option_key)
                         .map(|i| i.summary.as_str())
                         .filter(|s| !s.is_empty())
-                        .unwrap_or(if advice.choice.is_none() { &advice.detail } else { "" })
+                        .unwrap_or(if advice.choice.is_none() {
+                            &advice.detail
+                        } else {
+                            ""
+                        })
                 };
                 if !reason.is_empty() {
                     ui.label(RichText::new(reason).size(12.5).color(MUTED));
@@ -449,7 +476,11 @@ pub(super) fn show_map(
                 // Alternative routes compact selector list
                 if advice.routes.len() > 1 {
                     ui_divider(ui, FrameTone::Iron);
-                    for alt in advice.routes.iter().filter(|r| r.option_key != route.option_key) {
+                    for alt in advice
+                        .routes
+                        .iter()
+                        .filter(|r| r.option_key != route.option_key)
+                    {
                         let lbl = options
                             .iter()
                             .find(|o| option_key(o) == alt.option_key)
@@ -514,12 +545,7 @@ pub(super) fn show_map(
                                 1 => GOLD,
                                 _ => DIM,
                             };
-                            ui_bar_note(
-                                ui,
-                                bar_col,
-                                &format_encounter_risk(risk, "map", en),
-                                INK,
-                            );
+                            ui_bar_note(ui, bar_col, &format_encounter_risk(risk, "map", en), INK);
                         }
                     },
                 );
@@ -568,11 +594,7 @@ pub(super) fn show_map(
                                         .unwrap_or_else(|| route.option_key.clone());
                                     let is_pick =
                                         advice.choice.as_deref() == Some(&route.option_key);
-                                    let label = if is_pick {
-                                        format!("• {base}")
-                                    } else {
-                                        base
-                                    };
+                                    let label = if is_pick { format!("• {base}") } else { base };
                                     if ui_tab_button(
                                         ui,
                                         &label,
@@ -615,7 +637,7 @@ pub(super) fn show_map(
                         &label,
                         active.as_deref() == Some(route.option_key.as_str()),
                     )
-                        .clicked()
+                    .clicked()
                     {
                         *selected_route = Some(route.option_key.clone());
                     }

@@ -27,7 +27,9 @@ use sts2_advisor::advisor_mirror::AdvisorMirror;
 use sts2_advisor::display_names::Names;
 use sts2_advisor::instinct_advisor::{Context, InstinctAdvisor};
 use sts2_advisor::search::RecommendConfig;
-use sts2_advisor::serve::{install_engine, HONEST_C_PUCT, HONEST_DRAW_WIDENING_C, HONEST_HIDDEN_INFO};
+use sts2_advisor::serve::{
+    install_engine, HONEST_C_PUCT, HONEST_DRAW_WIDENING_C, HONEST_HIDDEN_INFO,
+};
 
 static ENGINE_INIT: Once = Once::new();
 
@@ -150,7 +152,9 @@ impl RlEngine {
 
         // Keep session map cache fresh across screens.
         let mut state = req.state;
-        if let Some(patched_map) = sts2_advisor::session::apply_session_context(&state, &mut self.session) {
+        if let Some(patched_map) =
+            sts2_advisor::session::apply_session_context(&state, &mut self.session)
+        {
             if let Some(obj) = state.as_object_mut() {
                 obj.insert("map".into(), patched_map);
             }
@@ -193,7 +197,12 @@ impl RlEngine {
         if req.advice_for == "combat_action" && sims > 0 {
             if let Some(mcts) = self.try_combat_mcts(&state, &cfg) {
                 if let Some(advisor) = self.advisor.as_ref() {
-                    let room = match state["room_type"].as_str().unwrap_or("").to_ascii_lowercase().as_str() {
+                    let room = match state["room_type"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_ascii_lowercase()
+                        .as_str()
+                    {
                         "elite" => "elite",
                         "boss" => "boss",
                         _ => "monster",
@@ -243,7 +252,9 @@ impl RlEngine {
                 // 1) Pure MCTS search on the fight mirror, 2) confirm if already picked,
                 // 3) spire-mentor's direction-aware `hand_select::rank` (or deck-offer scoring for choose_a_card).
                 if is_in_combat_select {
-                    if let Some(fb) = self.try_in_combat_select_fallback(&state, req.advice_for, &cfg, sims) {
+                    if let Some(fb) =
+                        self.try_in_combat_select_fallback(&state, req.advice_for, &cfg, sims)
+                    {
                         let ms = t0.elapsed().as_millis().min(u32::MAX as u128) as u32;
                         if let Ok(rec) =
                             adapter::parse_advice(&fb, req.advice_for, &req.mapping, ms, false)
@@ -278,7 +289,8 @@ impl RlEngine {
         let ms = t0.elapsed().as_millis().min(u32::MAX as u128) as u32;
         let lethal = req.advice_for == "combat_action" && detect_plan_lethal(&raw_advice);
 
-        let rec = match adapter::parse_advice(&raw_advice, req.advice_for, &req.mapping, ms, lethal) {
+        let rec = match adapter::parse_advice(&raw_advice, req.advice_for, &req.mapping, ms, lethal)
+        {
             Ok(rec) => rec,
             Err(why) => return RlRecommendation::unsupported(why),
         };
@@ -414,13 +426,12 @@ impl RlEngine {
         cfg: &RecommendConfig,
         sims: u32,
     ) -> Option<Value> {
-        let select_state = if advice_for == "card_reward"
-            && sts2_advisor::screen_advice::is_fight_offer(state)
-        {
-            sts2_advisor::screen_advice::fight_offer_as_select(state)
-        } else {
-            state.clone()
-        };
+        let select_state =
+            if advice_for == "card_reward" && sts2_advisor::screen_advice::is_fight_offer(state) {
+                sts2_advisor::screen_advice::fight_offer_as_select(state)
+            } else {
+                state.clone()
+            };
         let mut wire_of = sts2_advisor::board::wire_for;
         if let Some(mut searched) = self.mirror.answer_card_select(
             &select_state,

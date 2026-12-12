@@ -14,7 +14,7 @@ internal sealed partial class HudMarks {
         Rect2? previewCard = null;
         string previewKind = "";
         foreach (var mark in marks) {
-            var hit = Bounds(mark.Node);
+            var hit = LayoutBounds(mark.Node);
             if (hit == null || !hit.Value.Intersects(area)) continue;
             if (mark.Note == "PREVIEW_TARGET") {
                 previewTarget = hit.Value;
@@ -82,7 +82,7 @@ internal sealed partial class HudMarks {
             var radius = Math.Min(pTarget.Size.X, pTarget.Size.Y) * 0.42f;
             previewArc = (start, end - dir * Math.Clamp(radius, 24f, 62f));
         }
-        if (allyHighlightNode != null && Bounds(allyHighlightNode) is Rect2 ah && ah.Intersects(area))
+        if (allyHighlightNode != null && LayoutBounds(allyHighlightNode) is Rect2 ah && ah.Intersects(area))
             allyHighlight = ah;
     }
 

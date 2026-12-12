@@ -7,7 +7,9 @@ use super::super::{
     },
 };
 use crate::coach::{plain, Advice};
-use eframe::egui::{self, pos2, vec2, Align, Color32, CornerRadius, Layout, Margin, Rect, RichText, Sense, Ui};
+use eframe::egui::{
+    self, pos2, vec2, Align, Color32, CornerRadius, Layout, Margin, Rect, RichText, Sense, Ui,
+};
 use serde_json::Value;
 
 /// Clean thin 6px mockup HP bar (with optional subtle block underline).
@@ -33,12 +35,10 @@ pub fn paint_slim_hp_bar(ui: &mut Ui, hp: i64, max_hp: i64, block: i64, muted_fi
         );
     }
     if block > 0 {
-        let shield_w = (rect.width() * (block as f32 / safe_max as f32).clamp(0.14, 1.0))
-            .min(rect.width());
-        let shield_rect = Rect::from_min_size(
-            pos2(rect.left(), rect.bottom() - 2.0),
-            vec2(shield_w, 2.0),
-        );
+        let shield_w =
+            (rect.width() * (block as f32 / safe_max as f32).clamp(0.14, 1.0)).min(rect.width());
+        let shield_rect =
+            Rect::from_min_size(pos2(rect.left(), rect.bottom() - 2.0), vec2(shield_w, 2.0));
         p.rect_filled(shield_rect, CornerRadius::same(1), BLOCK_COLOR);
     }
 }
@@ -99,13 +99,9 @@ pub fn show_ai_explanation_card(ui: &mut Ui, advice: Option<&Advice>, en: bool) 
                 ui.add_space(2.0);
                 ui.add(
                     egui::Label::new(
-                        RichText::new(format!(
-                            "{}: {}",
-                            tr(en, "주의", "Caveat"),
-                            exp.caveat
-                        ))
-                        .size(11.5)
-                        .color(GOLD),
+                        RichText::new(format!("{}: {}", tr(en, "주의", "Caveat"), exp.caveat))
+                            .size(11.5)
+                            .color(GOLD),
                     )
                     .wrap(),
                 );
@@ -159,8 +155,11 @@ pub fn show_party_roster_card(ui: &mut Ui, state: &Value, en: bool) -> bool {
                 };
                 ui.horizontal(|ui| {
                     let (dot, _) = ui.allocate_exact_size(vec2(10.0, 16.0), Sense::hover());
-                    ui.painter()
-                        .circle_filled(dot.center(), 3.2, if ready { POSITIVE } else { DIM });
+                    ui.painter().circle_filled(
+                        dot.center(),
+                        3.2,
+                        if ready { POSITIVE } else { DIM },
+                    );
                     ui.label(RichText::new(name).font(bold_font(13.0)).color(INK));
                     if !right_meta.is_empty() {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -213,11 +212,7 @@ pub fn show_party_roster_card(ui: &mut Ui, state: &Value, en: bool) -> bool {
                         })
                         .collect();
                     if !summary.is_empty() {
-                        ui.label(
-                            RichText::new(summary.join(" · "))
-                                .size(11.0)
-                                .color(DIM),
-                        );
+                        ui.label(RichText::new(summary.join(" · ")).size(11.0).color(DIM));
                     }
                 }
             }
@@ -307,39 +302,32 @@ pub fn show_inventory_drawers(ui: &mut Ui, state: &Value, art: &mut ArtCache, en
                     format!("{}{unit_ko}", items.len())
                 };
                 let header = format!("{}  ({})", tr(en, ko, eng), count_label);
-                ui.collapsing(
-                    RichText::new(header).size(12.5).color(val_col),
-                    |ui| {
-                        ui.spacing_mut().item_spacing.y = 3.0;
-                        for item in items.iter().filter(|v| !v.is_null()) {
-                            ui.horizontal(|ui| {
-                                if let Some(t) =
-                                    art_key(run, item).and_then(|key| art.get(&key))
-                                {
-                                    ui.image((t.id(), vec2(22.0, 22.0)));
+                ui.collapsing(RichText::new(header).size(12.5).color(val_col), |ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    for item in items.iter().filter(|v| !v.is_null()) {
+                        ui.horizontal(|ui| {
+                            if let Some(t) = art_key(run, item).and_then(|key| art.get(&key)) {
+                                ui.image((t.id(), vec2(22.0, 22.0)));
+                            }
+                            let name = item["name"]
+                                .as_str()
+                                .or_else(|| item["id"].as_str())
+                                .unwrap_or("—");
+                            let label = ui.label(RichText::new(name).size(12.0).color(INK));
+                            if let Some(d) = item["description"].as_str() {
+                                label.on_hover_text(plain(d));
+                            }
+                            if let Some(enchantment) = item["enchantment"].as_str() {
+                                if let Some(icon) = art.get(&format!("enchant:{enchantment}")) {
+                                    ui.image((icon.id(), vec2(15.0, 15.0)))
+                                        .on_hover_text(enchantment);
+                                } else {
+                                    ui.colored_label(MUTED, enchantment);
                                 }
-                                let name = item["name"]
-                                    .as_str()
-                                    .or_else(|| item["id"].as_str())
-                                    .unwrap_or("—");
-                                let label = ui.label(RichText::new(name).size(12.0).color(INK));
-                                if let Some(d) = item["description"].as_str() {
-                                    label.on_hover_text(plain(d));
-                                }
-                                if let Some(enchantment) = item["enchantment"].as_str() {
-                                    if let Some(icon) =
-                                        art.get(&format!("enchant:{enchantment}"))
-                                    {
-                                        ui.image((icon.id(), vec2(15.0, 15.0)))
-                                            .on_hover_text(enchantment);
-                                    } else {
-                                        ui.colored_label(MUTED, enchantment);
-                                    }
-                                }
-                            });
-                        }
-                    },
-                );
+                            }
+                        });
+                    }
+                });
             }
         }
 
@@ -361,7 +349,11 @@ pub fn show_inventory_drawers(ui: &mut Ui, state: &Value, art: &mut ArtCache, en
                     );
                     if let Some(errors) = state["diagnostics"].as_object() {
                         for (key, e) in errors {
-                            ui.label(RichText::new(format!("{key} · {e}")).size(11.5).color(CAUTION));
+                            ui.label(
+                                RichText::new(format!("{key} · {e}"))
+                                    .size(11.5)
+                                    .color(CAUTION),
+                            );
                         }
                     }
                 },

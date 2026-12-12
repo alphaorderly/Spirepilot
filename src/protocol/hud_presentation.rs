@@ -38,7 +38,11 @@ fn choice_metrics(ins: &OptionInsight, screen: &str, en: bool) -> String {
         metrics.push(pick);
     }
     if let Some(win) = ins.win_rate {
-        metrics.push(format!("{} {}", observed_win_label(ins, en), format_pct(win)));
+        metrics.push(format!(
+            "{} {}",
+            observed_win_label(ins, en),
+            format_pct(win)
+        ));
     }
     if let Some(lift) = ins.lift {
         metrics.push(format!(
@@ -188,11 +192,7 @@ fn evidence_notes(advice: &Advice, screen: &str, en: bool) -> Vec<String> {
             ));
         }
         if !exp.caveat.is_empty() {
-            notes.push(format!(
-                "{}: {}",
-                tr(en, "주의", "Caveat"),
-                exp.caveat
-            ));
+            notes.push(format!("{}: {}", tr(en, "주의", "Caveat"), exp.caveat));
         }
     }
     if let Some(plan) = &advice.combat_plan {
@@ -252,7 +252,12 @@ fn evidence_notes(advice: &Advice, screen: &str, en: bool) -> Vec<String> {
         notes.push(advice.detail.clone());
     }
     if let Some(meta) = &advice.meta {
-        notes.extend(meta.notes.iter().filter(|n| !advice.detail.contains(n.as_str())).cloned());
+        notes.extend(
+            meta.notes
+                .iter()
+                .filter(|n| !advice.detail.contains(n.as_str()))
+                .cloned(),
+        );
     }
     if let Some(route) = advice.recommended_route().filter(|_| screen == "map") {
         notes.push(route.name.clone());
@@ -633,7 +638,11 @@ pub(crate) fn presentation(state: &Value, advice: &Advice, en: bool) -> Value {
             .join("\n")
     } else if screen == "shop" && !advice.purchases.is_empty() {
         // The main panel already displays Gold / Total / Remaining metrics; keep the full purchase plan in notes.
-        let marker = if en { " · Purchase " } else { " · 구매 계획 " };
+        let marker = if en {
+            " · Purchase "
+        } else {
+            " · 구매 계획 "
+        };
         advice
             .detail
             .split_once(marker)
@@ -643,16 +652,16 @@ pub(crate) fn presentation(state: &Value, advice: &Advice, en: bool) -> Value {
         advice.detail.clone()
     };
     let mut presentation = json!({"title":hero_title, "tab":corner_tab, "summary":summary,
-        "notes":evidence_notes(advice, screen, en), "ledger":ledger, "options":options, "routes":routes,
-        "plan":advice.combat_plan, "purchases":advice.purchases, "source":header,
-        "model":advice.source,
-        "explanation": advice.explanation.as_ref().map(|e| json!({
-            "headline": e.headline,
-            "summary": e.summary,
-            "alternativeNote": e.alternative_note,
-            "caveat": e.caveat,
-            "modelLabel": e.model,
-        }))});
+    "notes":evidence_notes(advice, screen, en), "ledger":ledger, "options":options, "routes":routes,
+    "plan":advice.combat_plan, "purchases":advice.purchases, "source":header,
+    "model":advice.source,
+    "explanation": advice.explanation.as_ref().map(|e| json!({
+        "headline": e.headline,
+        "summary": e.summary,
+        "alternativeNote": e.alternative_note,
+        "caveat": e.caveat,
+        "modelLabel": e.model,
+    }))});
     if screen == "reward" {
         presentation["sources"] = json!(sources
             .iter()
@@ -683,8 +692,14 @@ mod tests {
             sample: Some(400),
             ..Default::default()
         };
-        assert_eq!(option_data(&node, "map", false, false)["badge"], "사망 5% · 피해 12");
-        let thin = OptionInsight { sample: Some(8), ..node };
+        assert_eq!(
+            option_data(&node, "map", false, false)["badge"],
+            "사망 5% · 피해 12"
+        );
+        let thin = OptionInsight {
+            sample: Some(8),
+            ..node
+        };
         assert_eq!(option_data(&thin, "map", false, false)["badge"], "표본↓");
         let removal = OptionInsight {
             key: "REMOVE".into(),
@@ -736,7 +751,10 @@ mod tests {
         assert_eq!(ko["tier"], "S");
         assert!(ko["metrics"].as_str().unwrap().contains("관측 승률 58.2%"));
         assert!(ko["metrics"].as_str().unwrap().contains("+6.4%p"));
-        assert_eq!(option_data(&card, "shop", true, true)["badge"], "S · Buy 41.5%");
+        assert_eq!(
+            option_data(&card, "shop", true, true)["badge"],
+            "S · Buy 41.5%"
+        );
 
         let relic = OptionInsight {
             key: "shop:7:BAG_OF_PREP".into(),
@@ -746,19 +764,28 @@ mod tests {
             sample: Some(500),
             ..Default::default()
         };
-        assert_eq!(option_data(&relic, "shop", false, false)["badge"], "구매 24%");
+        assert_eq!(
+            option_data(&relic, "shop", false, false)["badge"],
+            "구매 24%"
+        );
 
         let low_sample_relic = OptionInsight {
             sample: Some(10),
             ..relic
         };
-        assert_eq!(option_data(&low_sample_relic, "shop", false, false)["badge"], "");
+        assert_eq!(
+            option_data(&low_sample_relic, "shop", false, false)["badge"],
+            ""
+        );
 
         let tier_only_card = OptionInsight {
             sample: Some(5),
             ..card
         };
-        assert_eq!(option_data(&tier_only_card, "shop", false, false)["badge"], "S");
+        assert_eq!(
+            option_data(&tier_only_card, "shop", false, false)["badge"],
+            "S"
+        );
     }
 
     #[test]
@@ -785,7 +812,10 @@ mod tests {
         ins.sample = Some(4);
         ins.taken = Some(1);
         ins.lift_sample = Some(7805);
-        assert_eq!(option_data(&ins, "ancient", false, false)["badge"], "승 31% (-5.5)");
+        assert_eq!(
+            option_data(&ins, "ancient", false, false)["badge"],
+            "승 31% (-5.5)"
+        );
 
         ins.lift_sample = Some(12);
         assert_eq!(option_data(&ins, "ancient", false, false)["badge"], "표본↓");
@@ -896,7 +926,10 @@ mod tests {
         assert_eq!(opts[0]["badge"], "엘1 · 휴0");
         assert_eq!(opts[1]["reason"], "Safe rest and shop.");
         assert_eq!(opts[1]["badge"], "엘0 · 휴1 · 상1 · 날개");
-        assert!(opts[1]["routeSummary"].as_str().unwrap().contains("날개 장화 사용"));
+        assert!(opts[1]["routeSummary"]
+            .as_str()
+            .unwrap()
+            .contains("날개 장화 사용"));
     }
 
     #[test]

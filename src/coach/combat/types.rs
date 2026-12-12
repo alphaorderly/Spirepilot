@@ -116,7 +116,10 @@ impl CombatPlan {
                 if b.target_reason.is_empty() {
                     out.push(format!("[TARGET] {}", b.priority_target_name));
                 } else {
-                    out.push(format!("[TARGET] {} — {}", b.priority_target_name, b.target_reason));
+                    out.push(format!(
+                        "[TARGET] {} — {}",
+                        b.priority_target_name, b.target_reason
+                    ));
                 }
             }
             for g in &b.card_guides {
@@ -128,7 +131,10 @@ impl CombatPlan {
                 if g.note.is_empty() {
                     out.push(format!("[{}] {}{}", g.role, g.label, target_part));
                 } else {
-                    out.push(format!("[{}] {}{} — {}", g.role, g.label, target_part, g.note));
+                    out.push(format!(
+                        "[{}] {}{} — {}",
+                        g.role, g.label, target_part, g.note
+                    ));
                 }
             }
             for tip in &b.contingencies {

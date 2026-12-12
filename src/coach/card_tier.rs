@@ -181,11 +181,9 @@ impl CardTier {
                 format!("v{pt}"),
             ),
             (Some(pt), Some(ct)) => match changed {
-                Some(ids) if ids.contains(model(card)) => (
-                    TierBasis::CardChanged,
-                    None,
-                    format!("v{ct}"),
-                ),
+                Some(ids) if ids.contains(model(card)) => {
+                    (TierBasis::CardChanged, None, format!("v{ct}"))
+                }
                 Some(_) => (
                     TierBasis::AcrossPatches,
                     Some(entry.grade.clone()),
@@ -270,9 +268,11 @@ impl CardTier {
                 tr(en, "이전 패치 유효", "Unchanged since pack patch")
             }
             TierBasis::AcrossPatches => tr(en, "여러 패치 합산", "Across patches"),
-            TierBasis::CardChanged if self.is_custom() => {
-                tr(en, "패치 변경 후 재평가 필요", "Card changed since pack patch")
-            }
+            TierBasis::CardChanged if self.is_custom() => tr(
+                en,
+                "패치 변경 후 재평가 필요",
+                "Card changed since pack patch",
+            ),
             TierBasis::CardChanged => tr(
                 en,
                 "패치 변경 후 표본 부족",

@@ -33,11 +33,13 @@ fn starter_deck() -> serde_json::Value {
 }
 
 fn dev_weights_if_present() -> Option<WeightPaths> {
-    let main = PathBuf::from("ext/spire-mentor/sts2-pycli/data/e2e/allchar_e2e_d11000_ema0999.e2ew");
+    let main =
+        PathBuf::from("ext/spire-mentor/sts2-pycli/data/e2e/allchar_e2e_d11000_ema0999.e2ew");
     if !main.is_file() {
         return None;
     }
-    let fool114 = PathBuf::from("ext/spire-mentor/sts2-pycli/data/e2e/fool_e2e_v0114_d1650_ema0996.e2ew");
+    let fool114 =
+        PathBuf::from("ext/spire-mentor/sts2-pycli/data/e2e/fool_e2e_v0114_d1650_ema0996.e2ew");
     Some(WeightPaths {
         main: Some(main),
         fool_v0114: fool114.is_file().then_some(fool114),
@@ -107,7 +109,10 @@ fn in_combat_card_selections_translate_with_embedded_combat_and_rank_correctly()
     assert_eq!(req.state["seed"], "TESTSEED");
     let ranked = sts2_advisor::hand_select::rank(&req.state).unwrap();
     let parsed = adapter::parse_advice(&ranked, req.advice_for, &req.mapping, 1, false).unwrap();
-    assert_eq!(parsed.choice.as_deref(), Some("selection:1:STRIKE_IRONCLAD"));
+    assert_eq!(
+        parsed.choice.as_deref(),
+        Some("selection:1:STRIKE_IRONCLAD")
+    );
 
     // 2. Discard pile retrieval (Hologram / Headbutt): best card (Rare) chosen over Basic
     let discard_retrieve_frame = json!({
@@ -134,7 +139,8 @@ fn in_combat_card_selections_translate_with_embedded_combat_and_rank_correctly()
     assert_eq!(req2.advice_for, "card_select");
     assert!(req2.state["combat"].is_object());
     let ranked2 = sts2_advisor::hand_select::rank(&req2.state).unwrap();
-    let parsed2 = adapter::parse_advice(&ranked2, req2.advice_for, &req2.mapping, 1, false).unwrap();
+    let parsed2 =
+        adapter::parse_advice(&ranked2, req2.advice_for, &req2.mapping, 1, false).unwrap();
     assert_eq!(parsed2.choice.as_deref(), Some("selection:1:SEEK"));
 
     // 3. In-combat choose-a-card (Discovery / Skill Potion): attaches embedded combat + choose_a_card surface
@@ -206,7 +212,10 @@ fn enchant_transform_relic_treasure_and_potion_swap_translate_cleanly() {
     });
     let req_relic = adapter::translate_frame(&relic_frame, false).unwrap();
     assert_eq!(req_relic.advice_for, "boss_relic");
-    assert_eq!(req_relic.state["options"][0]["relic"]["id"], "COFFEE_DRIPPER");
+    assert_eq!(
+        req_relic.state["options"][0]["relic"]["id"],
+        "COFFEE_DRIPPER"
+    );
 
     // 4. Potion swap
     let swap_frame = json!({
@@ -244,7 +253,8 @@ fn weight_install_verifies_sha256_and_supports_rollback() {
     let dir = tempfile::tempdir().unwrap();
     let models = weights::models_dir(dir.path());
     // Reject bad sha256 immediately.
-    let err = weights::atomic_install_weight(&models, "allchar", b"corrupt", "deadbeef").unwrap_err();
+    let err =
+        weights::atomic_install_weight(&models, "allchar", b"corrupt", "deadbeef").unwrap_err();
     assert!(err.contains("SHA-256 mismatch"));
 
     // Reject valid sha256 with invalid .e2ew payload.
@@ -338,11 +348,7 @@ fn instinct_evaluates_card_reward_and_map_and_combat_when_weights_present() {
         ]
     });
     let map_rec = engine.evaluate(&map_frame, RlSearchMode::Fast, true);
-    assert!(
-        map_rec.coverage.is_supported(),
-        "map failed: {:?}",
-        map_rec
-    );
+    assert!(map_rec.coverage.is_supported(), "map failed: {:?}", map_rec);
     assert!(matches!(map_rec.choice.as_deref(), Some("2,1" | "4,1")));
 
     // 3. Combat screen
@@ -408,7 +414,11 @@ fn instinct_evaluates_card_reward_and_map_and_combat_when_weights_present() {
         combat_rec
     );
     assert!(combat_rec.choice.is_some());
-    assert!(!combat_rec.pv.is_empty(), "expected non-empty combat PV: {:?}", combat_rec);
+    assert!(
+        !combat_rec.pv.is_empty(),
+        "expected non-empty combat PV: {:?}",
+        combat_rec
+    );
 }
 
 #[cfg(unix)]
@@ -559,7 +569,10 @@ fn benchmark_inference_resources() {
     let cold_load_ms = load_start.elapsed().as_secs_f64() * 1000.0;
     let rss_loaded = current_rss_kib().unwrap_or(0);
 
-    let mut run_bench = |name: &str, frame: &serde_json::Value, mode: RlSearchMode, iters: usize| {
+    let mut run_bench = |name: &str,
+                         frame: &serde_json::Value,
+                         mode: RlSearchMode,
+                         iters: usize| {
         let mut samples = Vec::with_capacity(iters);
         let wall = std::time::Instant::now();
         for _ in 0..iters {
@@ -587,7 +600,12 @@ fn benchmark_inference_resources() {
     run_bench("reward_fast", &reward_frame, RlSearchMode::Fast, 50);
     run_bench("map_fast", &map_frame, RlSearchMode::Fast, 50);
     run_bench("combat_fast", &combat_frame, RlSearchMode::Fast, 50);
-    run_bench("combat_balanced_80sims", &combat_frame, RlSearchMode::Balanced, 10);
+    run_bench(
+        "combat_balanced_80sims",
+        &combat_frame,
+        RlSearchMode::Balanced,
+        10,
+    );
     run_bench("combat_deep_240sims", &combat_frame, RlSearchMode::Deep, 5);
 }
 
@@ -692,9 +710,21 @@ fn local_rl_rolls_out_noncombat_multi_select_and_keeps_combat_single() {
         "options": all_options
     });
     let rec = engine.evaluate(&multi_transform, RlSearchMode::Fast, false);
-    assert!(rec.coverage.is_supported(), "unexpected unsupported: {}", rec.note);
-    assert_eq!(rec.choices.len(), 2, "expected 2 rollout picks, got {:?}", rec.choices);
-    assert_ne!(rec.choices[0], rec.choices[1], "rolled out picks must be distinct");
+    assert!(
+        rec.coverage.is_supported(),
+        "unexpected unsupported: {}",
+        rec.note
+    );
+    assert_eq!(
+        rec.choices.len(),
+        2,
+        "expected 2 rollout picks, got {:?}",
+        rec.choices
+    );
+    assert_ne!(
+        rec.choices[0], rec.choices[1],
+        "rolled out picks must be distinct"
+    );
     assert_eq!(rec.choice.as_deref(), Some(rec.choices[0].as_str()));
 
     // After picking 1 card (1 remaining out of 2), RL replays `selectedCards` via `picked_indices`
@@ -740,7 +770,14 @@ fn local_rl_rolls_out_noncombat_multi_select_and_keeps_combat_single() {
         "options": remaining_options
     });
     let rec2 = engine.evaluate(&after_one, RlSearchMode::Fast, false);
-    assert!(rec2.coverage.is_supported(), "unexpected unsupported: {}", rec2.note);
+    assert!(
+        rec2.coverage.is_supported(),
+        "unexpected unsupported: {}",
+        rec2.note
+    );
     assert!(rec2.choice.is_some());
-    assert!(rec2.choices.is_empty(), "only 1 pick left, choices should be empty");
+    assert!(
+        rec2.choices.is_empty(),
+        "only 1 pick left, choices should be empty"
+    );
 }

@@ -11,9 +11,9 @@ use std::collections::BTreeMap;
 #[cfg(test)]
 pub(crate) use analysis::analyze;
 pub(crate) use analysis::{analyze_with_context, compute_route_stats, reachable_subgraph};
+pub(crate) use route::{local_routes, resolve_route};
 #[cfg(test)]
 pub(crate) use route::{route, slice_tracked_route};
-pub(crate) use route::{local_routes, resolve_route};
 
 pub(super) const GUIDANCE: &str = "\
 Plan the remaining act for the current player. Each map.nodes key is a col,row room ref; next lists its direct exits and quests lists any marked quest/spoils objectives.
@@ -66,7 +66,7 @@ impl RoomDamage {
         let unk_e = odds["elite"].as_f64().unwrap_or(0.0).max(0.0);
         // In STS2, the first 2-3 fights of an Act come from the weak encounter pool.
         let act_floor = number(run, "actFloor").unwrap_or(99);
-        let weak_fights_left = if act_floor >= 0 && act_floor < 3 {
+        let weak_fights_left = if (0..3).contains(&act_floor) {
             (3 - act_floor) as u32
         } else {
             0
@@ -236,7 +236,6 @@ pub(super) struct NoRestSegment {
     pub(super) est_damage: Option<f64>,
 }
 
-
 pub(super) fn position(value: &Value) -> Option<(i32, i32)> {
     Some((
         number(value, "col")?.try_into().ok()?,
@@ -329,7 +328,6 @@ pub(crate) fn entry_label_in_context(option: &Value, options: &[Value], en: bool
     }
     base
 }
-
 
 #[cfg(test)]
 mod tests;

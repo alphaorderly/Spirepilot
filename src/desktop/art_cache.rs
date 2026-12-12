@@ -65,7 +65,7 @@ impl ArtCache {
     }
 }
 
-pub fn option_key<'a>(option: &'a Value) -> &'a str {
+pub fn option_key(option: &Value) -> &str {
     option["key"]
         .as_str()
         .or_else(|| option["id"].as_str())

@@ -2,7 +2,9 @@ use super::icons::{self, UiIcon};
 use super::style_kit::{ui_bar_note, FrameTone};
 use super::theme::{bold_font, tr, CAUTION, GOLD, MUTED};
 use crate::coach::CodexMeta;
-use eframe::egui::{self, pos2, vec2, Align, Color32, Layout, Rect, RichText, Sense, Stroke, TextureHandle, Ui};
+use eframe::egui::{
+    self, pos2, vec2, Align, Color32, Layout, Rect, RichText, Sense, Stroke, TextureHandle, Ui,
+};
 use serde_json::Value;
 
 /// Unified card energy cost formatter supporting both `costX` and `costsX`.
@@ -38,7 +40,8 @@ pub(super) fn option_thumbnail(
             p.image(texture.id(), rect.shrink(1.5), uv, Color32::WHITE);
         }
     } else if let Some(diamond) = icons::texture(ui.ctx(), UiIcon::StatusDiamond) {
-        let icon_rect = Rect::from_center_size(rect.center(), vec2(placeholder_size, placeholder_size));
+        let icon_rect =
+            Rect::from_center_size(rect.center(), vec2(placeholder_size, placeholder_size));
         p.image(
             diamond.id(),
             icon_rect,
@@ -90,7 +93,12 @@ pub(super) fn details_toggle_button(
 }
 
 /// Renders the yellow scope-widening notice banner when Spire Codex fell back to a wider sample scope.
-pub(super) fn scope_widened_banner(ui: &mut Ui, meta: &CodexMeta, en: bool, patch_wording: bool) -> bool {
+pub(super) fn scope_widened_banner(
+    ui: &mut Ui,
+    meta: &CodexMeta,
+    en: bool,
+    patch_wording: bool,
+) -> bool {
     if !meta.widened || meta.requested_scope.is_empty() || meta.applied_scope.is_empty() {
         return false;
     }
@@ -107,7 +115,10 @@ pub(super) fn scope_widened_banner(ui: &mut Ui, meta: &CodexMeta, en: bool, patc
             )
         }
     } else if en {
-        format!("Scope widened: {} -> {}", meta.requested_scope, meta.applied_scope)
+        format!(
+            "Scope widened: {} -> {}",
+            meta.requested_scope, meta.applied_scope
+        )
     } else {
         format!(
             "표본 부족({})으로 {} 전체 기준 적용",

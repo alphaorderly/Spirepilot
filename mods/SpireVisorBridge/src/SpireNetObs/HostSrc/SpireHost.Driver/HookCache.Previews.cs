@@ -668,6 +668,8 @@ internal sealed partial class HookCache
     /// <summary>= poison.CalculateTotalDamageNextTurn() (Models.Powers/PoisonPower.cs:36-47).</summary>
     public int PoisonDamageNextTurn(PoisonPower poison)
     {
+        var owner = poison.Owner;
+        if (owner?.CombatState is not { } combat) return 0;
         if (Exact)
         {
             return poison.CalculateTotalDamageNextTurn();
@@ -677,7 +679,7 @@ internal sealed partial class HookCache
         for (int i = 0; i < num2; i++)
         {
             decimal damage = poison.Amount - i;
-            damage = ModifyDamage(poison.Owner.CombatState.RunState, poison.Owner.CombatState, poison.Owner, null, damage, ValueProp.Unblockable | ValueProp.Unpowered, null, null, ModifyDamageHookType.All, CardPreviewMode.None);
+            damage = ModifyDamage(combat.RunState, combat, owner, null, damage, ValueProp.Unblockable | ValueProp.Unpowered, null, null, ModifyDamageHookType.All, CardPreviewMode.None);
             num += damage;
         }
         return (int)num;

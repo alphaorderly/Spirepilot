@@ -4,10 +4,10 @@ mod prompt;
 
 use std::time::Duration;
 
-#[cfg(test)]
-pub(crate) use prompt::coop_noncombat_guidance;
 pub use codex::{custom_only_stats, fetch_shared_tierlist, test_codex, Codex, TierQuery};
 pub use llm::{models, test};
+#[cfg(test)]
+pub(crate) use prompt::coop_noncombat_guidance;
 pub use prompt::{advise_fallback, explain_rl, preview};
 
 pub struct Client {

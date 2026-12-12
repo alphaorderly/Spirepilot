@@ -17,8 +17,7 @@ pub const DEFAULT_MANIFEST_URL: &str =
     "https://raw.githubusercontent.com/tfriedel/spire-mentor/main/weights/weights.json";
 
 /// Release download base URL (`<base>/<tag>/<name>`). Overridable via `SPIRE_VISOR_WEIGHTS_BASE_URL`.
-pub const DEFAULT_RELEASE_BASE: &str =
-    "https://github.com/tfriedel/spire-mentor/releases/download";
+pub const DEFAULT_RELEASE_BASE: &str = "https://github.com/tfriedel/spire-mentor/releases/download";
 
 /// Built-in default manifest so first-run bootstrap works even if GitHub raw is unreachable
 /// (release assets or mirror can still be fetched).
@@ -268,8 +267,8 @@ pub fn atomic_install_weight(
     bytes: &[u8],
     expected_sha256: &str,
 ) -> Result<PathBuf, String> {
-    let fname = canonical_filename(net_id)
-        .ok_or_else(|| format!("Unknown RL weight net id: {net_id}"))?;
+    let fname =
+        canonical_filename(net_id).ok_or_else(|| format!("Unknown RL weight net id: {net_id}"))?;
     let actual = sha256_bytes(bytes);
     if !expected_sha256.is_empty() && !actual.eq_ignore_ascii_case(expected_sha256) {
         return Err(format!(
@@ -307,8 +306,8 @@ pub fn atomic_install_weight(
 /// Restore `<canonical>.prev` over `<canonical>` if the active weight ever fails to load.
 #[cfg(test)]
 pub fn rollback_weight(models_dir: &Path, net_id: &str) -> Result<PathBuf, String> {
-    let fname = canonical_filename(net_id)
-        .ok_or_else(|| format!("Unknown RL weight net id: {net_id}"))?;
+    let fname =
+        canonical_filename(net_id).ok_or_else(|| format!("Unknown RL weight net id: {net_id}"))?;
     let dest = models_dir.join(fname);
     let backup = models_dir.join(format!("{fname}.prev"));
     if !backup.is_file() {
@@ -443,10 +442,14 @@ pub fn sync_weights(
                 .await
                 .map_err(|e| format!("download {net_id}: {e}"))?;
             if !resp.status().is_success() {
-                return Err(format!("download {net_id}: HTTP {}", resp.status().as_u16()));
+                return Err(format!(
+                    "download {net_id}: HTTP {}",
+                    resp.status().as_u16()
+                ));
             }
             let total = resp.content_length().unwrap_or(file.bytes).max(1);
-            let mut buf = Vec::with_capacity(usize::try_from(total).unwrap_or(0).min(64 * 1024 * 1024));
+            let mut buf =
+                Vec::with_capacity(usize::try_from(total).unwrap_or(0).min(64 * 1024 * 1024));
             let mut last_pct = 0u8;
             while let Some(chunk) = resp
                 .chunk()

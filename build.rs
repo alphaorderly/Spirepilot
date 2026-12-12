@@ -12,8 +12,7 @@ fn main() {
 
     #[cfg(windows)]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        let app_version =
-            std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_owned());
+        let app_version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_owned());
         println!("cargo:rerun-if-changed=packaging/windows/spire-visor.ico");
         winresource::WindowsResource::new()
             .set_icon("packaging/windows/spire-visor.ico")

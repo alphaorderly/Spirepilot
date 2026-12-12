@@ -159,9 +159,7 @@ pub fn setup(ctx: &egui::Context) {
     ));
     ctx.add_font(FontInsert::new(
         "GyeonggiBatangBold",
-        FontData::from_static(include_bytes!(
-            "../../assets/fonts/GyeonggiBatang-Bold.otf"
-        )),
+        FontData::from_static(include_bytes!("../../assets/fonts/GyeonggiBatang-Bold.otf")),
         vec![InsertFontFamily {
             family: FontFamily::Name("bold".into()),
             priority: FontPriority::Highest,

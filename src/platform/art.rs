@@ -102,7 +102,9 @@ impl Pack {
             if key != "path" && key != "path.bptc" {
                 return None;
             }
-            val.trim_matches('"').strip_prefix("res://").map(str::to_owned)
+            val.trim_matches('"')
+                .strip_prefix("res://")
+                .map(str::to_owned)
         })
     }
 
@@ -118,7 +120,10 @@ impl Pack {
         let mut region: Option<[usize; 4]> = None;
         for line in text.lines() {
             let trimmed = line.trim();
-            if atlas_res.is_none() && trimmed.starts_with("[ext_resource") && trimmed.contains("path=\"res://") {
+            if atlas_res.is_none()
+                && trimmed.starts_with("[ext_resource")
+                && trimmed.contains("path=\"res://")
+            {
                 if let Some(rest) = trimmed.split("path=\"res://").nth(1) {
                     atlas_res = rest.split('"').next();
                 }
@@ -126,7 +131,12 @@ impl Pack {
                 let nums: Vec<usize> = rest
                     .trim_end_matches(')')
                     .split(',')
-                    .filter_map(|s| s.trim().parse::<f32>().ok().map(|v| v.max(0.0).round() as usize))
+                    .filter_map(|s| {
+                        s.trim()
+                            .parse::<f32>()
+                            .ok()
+                            .map(|v| v.max(0.0).round() as usize)
+                    })
                     .collect();
                 if nums.len() == 4 {
                     region = Some([nums[0], nums[1], nums[2], nums[3]]);
@@ -191,7 +201,7 @@ fn decode(data: &[u8]) -> Option<ColorImage> {
                 return None;
             }
             let mut rgba = vec![0; pixels * 4];
-            let mut source = data.get(52..)?.chunks_exact(16);
+            let mut source = data.get(52..)?.as_chunks::<16>().0.iter();
             let mut tile = [0; 64];
             for y in (0..height).step_by(4) {
                 for x in (0..width).step_by(4) {
@@ -534,7 +544,9 @@ impl GameArt {
                     format!("{s}_power")
                 };
                 return pack
-                    .atlas_region(&format!("images/atlases/power_atlas.sprites/{with_suffix}.tres"))
+                    .atlas_region(&format!(
+                        "images/atlases/power_atlas.sprites/{with_suffix}.tres"
+                    ))
                     .or_else(|| {
                         pack.atlas_region(&format!("images/atlases/power_atlas.sprites/{s}.tres"))
                     });

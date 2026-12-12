@@ -1,8 +1,7 @@
 use super::theme::{
     bold_font, mono_font, smart_font, BG, DANGER, DANGER_DARK, DANGER_STROKE, DIM, GOLD, GOLD_DARK,
-    GOLD_STROKE, GOLD_TINT, HAIRLINE, HAIRLINE_STRONG, HAIRLINE_SUBTLE, INK, IRON_INNER,
-    MUTED, NAV_ACTIVE, POSITIVE, POSITIVE_STROKE, POSITIVE_TINT, SURFACE, SURFACE_ALT,
-    SURFACE_ELEVATED,
+    GOLD_STROKE, GOLD_TINT, HAIRLINE, HAIRLINE_STRONG, HAIRLINE_SUBTLE, INK, IRON_INNER, MUTED,
+    NAV_ACTIVE, POSITIVE, POSITIVE_STROKE, POSITIVE_TINT, SURFACE, SURFACE_ALT, SURFACE_ELEVATED,
 };
 use crate::coach::OptionInsight;
 use eframe::egui::{
@@ -37,7 +36,10 @@ impl FrameTone {
 
 #[allow(dead_code)]
 pub fn chamfered_rect_points(rect: Rect, cut: f32) -> Vec<Pos2> {
-    let c = cut.min(rect.width() * 0.25).min(rect.height() * 0.25).max(0.0);
+    let c = cut
+        .min(rect.width() * 0.25)
+        .min(rect.height() * 0.25)
+        .max(0.0);
     vec![
         pos2(rect.left() + c, rect.top()),
         pos2(rect.right() - c, rect.top()),
@@ -51,12 +53,7 @@ pub fn chamfered_rect_points(rect: Rect, cut: f32) -> Vec<Pos2> {
 }
 
 /// Clean 12px-radius mockup card container with 1px translucent hairline (or gold/crimson accent stroke).
-pub fn bevel_panel_shapes(
-    rect: Rect,
-    tone: FrameTone,
-    fill: Color32,
-    _rivets: bool,
-) -> Vec<Shape> {
+pub fn bevel_panel_shapes(rect: Rect, tone: FrameTone, fill: Color32, _rivets: bool) -> Vec<Shape> {
     let radius = CornerRadius::same(12);
     let stroke_color = match tone {
         FrameTone::Gold => GOLD_STROKE,
@@ -109,7 +106,12 @@ pub fn item_card<R>(
         bg_idx,
         Shape::Vec(vec![
             Shape::rect_filled(rect, radius, fill),
-            Shape::rect_stroke(rect, radius, Stroke::new(1.0_f32, stroke), StrokeKind::Inside),
+            Shape::rect_stroke(
+                rect,
+                radius,
+                Stroke::new(1.0_f32, stroke),
+                StrokeKind::Inside,
+            ),
         ]),
     );
     inner
@@ -123,18 +125,17 @@ pub fn paint_corner_tab(
     tone: FrameTone,
     font_size: f32,
 ) -> Rect {
-    let galley = painter.layout_no_wrap(
-        text.to_owned(),
-        bold_font(font_size),
-        tone.accent_text(),
-    );
+    let galley = painter.layout_no_wrap(text.to_owned(), bold_font(font_size), tone.accent_text());
     let pad_x = 8.0;
     let height = (galley.size().y + 5.0).max(20.0);
     let width = (galley.size().x + pad_x * 2.0).min(panel_rect.width() * 0.48);
     let inset = 10.0;
     let tab_rect = Rect::from_min_max(
         pos2(panel_rect.right() - width - inset, panel_rect.top() + inset),
-        pos2(panel_rect.right() - inset, panel_rect.top() + inset + height),
+        pos2(
+            panel_rect.right() - inset,
+            panel_rect.top() + inset + height,
+        ),
     );
     let (fill, stroke) = match tone {
         FrameTone::Gold => (GOLD_TINT, GOLD_STROKE),
@@ -143,7 +144,12 @@ pub fn paint_corner_tab(
     };
     let radius = CornerRadius::same(5);
     painter.rect_filled(tab_rect, radius, fill);
-    painter.rect_stroke(tab_rect, radius, Stroke::new(1.0_f32, stroke), StrokeKind::Inside);
+    painter.rect_stroke(
+        tab_rect,
+        radius,
+        Stroke::new(1.0_f32, stroke),
+        StrokeKind::Inside,
+    );
     let text_pos = pos2(
         tab_rect.center().x - galley.size().x * 0.5,
         tab_rect.center().y - galley.size().y * 0.5,
@@ -155,7 +161,7 @@ pub fn paint_corner_tab(
 /// Clean circular energy cost badge matching the mockup.
 pub fn paint_cost_emblem(painter: &Painter, center: Pos2, radius: f32, text: &str) {
     painter.circle_filled(center, radius, BG);
-    painter.circle_stroke(center, radius, Stroke::new(1.4_f32, GOLD), );
+    painter.circle_stroke(center, radius, Stroke::new(1.4_f32, GOLD));
     painter.text(
         center,
         Align2::CENTER_CENTER,
@@ -215,7 +221,10 @@ pub fn ui_visor_emblem(ui: &mut Ui, size: f32) {
         pos2(ox + 14.0 * s, oy + 21.5 * s),
         pos2(ox + 8.0 * s, oy + 17.5 * s),
     ];
-    p.add(Shape::closed_line(outer, Stroke::new((1.5 * s).clamp(1.3, 2.2), GOLD)));
+    p.add(Shape::closed_line(
+        outer,
+        Stroke::new((1.5 * s).clamp(1.3, 2.2), GOLD),
+    ));
     let inner = vec![
         pos2(ox + 10.0 * s, oy + 13.0 * s),
         pos2(ox + 14.0 * s, oy + 11.0 * s),
@@ -292,8 +301,10 @@ pub fn bevel_box<R>(
         add_contents(ui)
     });
     let rect = inner.response.rect;
-    ui.painter()
-        .set(bg_idx, Shape::Vec(bevel_panel_shapes(rect, tone, fill, rivets)));
+    ui.painter().set(
+        bg_idx,
+        Shape::Vec(bevel_panel_shapes(rect, tone, fill, rivets)),
+    );
     if let Some(tab) = corner_tab {
         paint_corner_tab(ui.painter(), rect, tab, tone, 11.5);
     }
@@ -325,11 +336,11 @@ pub fn ui_kpi_card(
         |ui| {
             ui.set_min_height(56.0);
             ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(label)
-                        .size(12.0)
-                        .color(if accent_gold { GOLD } else { MUTED }),
-                );
+                ui.label(egui::RichText::new(label).size(12.0).color(if accent_gold {
+                    GOLD
+                } else {
+                    MUTED
+                }));
                 if let Some((tr_text, tr_col)) = top_right {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
@@ -391,9 +402,7 @@ pub fn ui_header_button(ui: &mut Ui, label: &str, gold: bool) -> Response {
         .layout_no_wrap(label.to_owned(), bold_font(12.5), text_color);
     let size = vec2((galley.size().x + 24.0).max(84.0), 30.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let fill = if resp.hovered() {
-        SURFACE_ELEVATED
-    } else if gold {
+    let fill = if resp.hovered() || gold {
         SURFACE_ELEVATED
     } else {
         SURFACE
@@ -458,7 +467,11 @@ pub fn ui_toggle_row(ui: &mut Ui, checked: &mut bool, label: &str, enabled: bool
     let width = ui.available_width().max(160.0);
     let (rect, mut resp) = ui.allocate_exact_size(
         vec2(width, 28.0),
-        if enabled { Sense::click() } else { Sense::hover() },
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
     );
     if enabled && resp.clicked() {
         *checked = !*checked;
@@ -492,7 +505,12 @@ pub fn ui_toggle_row(ui: &mut Ui, checked: &mut bool, label: &str, enabled: bool
     );
     let sw_r = CornerRadius::same(10);
     let (track_fill, track_stroke, knob_x, knob_col) = if *checked && enabled {
-        (POSITIVE_TINT, POSITIVE_STROKE, sw_rect.right() - 9.5, POSITIVE)
+        (
+            POSITIVE_TINT,
+            POSITIVE_STROKE,
+            sw_rect.right() - 9.5,
+            POSITIVE,
+        )
     } else if *checked {
         (SURFACE_ELEVATED, HAIRLINE, sw_rect.right() - 9.5, DIM)
     } else {
@@ -512,7 +530,13 @@ pub fn ui_toggle_row(ui: &mut Ui, checked: &mut bool, label: &str, enabled: bool
 pub fn ui_divider(ui: &mut Ui, tone: FrameTone) {
     let width = ui.available_width().max(20.0);
     let (rect, _) = ui.allocate_exact_size(vec2(width, 8.0), Sense::hover());
-    paint_divider(ui.painter(), rect.left(), rect.right(), rect.center().y, tone);
+    paint_divider(
+        ui.painter(),
+        rect.left(),
+        rect.right(),
+        rect.center().y,
+        tone,
+    );
 }
 
 pub fn ui_cost_emblem(ui: &mut Ui, cost: &str) {
@@ -523,9 +547,9 @@ pub fn ui_cost_emblem(ui: &mut Ui, cost: &str) {
 pub fn ui_ledger_row(ui: &mut Ui, label: &str, value: &str, value_color: Color32) {
     let width = ui.available_width().max(80.0);
     let font_size = 12.0;
-    let label_g = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), FontId::proportional(font_size), DIM);
+    let label_g =
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), FontId::proportional(font_size), DIM);
     let max_val_w = (width - label_g.size().x - 14.0).max(40.0);
     let val_g = ui.painter().layout(
         value.to_owned(),
@@ -623,7 +647,14 @@ pub fn ui_bar_note(ui: &mut Ui, bar_color: Color32, text: &str, text_color: Colo
     let galley = measure_bar_note(ui.painter(), width, text, 13.0);
     let h = galley.size().y.max(17.0);
     let (rect, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
-    paint_bar_note(ui.painter(), rect.left(), rect.top(), bar_color, galley, text_color);
+    paint_bar_note(
+        ui.painter(),
+        rect.left(),
+        rect.top(),
+        bar_color,
+        galley,
+        text_color,
+    );
 }
 
 /// Horizontal stat bar with quiet track from the neutral ramp.
@@ -675,7 +706,12 @@ pub fn ui_nav_item_icon(ui: &mut Ui, label: &str, icon: NavIcon, selected: bool)
     let radius = CornerRadius::same(8);
     if selected {
         p.rect_filled(rect, radius, NAV_ACTIVE);
-        p.rect_stroke(rect, radius, Stroke::new(1.0_f32, HAIRLINE), StrokeKind::Inside);
+        p.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0_f32, HAIRLINE),
+            StrokeKind::Inside,
+        );
         let bar = Rect::from_min_max(
             pos2(rect.left(), rect.top() + 8.0),
             pos2(rect.left() + 3.0, rect.bottom() - 8.0),
@@ -684,9 +720,7 @@ pub fn ui_nav_item_icon(ui: &mut Ui, label: &str, icon: NavIcon, selected: bool)
     } else if resp.hovered() {
         p.rect_filled(rect, radius, SURFACE);
     }
-    let icon_col = if selected {
-        INK
-    } else if resp.hovered() {
+    let icon_col = if selected || resp.hovered() {
         INK
     } else {
         Color32::from_rgb(127, 140, 150)
@@ -701,16 +735,30 @@ pub fn ui_nav_item_icon(ui: &mut Ui, label: &str, icon: NavIcon, selected: bool)
             p.line_segment([pos2(ic.x, ic.y + 5.5), pos2(ic.x, ic.y + 7.5)], s);
         }
         NavIcon::Settings => {
-            let bg_c = if selected { NAV_ACTIVE } else { super::theme::SIDEBAR };
-            p.line_segment([pos2(ic.x - 6.0, ic.y - 3.0), pos2(ic.x + 6.0, ic.y - 3.0)], s);
+            let bg_c = if selected {
+                NAV_ACTIVE
+            } else {
+                super::theme::SIDEBAR
+            };
+            p.line_segment(
+                [pos2(ic.x - 6.0, ic.y - 3.0), pos2(ic.x + 6.0, ic.y - 3.0)],
+                s,
+            );
             p.circle_filled(pos2(ic.x - 2.0, ic.y - 3.0), 2.2, bg_c);
             p.circle_stroke(pos2(ic.x - 2.0, ic.y - 3.0), 2.0, s);
-            p.line_segment([pos2(ic.x - 6.0, ic.y + 3.0), pos2(ic.x + 6.0, ic.y + 3.0)], s);
+            p.line_segment(
+                [pos2(ic.x - 6.0, ic.y + 3.0), pos2(ic.x + 6.0, ic.y + 3.0)],
+                s,
+            );
             p.circle_filled(pos2(ic.x + 2.0, ic.y + 3.0), 2.2, bg_c);
             p.circle_stroke(pos2(ic.x + 2.0, ic.y + 3.0), 2.0, s);
         }
     }
-    let text_color = if selected || resp.hovered() { INK } else { MUTED };
+    let text_color = if selected || resp.hovered() {
+        INK
+    } else {
+        MUTED
+    };
     let font = if selected {
         bold_font(14.0)
     } else {
@@ -731,7 +779,11 @@ pub use crate::protocol::format::{
     win_delta,
 };
 
-pub fn wr_color(insight: &OptionInsight, all_insights: &[OptionInsight], is_selected: bool) -> Color32 {
+pub fn wr_color(
+    insight: &OptionInsight,
+    all_insights: &[OptionInsight],
+    is_selected: bool,
+) -> Color32 {
     if let Some(lift) = insight.lift {
         if lift >= 1.0 {
             return POSITIVE;
@@ -830,7 +882,12 @@ pub fn ui_button(ui: &mut Ui, label: &str, tone: FrameTone, enabled: bool) -> Re
     let radius = CornerRadius::same(7);
     let p = ui.painter();
     p.rect_filled(rect, radius, fill);
-    p.rect_stroke(rect, radius, Stroke::new(1.0_f32, stroke_color), StrokeKind::Inside);
+    p.rect_stroke(
+        rect,
+        radius,
+        Stroke::new(1.0_f32, stroke_color),
+        StrokeKind::Inside,
+    );
     let text_pos = pos2(
         rect.center().x - galley.size().x * 0.5,
         rect.center().y - galley.size().y * 0.5,
@@ -855,13 +912,28 @@ pub fn ui_tab_button(ui: &mut Ui, label: &str, selected: bool) -> Response {
     let radius = CornerRadius::same(7);
     if selected {
         p.rect_filled(rect, radius, SURFACE_ELEVATED);
-        p.rect_stroke(rect, radius, Stroke::new(1.0_f32, GOLD_STROKE), StrokeKind::Inside);
+        p.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0_f32, GOLD_STROKE),
+            StrokeKind::Inside,
+        );
     } else if resp.hovered() {
         p.rect_filled(rect, radius, SURFACE_ELEVATED);
-        p.rect_stroke(rect, radius, Stroke::new(1.0_f32, HAIRLINE), StrokeKind::Inside);
+        p.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0_f32, HAIRLINE),
+            StrokeKind::Inside,
+        );
     } else {
         p.rect_filled(rect, radius, BG);
-        p.rect_stroke(rect, radius, Stroke::new(1.0_f32, HAIRLINE), StrokeKind::Inside);
+        p.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0_f32, HAIRLINE),
+            StrokeKind::Inside,
+        );
     }
     let text_color = if selected {
         GOLD
@@ -883,11 +955,7 @@ pub fn ui_tab_button(ui: &mut Ui, label: &str, selected: bool) -> Response {
 }
 
 /// Styled single-line input sized to align cleanly with `ui_button` (32px height).
-pub fn singleline_input<'a>(
-    text: &'a mut String,
-    hint: &'a str,
-    width: f32,
-) -> egui::TextEdit<'a> {
+pub fn singleline_input<'a>(text: &'a mut String, hint: &'a str, width: f32) -> egui::TextEdit<'a> {
     egui::TextEdit::singleline(text)
         .hint_text(egui::RichText::new(hint).color(DIM))
         .desired_width(width)
@@ -918,7 +986,12 @@ pub fn ui_sub_nav_item(
     let radius = CornerRadius::same(7);
     if selected {
         p.rect_filled(rect, radius, SURFACE_ELEVATED);
-        p.rect_stroke(rect, radius, Stroke::new(1.0_f32, GOLD_STROKE), StrokeKind::Inside);
+        p.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0_f32, GOLD_STROKE),
+            StrokeKind::Inside,
+        );
     } else if resp.hovered() {
         p.rect_filled(rect, radius, SURFACE_ALT);
     }
@@ -1045,22 +1118,14 @@ pub fn two_column_split_with<S>(
         let right_w = (avail - gap - left_w).max(200.0);
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
-            ui.allocate_ui_with_layout(
-                vec2(left_w, 0.0),
-                Layout::top_down(Align::Min),
-                |ui| {
-                    ui.set_width(left_w);
-                    left(ui, state);
-                },
-            );
-            ui.allocate_ui_with_layout(
-                vec2(right_w, 0.0),
-                Layout::top_down(Align::Min),
-                |ui| {
-                    ui.set_width(right_w);
-                    right(ui, state);
-                },
-            );
+            ui.allocate_ui_with_layout(vec2(left_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(left_w);
+                left(ui, state);
+            });
+            ui.allocate_ui_with_layout(vec2(right_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(right_w);
+                right(ui, state);
+            });
         });
     } else {
         left(ui, state);

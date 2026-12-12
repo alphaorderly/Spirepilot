@@ -240,7 +240,11 @@ fn remove_backup_dir(backup: &Path) -> io::Result<()> {
 }
 
 fn owned_install(dir: &Path) -> bool {
-    owned_install_with(dir, RECEIPT, &["SpireVisorBridge.dll", "SpireVisorBridge.json"])
+    owned_install_with(
+        dir,
+        RECEIPT,
+        &["SpireVisorBridge.dll", "SpireVisorBridge.json"],
+    )
 }
 
 fn cleanup_legacy_bridge(base: &Path) {
@@ -418,7 +422,12 @@ mod tests {
 
         install_at(base.path()).unwrap();
 
-        assert!(base.path().join("mods").join(MOD_ID).join("SpireVisorBridge.dll").is_file());
+        assert!(base
+            .path()
+            .join("mods")
+            .join(MOD_ID)
+            .join("SpireVisorBridge.dll")
+            .is_file());
         for (mod_id, _, _, _, _) in LEGACY_MODS {
             assert!(!base.path().join("mods").join(mod_id).exists());
         }
@@ -433,7 +442,12 @@ mod tests {
 
         install_at(base.path()).unwrap();
 
-        assert!(base.path().join("mods").join(MOD_ID).join("SpireVisorBridge.dll").is_file());
+        assert!(base
+            .path()
+            .join("mods")
+            .join(MOD_ID)
+            .join("SpireVisorBridge.dll")
+            .is_file());
         assert!(legacy.join("custom.txt").is_file());
     }
 

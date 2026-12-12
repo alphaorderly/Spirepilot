@@ -267,15 +267,12 @@ pub fn parse_fallback(
     } else {
         format_actor_label(input, &priority_target)
     };
-    let choice = steps
-        .first()
-        .map(|s| s.key.clone())
-        .or_else(|| {
-            card_guides
-                .iter()
-                .find(|g| g.playable && g.role != "hold")
-                .map(|g| g.key.clone())
-        });
+    let choice = steps.first().map(|s| s.key.clone()).or_else(|| {
+        card_guides
+            .iter()
+            .find(|g| g.playable && g.role != "hold")
+            .map(|g| g.key.clone())
+    });
 
     let briefing = CombatBriefing {
         headline: headline.to_owned(),

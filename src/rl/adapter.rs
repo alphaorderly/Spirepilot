@@ -59,9 +59,7 @@ pub fn normalize_game_version(raw: &str, character: &str) -> String {
     if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("unknown") {
         let stripped = trimmed.trim_start_matches(['v', 'V']);
         if stripped.split('.').count() >= 2
-            && stripped
-                .chars()
-                .all(|c| c.is_ascii_digit() || c == '.')
+            && stripped.chars().all(|c| c.is_ascii_digit() || c == '.')
         {
             return format!("v{stripped}");
         }
@@ -174,8 +172,14 @@ fn translate_card(card: &Value, enemy_ids: Option<&[String]>) -> Value {
     obj.insert("innate".into(), json!(has_keyword(card, "Innate")));
     obj.insert("retain".into(), json!(has_keyword(card, "Retain")));
     obj.insert("ethereal".into(), json!(has_keyword(card, "Ethereal")));
-    obj.insert("is_curse".into(), json!(card_type.eq_ignore_ascii_case("Curse")));
-    obj.insert("is_status".into(), json!(card_type.eq_ignore_ascii_case("Status")));
+    obj.insert(
+        "is_curse".into(),
+        json!(card_type.eq_ignore_ascii_case("Curse")),
+    );
+    obj.insert(
+        "is_status".into(),
+        json!(card_type.eq_ignore_ascii_case("Status")),
+    );
 
     let ench = s(card, "enchantment");
     if !ench.is_empty() {
@@ -664,7 +668,10 @@ fn infer_selection_prompt_key(frame: &Value) -> Option<String> {
             let prompt = s(frame, "prompt").to_ascii_lowercase();
             if prompt.contains("exhaust") || prompt.contains("소멸") {
                 Some("TO_EXHAUST".into())
-            } else if prompt.contains("discard") || prompt.contains("버릴") || prompt.contains("버리") {
+            } else if prompt.contains("discard")
+                || prompt.contains("버릴")
+                || prompt.contains("버리")
+            {
                 Some("TO_DISCARD".into())
             } else if prompt.contains("replace") || prompt.contains("교체") {
                 Some("GAMBLERS_BREW.selectionScreenPrompt".into())
@@ -674,9 +681,15 @@ fn infer_selection_prompt_key(frame: &Value) -> Option<String> {
                 Some("TO_REMOVE".into())
             } else if prompt.contains("upgrade") || prompt.contains("강화") {
                 Some("TO_UPGRADE".into())
-            } else if prompt.contains("transform") || prompt.contains("변환") || prompt.contains("변화") {
+            } else if prompt.contains("transform")
+                || prompt.contains("변환")
+                || prompt.contains("변화")
+            {
                 Some("TO_TRANSFORM".into())
-            } else if prompt.contains("enchant") || prompt.contains("마법부여") || prompt.contains("부여") {
+            } else if prompt.contains("enchant")
+                || prompt.contains("마법부여")
+                || prompt.contains("부여")
+            {
                 Some("TO_ENCHANT".into())
             } else if prompt.contains("copy") || prompt.contains("복사") {
                 Some("DOLLYS_MIRROR.selectionScreenPrompt".into())
@@ -692,8 +705,7 @@ fn infer_selection_prompt_key(frame: &Value) -> Option<String> {
                 || prompt.contains("손패로")
             {
                 Some("HOLOGRAM.selectionScreenPrompt".into())
-            } else if prompt.contains("top of your draw")
-                || prompt.contains("뽑을 카드 더미 맨 위")
+            } else if prompt.contains("top of your draw") || prompt.contains("뽑을 카드 더미 맨 위")
             {
                 Some("HEADBUTT.selectionScreenPrompt".into())
             } else {
@@ -760,7 +772,12 @@ fn attach_combat_fields(
         "max_energy": i64_or(run, "maxEnergy", 3),
         "powers": translate_powers(items(run, "powers")),
     });
-    if character == "REGENT" || run.get("stars").and_then(Value::as_i64).is_some_and(|n| n > 0) {
+    if character == "REGENT"
+        || run
+            .get("stars")
+            .and_then(Value::as_i64)
+            .is_some_and(|n| n > 0)
+    {
         player["stars"] = json!(i64_or(run, "stars", 0));
     }
     if let Some(arr) = run.get("cardsPlayedThisTurn").filter(|v| v.is_array()) {
@@ -774,7 +791,10 @@ fn attach_combat_fields(
         ("cardsGeneratedThisCombat", "cards_generated_this_combat"),
         ("unblockedHitsThisCombat", "unblocked_hits_this_combat"),
         ("cardBlockGainsThisTurn", "card_block_gains_this_turn"),
-        ("cardPlaysFinishedThisCombat", "card_plays_finished_this_combat"),
+        (
+            "cardPlaysFinishedThisCombat",
+            "card_plays_finished_this_combat",
+        ),
         ("extraTurnsTakenThisCombat", "extra_turns_taken_this_combat"),
     ] {
         if let Some(v) = run.get(src).and_then(Value::as_i64) {
@@ -830,7 +850,10 @@ fn attach_combat_fields(
     }
 
     let mut avail = vec![json!("PLAY"), json!("END_TURN")];
-    if potions.iter().any(|p| p["empty"] == false && p["can_use"] == true) {
+    if potions
+        .iter()
+        .any(|p| p["empty"] == false && p["can_use"] == true)
+    {
         avail.push(json!("POTION"));
     }
 
@@ -1119,7 +1142,7 @@ fn translate_shop(
             "relic" => (
                 "buy_relic",
                 Some(json!({
-                    "id": s(o, "modelId").is_empty().then(|| s(o, "id")).unwrap_or(s(o, "modelId")),
+                    "id": if s(o, "modelId").is_empty() { s(o, "id") } else { s(o, "modelId") },
                     "name": s(o, "name"),
                     "description": s(o, "description"),
                 })),
@@ -1294,8 +1317,8 @@ fn translate_selection(
 ) -> Result<TranslatedRequest, String> {
     let tr = |ko: &'static str, eng: &'static str| if en { eng } else { ko };
     let sub = s(frame, "subscreen");
-    let in_combat = frame["inCombat"] == true
-        || matches!(sub, "NCombatPileCardSelectScreen" | "NPlayerHand");
+    let in_combat =
+        frame["inCombat"] == true || matches!(sub, "NCombatPileCardSelectScreen" | "NPlayerHand");
     let prompt_key = infer_selection_prompt_key(frame);
     if !in_combat && prompt_key.is_none() {
         return Err(tr(
@@ -1460,7 +1483,9 @@ fn translate_potion_swap(
         let discard_slot = if kind == "skip" || s(o, "id").eq_ignore_ascii_case("DECLINE") {
             Value::Null
         } else {
-            o.get("slot").cloned().unwrap_or_else(|| json!(idx.saturating_sub(1)))
+            o.get("slot")
+                .cloned()
+                .unwrap_or_else(|| json!(idx.saturating_sub(1)))
         };
         let label = s(o, "name");
         swap_opts.push(json!({
@@ -1501,10 +1526,7 @@ fn extract_win_rate_pct(advice: &Value) -> Option<f64> {
     None
 }
 
-fn resolve_combat_move(
-    step: &Value,
-    map: &KeyMap,
-) -> Option<(String, Option<String>, String)> {
+fn resolve_combat_move(step: &Value, map: &KeyMap) -> Option<(String, Option<String>, String)> {
     let action = s(step, "action");
     let target = step
         .get("target_index")
@@ -1638,7 +1660,11 @@ pub fn extract_card_prob(advice: &Value, card_index: usize) -> f64 {
             !matches!(s(o, "action"), "skip" | "leave" | "confirm")
                 && o.get("index").and_then(Value::as_u64) == Some(card_index as u64)
         })
-        .and_then(|o| o.get("prob").or_else(|| o.get("visit_share")).and_then(Value::as_f64))
+        .and_then(|o| {
+            o.get("prob")
+                .or_else(|| o.get("visit_share"))
+                .and_then(Value::as_f64)
+        })
         .unwrap_or(0.0)
 }
 

@@ -15,7 +15,9 @@ use super::drawers::{
 };
 use super::show_option_cards;
 use crate::coach::Advice;
-use eframe::egui::{self, pos2, vec2, Align, CornerRadius, Layout, Margin, RichText, Sense, Stroke, Ui};
+use eframe::egui::{
+    self, pos2, vec2, Align, CornerRadius, Layout, Margin, RichText, Sense, Stroke, Ui,
+};
 use serde_json::Value;
 
 pub(crate) fn incoming_damage(state: &Value) -> Option<i64> {
@@ -63,9 +65,14 @@ pub(super) fn show_combat(
     let block = run["block"].as_i64().unwrap_or(0);
     let choice = advice.and_then(|a| a.choice.as_deref());
     let target_id = advice.and_then(Advice::combat_target);
-    let rl = advice.and_then(|a| a.rl.as_ref()).filter(|r| r.coverage.is_supported());
+    let rl = advice
+        .and_then(|a| a.rl.as_ref())
+        .filter(|r| r.coverage.is_supported());
     let plan = advice.and_then(|a| a.combat_plan.as_ref());
-    let options = state["options"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let options = state["options"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
 
     // Top 3 KPI Stat Cards matching `02-live-combat.svg`
     let wr_primary = rl
@@ -75,10 +82,13 @@ pub(super) fn show_combat(
     let wr_delta = rl
         .and_then(|r| r.win_rate_delta)
         .filter(|d| d.abs() >= 0.05)
-        .map(|d| (format!("{d:+.1}%"), if d >= 0.0 { POSITIVE } else { DANGER }));
-    let v_tag = rl
-        .and_then(|r| r.state_value)
-        .map(|v| format!("V {v:+.2}"));
+        .map(|d| {
+            (
+                format!("{d:+.1}%"),
+                if d >= 0.0 { POSITIVE } else { DANGER },
+            )
+        });
+    let v_tag = rl.and_then(|r| r.state_value).map(|v| format!("V {v:+.2}"));
 
     let incoming = incoming_damage(state).unwrap_or(0);
     let incoming_primary = if en {
@@ -124,7 +134,10 @@ pub(super) fn show_combat(
                     format!("{}단계", p.steps.len())
                 }
             });
-        (tr(en, "RL 킬각", "RL Lethal").to_owned(), Some((prob, POSITIVE)))
+        (
+            tr(en, "RL 킬각", "RL Lethal").to_owned(),
+            Some((prob, POSITIVE)),
+        )
     } else if let Some(top) = rl.and_then(|r| r.candidates.first()) {
         let short = top.label.chars().take(16).collect::<String>();
         (
@@ -257,9 +270,7 @@ pub(super) fn show_combat(
                             if let Some(b) = &p.briefing {
                                 // Briefing Mode
                                 ui.label(
-                                    RichText::new(&b.headline)
-                                        .font(bold_font(15.5))
-                                        .color(GOLD),
+                                    RichText::new(&b.headline).font(bold_font(15.5)).color(GOLD),
                                 );
                                 if !b.summary.is_empty() {
                                     ui.add_space(2.0);
@@ -289,7 +300,11 @@ pub(super) fn show_combat(
                                         let active = idx == 0 && g.playable;
                                         item_card(
                                             ui,
-                                            if active { FrameTone::Gold } else { FrameTone::Iron },
+                                            if active {
+                                                FrameTone::Gold
+                                            } else {
+                                                FrameTone::Iron
+                                            },
                                             active,
                                             Margin::symmetric(12, 10),
                                             |ui| {
@@ -301,13 +316,20 @@ pub(super) fn show_combat(
                                                             ui.label(
                                                                 RichText::new(&g.label)
                                                                     .font(bold_font(13.5))
-                                                                    .color(if g.playable { INK } else { DIM }),
+                                                                    .color(if g.playable {
+                                                                        INK
+                                                                    } else {
+                                                                        DIM
+                                                                    }),
                                                             );
                                                             if !g.target_label.is_empty() {
                                                                 ui.label(
-                                                                    RichText::new(format!("→ {}", g.target_label))
-                                                                        .font(mono_font(11.5))
-                                                                        .color(POSITIVE),
+                                                                    RichText::new(format!(
+                                                                        "→ {}",
+                                                                        g.target_label
+                                                                    ))
+                                                                    .font(mono_font(11.5))
+                                                                    .color(POSITIVE),
                                                                 );
                                                             }
                                                         });
@@ -327,7 +349,11 @@ pub(super) fn show_combat(
                                 }
                                 if !b.contingencies.is_empty() {
                                     for tip in &b.contingencies {
-                                        ui.label(RichText::new(format!("• {tip}")).size(12.0).color(MUTED));
+                                        ui.label(
+                                            RichText::new(format!("• {tip}"))
+                                                .size(12.0)
+                                                .color(MUTED),
+                                        );
                                     }
                                 }
                                 if let Some(hint) = &b.stale_hint {
@@ -364,93 +390,96 @@ pub(super) fn show_combat(
                                             .map(crate::coach::plain)
                                             .unwrap_or_default()
                                     };
-                                    let target_txt = (!step.target.is_empty())
-                                        .then(|| {
-                                            let tid = step.target.as_str();
-                                            let tname = state["enemies"]
-                                                .as_array()
-                                                .and_then(|es| {
-                                                    es.iter().find(|e| e["id"].as_str() == Some(tid))
-                                                })
-                                                .and_then(|e| e["name"].as_str())
-                                                .unwrap_or(tid);
-                                            format!("{} · {tname}", tr(en, "목표", "Target"))
-                                        })
-                                        .unwrap_or_default();
+                                    let target_txt = if step.target.is_empty() {
+                                        String::new()
+                                    } else {
+                                        let tid = step.target.as_str();
+                                        let tname = state["enemies"]
+                                            .as_array()
+                                            .and_then(|es| {
+                                                es.iter().find(|e| e["id"].as_str() == Some(tid))
+                                            })
+                                            .and_then(|e| e["name"].as_str())
+                                            .unwrap_or(tid);
+                                        format!("{} · {tname}", tr(en, "목표", "Target"))
+                                    };
 
-                                    item_card(
-                                        ui,
-                                        tone,
-                                        is_next,
-                                        Margin::symmetric(12, 10),
-                                        |ui| {
-                                            ui.horizontal(|ui| {
-                                                ui_step_badge(ui, idx + 1, is_next);
-                                                ui.add_space(6.0);
-                                                ui.vertical(|ui| {
-                                                    ui.horizontal(|ui| {
+                                    item_card(ui, tone, is_next, Margin::symmetric(12, 10), |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui_step_badge(ui, idx + 1, is_next);
+                                            ui.add_space(6.0);
+                                            ui.vertical(|ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui.label(
+                                                        RichText::new(&step.label)
+                                                            .font(bold_font(14.0))
+                                                            .color(INK),
+                                                    );
+                                                    if is_next {
+                                                        let badge = rl
+                                                            .and_then(|r| r.candidates.first())
+                                                            .map(|c| {
+                                                                format!(
+                                                                    "{} · {:.0}%",
+                                                                    tr(
+                                                                        en,
+                                                                        "추천 플레이",
+                                                                        "PLAY #1"
+                                                                    ),
+                                                                    c.prob * 100.0
+                                                                )
+                                                            })
+                                                            .unwrap_or_else(|| {
+                                                                tr(en, "추천 플레이", "PLAY #1")
+                                                                    .to_owned()
+                                                            });
                                                         ui.label(
-                                                            RichText::new(&step.label)
-                                                                .font(bold_font(14.0))
-                                                                .color(INK),
+                                                            RichText::new(badge)
+                                                                .font(mono_font(11.5))
+                                                                .color(POSITIVE),
                                                         );
-                                                        if is_next {
-                                                            let badge = rl
-                                                                .and_then(|r| r.candidates.first())
-                                                                .map(|c| {
-                                                                    format!(
-                                                                        "{} · {:.0}%",
-                                                                        tr(en, "추천 플레이", "PLAY #1"),
-                                                                        c.prob * 100.0
-                                                                    )
-                                                                })
-                                                                .unwrap_or_else(|| {
-                                                                    tr(en, "추천 플레이", "PLAY #1").to_owned()
-                                                                });
-                                                            ui.label(
-                                                                RichText::new(badge)
-                                                                    .font(mono_font(11.5))
-                                                                    .color(POSITIVE),
-                                                            );
-                                                        }
-                                                        if !cost_txt.is_empty() {
-                                                            ui.with_layout(
-                                                                Layout::right_to_left(Align::Center),
-                                                                |ui| {
-                                                                    ui.label(
-                                                                        RichText::new(&cost_txt)
-                                                                            .font(mono_font(11.5))
-                                                                            .color(if is_next { GOLD } else { MUTED }),
-                                                                    );
-                                                                },
-                                                            );
-                                                        }
-                                                    });
-                                                    ui.horizontal(|ui| {
-                                                        if !desc_txt.is_empty() {
-                                                            ui.label(
-                                                                RichText::new(&desc_txt)
-                                                                    .size(12.0)
-                                                                    .color(MUTED),
-                                                            );
-                                                        }
-                                                        if !target_txt.is_empty() {
-                                                            ui.with_layout(
-                                                                Layout::right_to_left(Align::Center),
-                                                                |ui| {
-                                                                    ui.label(
-                                                                        RichText::new(&target_txt)
-                                                                            .font(mono_font(11.5))
-                                                                            .color(POSITIVE),
-                                                                    );
-                                                                },
-                                                            );
-                                                        }
-                                                    });
+                                                    }
+                                                    if !cost_txt.is_empty() {
+                                                        ui.with_layout(
+                                                            Layout::right_to_left(Align::Center),
+                                                            |ui| {
+                                                                ui.label(
+                                                                    RichText::new(&cost_txt)
+                                                                        .font(mono_font(11.5))
+                                                                        .color(if is_next {
+                                                                            GOLD
+                                                                        } else {
+                                                                            MUTED
+                                                                        }),
+                                                                );
+                                                            },
+                                                        );
+                                                    }
+                                                });
+                                                ui.horizontal(|ui| {
+                                                    if !desc_txt.is_empty() {
+                                                        ui.label(
+                                                            RichText::new(&desc_txt)
+                                                                .size(12.0)
+                                                                .color(MUTED),
+                                                        );
+                                                    }
+                                                    if !target_txt.is_empty() {
+                                                        ui.with_layout(
+                                                            Layout::right_to_left(Align::Center),
+                                                            |ui| {
+                                                                ui.label(
+                                                                    RichText::new(&target_txt)
+                                                                        .font(mono_font(11.5))
+                                                                        .color(POSITIVE),
+                                                                );
+                                                            },
+                                                        );
+                                                    }
                                                 });
                                             });
-                                        },
-                                    );
+                                        });
+                                    });
                                     ui.add_space(6.0);
                                 }
                                 if let Some(a) = advice.filter(|a| !a.detail.is_empty()) {
@@ -511,17 +540,13 @@ pub(super) fn show_combat(
                                         .font(mono_font(11.5))
                                         .color(rank_col),
                                 );
-                                ui.label(
-                                    RichText::new(&c.label)
-                                        .size(12.0)
-                                        .color(if c.banned {
-                                            DIM
-                                        } else if c.is_best {
-                                            INK
-                                        } else {
-                                            MUTED
-                                        }),
-                                );
+                                ui.label(RichText::new(&c.label).size(12.0).color(if c.banned {
+                                    DIM
+                                } else if c.is_best {
+                                    INK
+                                } else {
+                                    MUTED
+                                }));
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if c.banned {
                                         ui.colored_label(CAUTION, tr(en, "[차단]", "[Banned]"));
@@ -547,7 +572,11 @@ pub(super) fn show_combat(
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 12.0;
-                        let pmod = if cfg!(target_os = "macos") { "Opt" } else { "Alt" };
+                        let pmod = if cfg!(target_os = "macos") {
+                            "Opt"
+                        } else {
+                            "Alt"
+                        };
                         ui_shortcut_chip(
                             ui,
                             &format!("{pmod}+Shift+R"),
@@ -664,29 +693,45 @@ pub(super) fn show_combat(
                                     format!("{hp}/{max_hp} HP")
                                 };
                                 ui.horizontal(|ui| {
-                                    ui.label(RichText::new(hp_str).font(mono_font(11.5)).color(MUTED));
+                                    ui.label(
+                                        RichText::new(hp_str).font(mono_font(11.5)).color(MUTED),
+                                    );
                                     if is_target && plan.is_some_and(|p| p.is_local_lethal) {
-                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            ui.label(
-                                                RichText::new(tr(en, "이번 턴 처치", "Lethal this turn"))
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    RichText::new(tr(
+                                                        en,
+                                                        "이번 턴 처치",
+                                                        "Lethal this turn",
+                                                    ))
                                                     .font(mono_font(11.0))
                                                     .color(POSITIVE),
-                                            );
-                                        });
+                                                );
+                                            },
+                                        );
                                     }
                                 });
                             }
 
                             // Row 3: Exact intent effects
-                            if let Some(effects) =
-                                enemy["pattern"]["currentEffects"].as_array().filter(|a| !a.is_empty())
+                            if let Some(effects) = enemy["pattern"]["currentEffects"]
+                                .as_array()
+                                .filter(|a| !a.is_empty())
                             {
                                 for eff in effects {
                                     let kind = eff["kind"].as_str().unwrap_or("");
                                     let name = if en {
-                                        eff["nameEn"].as_str().or(eff["nameKo"].as_str()).unwrap_or("")
+                                        eff["nameEn"]
+                                            .as_str()
+                                            .or(eff["nameKo"].as_str())
+                                            .unwrap_or("")
                                     } else {
-                                        eff["nameKo"].as_str().or(eff["nameEn"].as_str()).unwrap_or("")
+                                        eff["nameKo"]
+                                            .as_str()
+                                            .or(eff["nameEn"].as_str())
+                                            .unwrap_or("")
                                     };
                                     let amt = eff["amount"].as_i64();
                                     let col = match kind {
@@ -696,7 +741,9 @@ pub(super) fn show_combat(
                                         _ => GOLD,
                                     };
                                     let title = match amt {
-                                        Some(a) if a != 0 && kind == "card" => format!("{name} ×{a}"),
+                                        Some(a) if a != 0 && kind == "card" => {
+                                            format!("{name} ×{a}")
+                                        }
                                         Some(a) if a != 0 => format!("{name} {a}"),
                                         _ => name.to_owned(),
                                     };
@@ -731,11 +778,8 @@ pub(super) fn show_combat(
                                         } else {
                                             pname.to_owned()
                                         };
-                                        let g = ui.painter().layout_no_wrap(
-                                            txt,
-                                            mono_font(10.5),
-                                            pcol,
-                                        );
+                                        let g =
+                                            ui.painter().layout_no_wrap(txt, mono_font(10.5), pcol);
                                         let (rect, resp) = ui.allocate_exact_size(
                                             vec2(g.size().x + 10.0, 18.0),
                                             Sense::hover(),

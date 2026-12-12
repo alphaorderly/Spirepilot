@@ -7,6 +7,12 @@ pub(crate) fn integrated(frame: &Value) -> bool {
     frame["hudOwner"] == "mod" && frame["hudProtocol"] == 2 && frame["hudRevision"].is_u64()
 }
 
+pub(crate) struct ReplyContext<'a> {
+    pub hidden: bool,
+    pub selected_route: Option<&'a str>,
+    pub ai_available: bool,
+}
+
 pub(crate) struct Client {
     id: String,
     last_request: Option<(String, u64)>,
@@ -20,6 +26,33 @@ pub(crate) enum HudAction {
     SetCombatRlEnabled(bool),
 }
 
+#[derive(serde::Deserialize)]
+struct HudRequest<'a> {
+    client: &'a str,
+    revision: u64,
+    number: u64,
+    #[serde(default = "legacy_action")]
+    action: &'a str,
+    enabled: Option<bool>,
+}
+
+// Early HUD v2 clients only sent explanation requests and omitted the action.
+fn legacy_action() -> &'static str {
+    "explain"
+}
+
+impl HudRequest<'_> {
+    fn parse_action(&self) -> Option<HudAction> {
+        match self.action {
+            "explain" => Some(HudAction::Explain),
+            "cancel" => Some(HudAction::Cancel),
+            "setRlEnabled" => self.enabled.map(HudAction::SetRlEnabled),
+            "setCombatRlEnabled" => self.enabled.map(HudAction::SetCombatRlEnabled),
+            _ => None,
+        }
+    }
+}
+
 impl Client {
     pub fn new() -> Self {
         let start = SystemTime::now()
@@ -31,9 +64,13 @@ impl Client {
         }
     }
 
-    pub fn display_settings(&self, settings: &Settings, spirenet_reset_flags: Option<i32>) -> Value {
-        let vocab_dir = crate::rl::sidecar::locate_server_root()
-            .map(|r| r.join("vocab").display().to_string());
+    pub fn display_settings(
+        &self,
+        settings: &Settings,
+        spirenet_reset_flags: Option<i32>,
+    ) -> Value {
+        let vocab_dir =
+            crate::rl::sidecar::locate_server_root().map(|r| r.join("vocab").display().to_string());
         json!({"protocol":2,"client":self.id,"language":settings.language,
             "overlay":settings.show_overlay,"guide":settings.show_guide,
             "position":settings.normalized_position(),"fontSize":settings.font_size.round() as u32,
@@ -47,34 +84,25 @@ impl Client {
     }
 
     pub fn poll_request(&mut self, frame: &Value) -> Option<HudAction> {
-        let request = &frame["hudRequest"];
+        let raw = frame.get("hudRequest").filter(|r| r.is_object())?;
+        let request: HudRequest = serde::Deserialize::deserialize(raw).ok()?;
         if !integrated(frame)
-            || request["client"].as_str() != Some(&self.id)
-            || request["revision"] != frame["hudRevision"]
+            || request.client != self.id
+            || request.revision != frame["hudRevision"].as_u64()?
         {
             return None;
         }
-        let (Some(session), Some(number)) = (frame["session"].as_str(), request["number"].as_u64())
-        else {
-            return None;
-        };
+        let session = frame["session"].as_str()?;
         if self
             .last_request
             .as_ref()
-            .is_some_and(|(s, n)| s == session && *n >= number)
+            .is_some_and(|(s, n)| s == session && *n >= request.number)
         {
             return None;
         }
-        self.last_request = Some((session.to_owned(), number));
-        match request["action"].as_str() {
-            Some("cancel") => Some(HudAction::Cancel),
-            Some("setRlEnabled") => request["enabled"].as_bool().map(HudAction::SetRlEnabled),
-            Some("setCombatRlEnabled") => request["enabled"]
-                .as_bool()
-                .map(HudAction::SetCombatRlEnabled),
-            Some("setAutoMode") => None,
-            _ => Some(HudAction::Explain),
-        }
+        let action = request.parse_action()?;
+        self.last_request = Some((session.to_owned(), request.number));
+        Some(action)
     }
 
     #[cfg(test)]
@@ -91,7 +119,17 @@ impl Client {
         advice: Option<&Advice>,
         hidden: bool,
     ) -> Value {
-        self.reply_with_context(frame, settings, live, advice, hidden, None, true)
+        self.reply_with_context(
+            frame,
+            settings,
+            live,
+            advice,
+            ReplyContext {
+                hidden,
+                selected_route: None,
+                ai_available: true,
+            },
+        )
     }
 
     pub fn reply_with_context(
@@ -100,10 +138,13 @@ impl Client {
         settings: &Settings,
         live: &LiveState,
         advice: Option<&Advice>,
-        hidden: bool,
-        selected_route: Option<&str>,
-        ai_available: bool,
+        context: ReplyContext<'_>,
     ) -> Value {
+        let ReplyContext {
+            hidden,
+            selected_route,
+            ai_available,
+        } = context;
         let is_combat = frame["screen"] == "combat";
         let coop_combat = crate::coach::is_multiplayer(frame) && crate::coach::in_combat(frame);
         let has_advice = !coop_combat
@@ -127,7 +168,8 @@ impl Client {
             }
         };
         let combat_active = is_combat && frame["combatTurn"]["playerTurn"] != false;
-        let combat_tactics = combat_active.then(|| crate::coach::summarize_combat(frame).to_hud_json());
+        let combat_tactics =
+            combat_active.then(|| crate::coach::summarize_combat(frame).to_hud_json());
         let focus_target = (!coop_combat)
             .then(|| advice.and_then(Advice::combat_focus))
             .flatten();
@@ -263,6 +305,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn invalid_requests_neither_explain_nor_consume_the_number() {
+        let mut client = Client::new();
+        let mut frame = json!({"session":"s","hudRevision":5,"hudOwner":"mod","hudProtocol":2,
+            "hudRequest":{"client":client.id,"number":1,"revision":5}});
+        for bad in [
+            json!(null),
+            json!(1),
+            json!("unknown"),
+            json!("setAutoMode"),
+            json!("setRlEnabled"),
+        ] {
+            frame["hudRequest"]["action"] = bad;
+            assert_eq!(client.poll_request(&frame), None);
+        }
+        frame["hudRequest"]["enabled"] = json!("false");
+        assert_eq!(client.poll_request(&frame), None);
+        frame["hudRequest"]["enabled"] = json!(false);
+        assert_eq!(
+            client.poll_request(&frame),
+            Some(HudAction::SetRlEnabled(false))
+        );
+        assert_eq!(client.poll_request(&frame), None);
+    }
+
+    #[test]
     fn combat_requests_belong_to_one_client_and_are_consumed_once() {
         let mut client = Client::new();
         let mut frame = json!({"screen":"combat","session":"run","hudRevision":3,
@@ -293,7 +360,8 @@ mod tests {
             "selection",
             "upgrade",
         ] {
-            let mut frame = json!({"screen":screen, "capabilities":[screen, "combatHud"], "hudRevision":7});
+            let mut frame =
+                json!({"screen":screen, "capabilities":[screen, "combatHud"], "hudRevision":7});
             assert!(!integrated(&frame));
             frame["hudProtocol"] = json!(2);
             assert!(!integrated(&frame));
@@ -396,34 +464,24 @@ mod tests {
         );
         let mut off_settings = settings.clone();
         off_settings.rl_enabled = false;
-        let off_wire = client.reply_with_context(
-            &toggle_frame,
-            &off_settings,
-            &LiveState::Idle,
-            None,
-            false,
-            None,
-            true,
-        );
+        let off_wire = client.reply(&toggle_frame, &off_settings, &LiveState::Idle, None, false);
         assert_eq!(off_wire["status"], "off");
         assert_eq!(off_wire["rlEnabled"], false);
-        assert_eq!(client.display_settings(&off_settings, None)["rlEnabled"], false);
-        let wire = client.reply_with_context(
-            &frame,
-            &settings,
-            &LiveState::Waiting,
-            None,
-            false,
-            None,
-            true,
+        assert_eq!(
+            client.display_settings(&off_settings, None)["rlEnabled"],
+            false
         );
+        let wire = client.reply(&frame, &settings, &LiveState::Waiting, None, false);
         assert_eq!(wire["status"], "waiting");
         assert_eq!(wire["aiAvailable"], true);
         assert_eq!(wire["rlEnabled"], true);
         assert_eq!(wire["combatRlEnabled"], true);
         assert_eq!(wire["rlSupported"], false);
         assert_eq!(client.display_settings(&settings, None)["rlEnabled"], true);
-        assert_eq!(client.display_settings(&settings, None)["combatRlEnabled"], true);
+        assert_eq!(
+            client.display_settings(&settings, None)["combatRlEnabled"],
+            true
+        );
 
         let combat_toggle_frame = json!({
             "screen":"combat","session":"s","hudOwner":"mod","hudProtocol":2,"hudRevision":5,
@@ -435,29 +493,22 @@ mod tests {
         );
         let mut combat_off = settings.clone();
         combat_off.combat_rl_enabled = false;
-        let combat_off_wire = client.reply_with_context(
+        let combat_off_wire = client.reply(
             &combat_toggle_frame,
             &combat_off,
             &LiveState::Idle,
             None,
             false,
-            None,
-            true,
         );
         assert_eq!(combat_off_wire["status"], "off");
         assert_eq!(combat_off_wire["rlEnabled"], true);
         assert_eq!(combat_off_wire["combatRlEnabled"], false);
-        assert_eq!(client.display_settings(&combat_off, None)["combatRlEnabled"], false);
-        // Non-combat screens stay active when only combat RL is turned off.
-        let reward_still_on = client.reply_with_context(
-            &frame,
-            &combat_off,
-            &LiveState::Idle,
-            None,
-            false,
-            None,
-            true,
+        assert_eq!(
+            client.display_settings(&combat_off, None)["combatRlEnabled"],
+            false
         );
+        // Non-combat screens stay active when only combat RL is turned off.
+        let reward_still_on = client.reply(&frame, &combat_off, &LiveState::Idle, None, false);
         assert_eq!(reward_still_on["status"], "idle");
         assert_eq!(reward_still_on["combatRlEnabled"], false);
 
@@ -472,15 +523,7 @@ mod tests {
             ],
             "combatTurn":{"playerTurn":true,"ready":true}
         });
-        let coop_wire = client.reply_with_context(
-            &coop_combat,
-            &settings,
-            &LiveState::Idle,
-            None,
-            false,
-            None,
-            true,
-        );
+        let coop_wire = client.reply(&coop_combat, &settings, &LiveState::Idle, None, false);
         assert_eq!(coop_wire["status"], "idle");
         assert_eq!(coop_wire["aiAvailable"], false);
         assert!(coop_wire["presentation"].is_null());
@@ -533,8 +576,17 @@ mod tests {
                 {"key": "selection:2:DEFEND", "name": "수비", "enabled": true}
             ]
         });
-        let wire = client.reply(&noncombat, &settings, &LiveState::Idle, Some(&advice), false);
-        assert_eq!(wire["choices"], json!(["selection:0:STRIKE", "selection:2:DEFEND"]));
+        let wire = client.reply(
+            &noncombat,
+            &settings,
+            &LiveState::Idle,
+            Some(&advice),
+            false,
+        );
+        assert_eq!(
+            wire["choices"],
+            json!(["selection:0:STRIKE", "selection:2:DEFEND"])
+        );
         assert_eq!(wire["presentation"]["tab"], "2장 추천");
         assert_eq!(wire["presentation"]["title"], "타격 + 수비");
         let opts = wire["presentation"]["options"].as_array().unwrap();
@@ -545,8 +597,13 @@ mod tests {
         // 2. In-combat selection MUST strip `choices` and only mark the single primary choice.
         let mut in_combat = noncombat.clone();
         in_combat["inCombat"] = json!(true);
-        let combat_wire =
-            client.reply(&in_combat, &settings, &LiveState::Idle, Some(&advice), false);
+        let combat_wire = client.reply(
+            &in_combat,
+            &settings,
+            &LiveState::Idle,
+            Some(&advice),
+            false,
+        );
         assert_eq!(combat_wire["choices"], json!([]));
         let combat_opts = combat_wire["presentation"]["options"].as_array().unwrap();
         assert_eq!(combat_opts[0]["selected"], true);
@@ -557,10 +614,12 @@ mod tests {
     #[test]
     fn spirenet_wire_emits_engine_reset_flags_win_rate_delta_and_detailed_metrics() {
         let client = Client::new();
-        let mut settings = Settings::default();
-        settings.rl_engine = crate::rl::RlEngineKind::SpireNet;
-        settings.show_topbar_winrate = true;
-        settings.show_detailed_metrics = true;
+        let settings = Settings {
+            rl_engine: crate::rl::RlEngineKind::SpireNet,
+            show_topbar_winrate: true,
+            show_detailed_metrics: true,
+            ..Settings::default()
+        };
 
         let disp = client.display_settings(&settings, Some(268434203));
         assert_eq!(disp["rlEngine"], "spirenet");
